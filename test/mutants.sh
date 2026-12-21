@@ -12,7 +12,13 @@ mutant() { # NAME FILE FROM TO
   grep -qF -- "$3" "$d/model/src/$2" || { echo "$1: no such text"; return; }
   FROM=$3 TO=$4 perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$d/model/src/$2"
   MODEL=$d/model OUT=$d nice -n 15 node test/differential.mjs 1000 "${COUNT:-150}" >"$d/log" 2>&1
-  if tail -1 "$d/log" | grep -q '"failures":0,'; then echo "$1: $([[ $1 == unchanged ]] && echo agrees || echo MISSED)"
+  if tail -1 "$d/log" | grep -q '"failures":0,'; then 
+    # Rounding errors are rare in random programs, so the official suite's float files have a second look.
+    MODEL=$d/model OUT=$d nice -n 15 node test/official.mjs f32 f64 conversions >"$d/official" 2>&1
+    if [[ $1 == unchanged ]]; then echo "$1: agrees"
+    elif grep -q '"broken"' "$d/official" || [[ $(grep -c '"failures":' "$d/official") != 3 ]]; then echo "$1: broken: $(head -c 300 "$d/official")"
+    elif grep -q '"failures":\["' "$d/official"; then echo "$1: caught by the official suite"
+    else echo "$1: MISSED"; fi
   elif tail -1 "$d/log" | grep -q '"failures":'; then echo "$1: caught ($(tail -1 "$d/log" | grep -o '"failures":[0-9]*'))"
   else echo "$1: broken: $(head -c 300 "$d/log")"; fi
 }
