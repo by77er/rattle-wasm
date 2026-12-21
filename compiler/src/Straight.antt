@@ -26,6 +26,8 @@ is_straight W.nop = true
 is_straight W.drop = true
 is_straight W.select = true
 is_straight (W.local_tee _) = true
+is_straight W.memory_copy = true
+is_straight W.memory_fill = true
 is_straight _ = false
 
 abbrev pub goes : Bool → Outcome → (State → Stack → Option (State × Stack)) → Option (State × Stack)
@@ -54,14 +56,14 @@ performs _ _ _ _ _ W.nop _ = refl
 performs _ _ _ _ _ W.drop _ = refl
 performs _ _ _ _ _ W.select _ = refl
 performs _ _ _ _ _ (W.local_tee _) _ = refl
+performs _ _ _ _ _ W.memory_copy _ = refl
+performs _ _ _ _ _ W.memory_fill _ = refl
 performs _ _ _ _ _ W.unreachable is = absurd (true≢false (sym is))
 performs _ _ _ _ _ W.return is = absurd (true≢false (sym is))
 performs _ _ _ _ _ (W.global_get _) is = absurd (true≢false (sym is))
 performs _ _ _ _ _ (W.global_set _) is = absurd (true≢false (sym is))
 performs _ _ _ _ _ W.memory_size is = absurd (true≢false (sym is))
 performs _ _ _ _ _ W.memory_grow is = absurd (true≢false (sym is))
-performs _ _ _ _ _ W.memory_copy is = absurd (true≢false (sym is))
-performs _ _ _ _ _ W.memory_fill is = absurd (true≢false (sym is))
 performs _ _ _ _ _ (W.float_unary _ _) is = absurd (true≢false (sym is))
 performs _ _ _ _ _ (W.float_binary _ _) is = absurd (true≢false (sym is))
 performs _ _ _ _ _ (W.float_compare _ _) is = absurd (true≢false (sym is))

@@ -8,18 +8,18 @@ from RattleFunction.Proofs.Blocks use by_test
 from RattleMini.Words use
     Command, Word, branch, copy, fill_bytes, move_bytes, skip, spread, store, store_long
 from RattleMini.Words use ◌⨾◌ as seq
-from RattleMiniProof.Machine.Meaning use AllIn, CanCompute, CanRun, Frame, Rights, after, value
+from RattleMiniProof.Machine.Meaning use written, AllIn, CanCompute, CanRun, Frame, Rights, after, value
 from RattleMiniProof.Machine.Scene use Fits, Scene
 from RattleMiniProof.Machine.Words use after_has_bytes, value_is_word
 from Wasm.Interpreter use Host, compute
-from Wasm.Memory use is_inside, page_size, size_of, write_number
+from Wasm.Memory use copied, filled, is_inside, page_size, size_of, write_number
 from Wasm.Step use Stack, State, with_memory
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, done, i32_of, i64_of, ◌then◌, ◌⨾◌
 from WasmBackend.Proof.Runs use Leads, leads_done, leads_if, leads_straight, leads_then
 from WasmBackend.Proof.WordCode use
     Runs, Shows, after_both, after_some, code_frame, counts, if_some_map, sizes, word_runs
-from WasmBackend.Words use as_address, number_code, address_code, one, command_code, temporaries, width_of, word_code, ◌>>◌
+from WasmBackend.Words use as_address, number_code, address_code, one, unless_none, command_code, temporaries, width_of, word_code, ◌>>◌
 from WasmCompiler.Correct use IfSome, both
 from WasmCompiler.Straight use execute
 from WasmBackend.Proof.Runs use leads_as
@@ -27,7 +27,7 @@ from native.Bool use eqb, leb, leb-eq-true_iff, ltb
 from native.List use get_elem?, length, length-set, set
 from native.Nat use
     add-mul-div_left, add-mul-mod_self_left, div-div-eq-div-mul, div-eq_of_lt, div-one, mod-eq_of_lt,
-    mul_assoc, mul_comm, one-le-pow, pow-add, pow-suc
+    mod-add-div, mul_assoc, mul_comm, one-le-pow, pow-add, pow-suc
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
@@ -122,6 +122,20 @@ stored_joined to a b bytes x small =
         λ below. let not_high : leb (to + 8) x ≡ false = grind_qf only below in
           rw (below, not_high) refl in
     same_writes ∙ writes_stored 16 to (a + 2 ^ 64 * b) bytes x
+
+-- Nothing is written in no bytes.
+pub written_none : (to count : ℕ) (new bytes : ℕ → ℕ) (x : ℕ) → count ≡ 0 → written to count new bytes x ≡ bytes x
+written_none to count new bytes x nothing =
+    by_test (leb to x)
+      (λ above. let after_end : ltb x (to + count) ≡ false = grind_qf only (above, nothing) in rw (above, after_end) refl)
+      λ below. rw below refl
+
+-- The low byte of a word's low 32 bits is its low byte.
+pub low_byte : (n : ℕ) → n % 2 ^ 32 % 256 ≡ n % 256
+low_byte n =
+    let parts : n ≡ n % 2 ^ 32 + 256 * (2 ^ 24 * (n / 2 ^ 32)) =
+      let whole = mod-add-div n (2 ^ 32) in omega only whole in
+    sym (add-mul-mod_self_left (n % 2 ^ 32) 256 (2 ^ 24 * (n / 2 ^ 32))) ∙ ap (λ m. m % 256) (sym parts)
 
 -- Stored bytes that start from equal bytes are equal.
 same_stored : (count to word : ℕ) (old new : ℕ → ℕ) (a : ℕ)
@@ -300,6 +314,20 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
       inside_of s start count some_bytes λ address low high.
         (leb-eq-true_iff (address + 1) (s.store.memory.pages * page_size)).1
           (omega only (shows.writable address (writable address low high)))
+
+  pub inside_read : {scene : Scene} (s : State) → Shows scene s → (start count : ℕ) → 0 < count
+      → AllIn scene.rights.may_read start count → is_inside s.store.memory start count ≡ true
+  inside_read s shows start count some_bytes readable =
+      inside_of s start count some_bytes λ address low high.
+        (leb-eq-true_iff (address + 1) (s.store.memory.pages * page_size)).1
+          (omega only (shows.readable address (readable address low high)))
+
+  pub unwrapped_read : {scene : Scene} (s : State) → Shows scene s → (start count : ℕ) → 0 < count
+      → AllIn scene.rights.may_read start count → start % 2 ^ 32 ≡ start
+  unwrapped_read s shows start count some_bytes readable =
+      let last : start + count - 1 < s.store.memory.pages * page_size =
+        shows.readable _ (readable (start + count - 1) (omega only some_bytes) (omega only some_bytes)) in
+      mod-eq_of_lt (omega only (last, shows.small, some_bytes))
 
   pub unwrapped : {scene : Scene} (s : State) → Shows scene s → (start count : ℕ) → 0 < count
       → AllIn scene.rights.may_write start count → start % 2 ^ 32 ≡ start
@@ -482,6 +510,212 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
       long (some _) none _ _ _ _ = tt
       long (some _) (some _) none _ _ _ = tt
   command_runs t (copy size to from) = ?
-  command_runs t (move_bytes to from count) = ?
-  command_runs t (fill_bytes to byte count) = ?
+  command_runs t (move_bytes to from count) =
+      moves (word_code cframe to) (word_code cframe from) (word_code cframe count) refl refl refl
+    where
+      moves : (o_to o_from o_count : Option Code)
+          → word_code cframe to ≡ o_to → word_code cframe from ≡ o_from → word_code cframe count ≡ o_count
+          → IfSome (o_to >> some (one (W.local_set t)) >> o_from >> some (one (W.local_set (t + 1)))
+              >> o_count >> some (unless_none t W.memory_copy))
+            (Does (move_bytes to from count) t)
+      moves (some x) (some y) (some z) is_to is_from is_count = λ bytes are can s shows room vs.
+        let push_to : Pushes to x = subst (λ o. IfSome o (Pushes to)) is_to (words_run to) in
+        let push_from : Pushes from y = subst (λ o. IfSome o (Pushes from)) is_from (words_run from) in
+        let push_count : Pushes count z = subst (λ o. IfSome o (Pushes count)) is_count (words_run count) in
+        let vt : ℕ = value frame bytes to in
+        let vf : ℕ = value frame bytes from in
+        let vc : ℕ = value frame bytes count in
+        let s1 : State = record s { locals = set s.locals t (i64_of vt) } in
+        let s2 : State = record s1 { locals = set s1.locals (t + 1) (i64_of vf) } in
+        let s3 : State = record s2 { locals = set s2.locals (t + 2) (i64_of vc) } in
+        let shows1 : Shows (scene_of bytes are) s1 = set_temporary s t t _ room (omega only) (omega only) shows in
+        let room1 : Room t s1 = room_kept s t t _ room in
+        let shows2 : Shows (scene_of bytes are) s2 = set_temporary s1 t (t + 1) _ room1 (omega only) (omega only) shows1 in
+        let room2 : Room t s2 = room_kept s1 t (t + 1) _ room1 in
+        let shows3 : Shows (scene_of bytes are) s3 = set_temporary s2 t (t + 2) _ room2 (omega only) (omega only) shows2 in
+        let room3 : Room t s3 = room_kept s2 t (t + 2) _ room2 in
+        let fits2 : t + 3 ≤ length s2.locals = room2.fits in
+        let fits1 : t + 3 ≤ length s1.locals = room1.fits in
+        let get_to : get_elem? s3.locals t ≡ some (i64_of vt) =
+          get_set_other s2.locals (t + 2) t _ (λ same. omega only same)
+          ∙ get_set_other s1.locals (t + 1) t _ (λ same. omega only same)
+          ∙ get_set_same s.locals t _ (omega only room.fits) in
+        let get_from : get_elem? s3.locals (t + 1) ≡ some (i64_of vf) =
+          get_set_other s2.locals (t + 2) (t + 1) _ (λ same. omega only same)
+          ∙ get_set_same s1.locals (t + 1) _ (omega only fits1) in
+        let get_count : get_elem? s3.locals (t + 2) ≡ some (i64_of vc) =
+          get_set_same s2.locals (t + 2) _ (omega only fits2) in
+        let tees : execute (W.local_tee (t + 2) ⨾ W.eqz W.i64 ⨾ done) s2 (i64_of vc ∷ vs)
+            ≡ some (s3, i32_of (cond (eqb vc 0) 1 0) ∷ vs) =
+          let is_less : ltb (t + 2) (length s2.locals) ≡ true = grind_qf only fits2 in
+          rw is_less refl in
+        let bulk : Code = W.local_get t ⨾ as_address then W.local_get (t + 1) ⨾ as_address
+          then W.local_get (t + 2) ⨾ as_address then one W.memory_copy in
+        let prefix : (s' : State) → Leads h m s3 (i32_of (cond (eqb vc 0) 1 0) ∷ vs)
+              (W.if W.plain done bulk ⨾ done) s' vs
+            → Leads h m s vs (x then W.local_set t ⨾ y then W.local_set (t + 1) ⨾ z then unless_none t W.memory_copy) s' vs =
+          λ s' tail.
+          leads_then h m {a = x} (push_to bytes are s shows can.0 vs)
+            (leads_then h m {a = W.local_set t ⨾ done} (leads_straight h m _ (sets_local s t _ vs (omega only room.fits)))
+              (leads_then h m {a = y} (push_from bytes are s1 shows1 can.1 vs)
+                (leads_then h m {a = W.local_set (t + 1) ⨾ done}
+                  (leads_straight h m _ (sets_local s1 (t + 1) _ vs (omega only fits1)))
+                  (leads_then h m {a = z} (push_count bytes are s2 shows2 can.2 vs)
+                    (leads_then h m {a = W.local_tee (t + 2) ⨾ W.eqz W.i64 ⨾ done} (leads_straight h m _ tees) tail))))) in
+        by_test (eqb vc 0)
+          (λ zero.
+            let is_zero : vc ≡ 0 = grind_qf only zero in
+            let arm : Leads h m s3 [] (cond (eqb (cond (eqb vc 0) 1 0) 0) bulk done) s3 [] = rw zero (leads_done h m) in
+            record {
+              state = s3;
+              leads = prefix _ (leads_if h m {inner = []} arm);
+              shows = record {
+                pointer = shows3.pointer;
+                small = shows.small;
+                readable = shows.readable;
+                writable = shows.writable;
+                has_bytes = λ address readable.
+                  shows.has_bytes address readable
+                  ∙ sym (written_none vt vc (λ i. bytes (vf + i)) bytes address is_zero);
+              };
+              room = room3;
+            })
+          λ other.
+            let some_bytes : 0 < vc = grind_qf only other in
+            let inside_to : is_inside s.store.memory vt vc ≡ true = inside_written s shows vt vc some_bytes can.3 in
+            let inside_from : is_inside s.store.memory vf vc ≡ true = inside_read s shows vf vc some_bytes can.4 in
+            let wrap_to : vt % 2 ^ 32 ≡ vt = unwrapped s shows vt vc some_bytes can.3 in
+            let wrap_from : vf % 2 ^ 32 ≡ vf = unwrapped_read s shows vf vc some_bytes can.4 in
+            let wrap_count : vc % 2 ^ 32 ≡ vc =
+              let last : vt + vc - 1 < s.store.memory.pages * page_size =
+                shows.writable _ (can.3 (vt + vc - 1) (omega only some_bytes) (omega only some_bytes)) in
+              mod-eq_of_lt (omega only (last, shows.small, some_bytes)) in
+            let s4 : State = with_memory s3 (record s3.store.memory { bytes = copied s.store.memory.bytes vt vf vc }) in
+            let copies : Leads h m s3 [] bulk s4 [] =
+              leads_straight h m _
+                (rw (get_to, wrap_to, get_from, wrap_from, get_count, wrap_count, inside_from, inside_to) refl) in
+            let arm : Leads h m s3 [] (cond (eqb (cond (eqb vc 0) 1 0) 0) bulk done) s4 [] = rw other copies in
+            record {
+              state = s4;
+              leads = prefix _ (leads_if h m {inner = []} arm);
+              shows = record {
+                pointer = shows3.pointer;
+                small = shows.small;
+                readable = shows.readable;
+                writable = shows.writable;
+                has_bytes = λ address readable.
+                  by_test (leb vt address && ltb address (vt + vc))
+                    (λ inside.
+                      let low : vt ≤ address = grind_qf only inside in
+                      let high : address < vt + vc = grind_qf only inside in
+                      rw inside (shows.has_bytes (vf + (address - vt)) (can.4 _ (omega only) (omega only (low, high)))))
+                    λ outside. rw outside (shows.has_bytes address readable);
+              };
+              room = record { apart = room3.apart; fits = room3.fits };
+            }
+      moves none _ _ _ _ _ = tt
+      moves (some _) none _ _ _ _ = tt
+      moves (some _) (some _) none _ _ _ = tt
+  command_runs t (fill_bytes to byte count) =
+      fills (word_code cframe to) (word_code cframe byte) (word_code cframe count) refl refl refl
+    where
+      fills : (o_to o_byte o_count : Option Code)
+          → word_code cframe to ≡ o_to → word_code cframe byte ≡ o_byte → word_code cframe count ≡ o_count
+          → IfSome (o_to >> some (one (W.local_set t)) >> o_byte >> some (one (W.local_set (t + 1)))
+              >> o_count >> some (unless_none t W.memory_fill))
+            (Does (fill_bytes to byte count) t)
+      fills (some x) (some y) (some z) is_to is_byte is_count = λ bytes are can s shows room vs.
+        let push_to : Pushes to x = subst (λ o. IfSome o (Pushes to)) is_to (words_run to) in
+        let push_byte : Pushes byte y = subst (λ o. IfSome o (Pushes byte)) is_byte (words_run byte) in
+        let push_count : Pushes count z = subst (λ o. IfSome o (Pushes count)) is_count (words_run count) in
+        let vt : ℕ = value frame bytes to in
+        let vb : ℕ = value frame bytes byte in
+        let vc : ℕ = value frame bytes count in
+        let s1 : State = record s { locals = set s.locals t (i64_of vt) } in
+        let s2 : State = record s1 { locals = set s1.locals (t + 1) (i64_of vb) } in
+        let s3 : State = record s2 { locals = set s2.locals (t + 2) (i64_of vc) } in
+        let shows1 : Shows (scene_of bytes are) s1 = set_temporary s t t _ room (omega only) (omega only) shows in
+        let room1 : Room t s1 = room_kept s t t _ room in
+        let shows2 : Shows (scene_of bytes are) s2 = set_temporary s1 t (t + 1) _ room1 (omega only) (omega only) shows1 in
+        let room2 : Room t s2 = room_kept s1 t (t + 1) _ room1 in
+        let shows3 : Shows (scene_of bytes are) s3 = set_temporary s2 t (t + 2) _ room2 (omega only) (omega only) shows2 in
+        let room3 : Room t s3 = room_kept s2 t (t + 2) _ room2 in
+        let fits2 : t + 3 ≤ length s2.locals = room2.fits in
+        let fits1 : t + 3 ≤ length s1.locals = room1.fits in
+        let get_to : get_elem? s3.locals t ≡ some (i64_of vt) =
+          get_set_other s2.locals (t + 2) t _ (λ same. omega only same)
+          ∙ get_set_other s1.locals (t + 1) t _ (λ same. omega only same)
+          ∙ get_set_same s.locals t _ (omega only room.fits) in
+        let get_byte : get_elem? s3.locals (t + 1) ≡ some (i64_of vb) =
+          get_set_other s2.locals (t + 2) (t + 1) _ (λ same. omega only same)
+          ∙ get_set_same s1.locals (t + 1) _ (omega only fits1) in
+        let get_count : get_elem? s3.locals (t + 2) ≡ some (i64_of vc) =
+          get_set_same s2.locals (t + 2) _ (omega only fits2) in
+        let tees : execute (W.local_tee (t + 2) ⨾ W.eqz W.i64 ⨾ done) s2 (i64_of vc ∷ vs)
+            ≡ some (s3, i32_of (cond (eqb vc 0) 1 0) ∷ vs) =
+          let is_less : ltb (t + 2) (length s2.locals) ≡ true = grind_qf only fits2 in
+          rw is_less refl in
+        let bulk : Code = W.local_get t ⨾ as_address then W.local_get (t + 1) ⨾ as_address
+          then W.local_get (t + 2) ⨾ as_address then one W.memory_fill in
+        let prefix : (s' : State) → Leads h m s3 (i32_of (cond (eqb vc 0) 1 0) ∷ vs)
+              (W.if W.plain done bulk ⨾ done) s' vs
+            → Leads h m s vs (x then W.local_set t ⨾ y then W.local_set (t + 1) ⨾ z then unless_none t W.memory_fill) s' vs =
+          λ s' tail.
+          leads_then h m {a = x} (push_to bytes are s shows can.0 vs)
+            (leads_then h m {a = W.local_set t ⨾ done} (leads_straight h m _ (sets_local s t _ vs (omega only room.fits)))
+              (leads_then h m {a = y} (push_byte bytes are s1 shows1 can.1 vs)
+                (leads_then h m {a = W.local_set (t + 1) ⨾ done}
+                  (leads_straight h m _ (sets_local s1 (t + 1) _ vs (omega only fits1)))
+                  (leads_then h m {a = z} (push_count bytes are s2 shows2 can.2 vs)
+                    (leads_then h m {a = W.local_tee (t + 2) ⨾ W.eqz W.i64 ⨾ done} (leads_straight h m _ tees) tail))))) in
+        by_test (eqb vc 0)
+          (λ zero.
+            let is_zero : vc ≡ 0 = grind_qf only zero in
+            let arm : Leads h m s3 [] (cond (eqb (cond (eqb vc 0) 1 0) 0) bulk done) s3 [] = rw zero (leads_done h m) in
+            record {
+              state = s3;
+              leads = prefix _ (leads_if h m {inner = []} arm);
+              shows = record {
+                pointer = shows3.pointer;
+                small = shows.small;
+                readable = shows.readable;
+                writable = shows.writable;
+                has_bytes = λ address readable.
+                  shows.has_bytes address readable
+                  ∙ sym (written_none vt vc (λ _. vb % 256) bytes address is_zero);
+              };
+              room = room3;
+            })
+          λ other.
+            let some_bytes : 0 < vc = grind_qf only other in
+            let inside_to : is_inside s.store.memory vt vc ≡ true = inside_written s shows vt vc some_bytes can.3 in
+            let wrap_to : vt % 2 ^ 32 ≡ vt = unwrapped s shows vt vc some_bytes can.3 in
+            let wrap_count : vc % 2 ^ 32 ≡ vc =
+              let last : vt + vc - 1 < s.store.memory.pages * page_size =
+                shows.writable _ (can.3 (vt + vc - 1) (omega only some_bytes) (omega only some_bytes)) in
+              mod-eq_of_lt (omega only (last, shows.small, some_bytes)) in
+            let s4 : State = with_memory s3 (record s3.store.memory { bytes = filled s.store.memory.bytes vt vc (vb % 2 ^ 32 % 256) }) in
+            let fills_it : Leads h m s3 [] bulk s4 [] =
+              leads_straight h m _
+                (rw (get_to, wrap_to, get_byte, get_count, wrap_count, inside_to) refl) in
+            let arm : Leads h m s3 [] (cond (eqb (cond (eqb vc 0) 1 0) 0) bulk done) s4 [] = rw other fills_it in
+            record {
+              state = s4;
+              leads = prefix _ (leads_if h m {inner = []} arm);
+              shows = record {
+                pointer = shows3.pointer;
+                small = shows.small;
+                readable = shows.readable;
+                writable = shows.writable;
+                has_bytes = λ address readable.
+                  by_test (leb vt address && ltb address (vt + vc))
+                    (λ inside.
+                      rw inside (low_byte vb))
+                    λ outside. rw outside (shows.has_bytes address readable);
+              };
+              room = record { apart = room3.apart; fits = room3.fits };
+            }
+      fills none _ _ _ _ _ = tt
+      fills (some _) none _ _ _ _ = tt
+      fills (some _) (some _) none _ _ _ = tt
   command_runs t (spread to size count) = ?
