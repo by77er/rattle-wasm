@@ -2,6 +2,9 @@
 # differential.sh JOBS MODULES: runs JOBS processes of differential.mjs, each on its own seeds, and
 # adds up what they say.
 cd "$(dirname "$0")/.." && mkdir -p out
+# Each process needs up to about 0.7 GiB, and 6 GiB should stay free for others.
+free=$(awk '/MemAvailable/ { print int($2 / 1048576) }' /proc/meminfo)
+if ((free < 6 + $1)); then echo "only $free GiB of memory is available, too little for $1 processes"; exit 1; fi
 rm -f out/part*.json
 for ((j = 0; j < $1; j++)); do
   nice -n 15 node test/differential.mjs $((1000 + j * $2)) "$2" >"out/part$j.json" 2>"out/part$j.err" &
