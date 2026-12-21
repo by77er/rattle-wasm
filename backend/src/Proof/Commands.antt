@@ -24,8 +24,10 @@ from WasmCompiler.Correct use IfSome, both
 from WasmCompiler.Straight use execute
 from WasmBackend.Proof.Runs use leads_as
 from native.Bool use eqb, leb, leb-eq-true_iff, ltb
-from native.List use length
-from native.Nat use div-div-eq-div-mul, div-one, mod-eq_of_lt, pow-suc
+from native.List use get_elem?, length, length-set, set
+from native.Nat use
+    add-mul-div_left, add-mul-mod_self_left, div-div-eq-div-mul, div-eq_of_lt, div-one, mod-eq_of_lt,
+    mul_assoc, mul_comm, one-le-pow, pow-add, pow-suc
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
@@ -67,6 +69,60 @@ writes_stored (suc count) address word bytes a =
           λ below. let not_later : leb (address + 1) a ≡ false = grind_qf only below in
             rw (below, not_later) refl ∙ rest)
 
+-- The bytes of a 128-bit number `a + 2^64 * b` are those of `a`, then those of `b`.
+low_bytes : (a b k : ℕ) → a < 2 ^ 64 → k < 8 → (a + 2 ^ 64 * b) / 256 ^ k % 256 ≡ a / 256 ^ k % 256
+low_bytes a b k _ below =
+    let rest : ℕ = 7 - k in
+    let split : 2 ^ 64 * b ≡ 256 ^ k * (256 * (256 ^ rest * b)) =
+      let powers : 256 ^ k * 256 ^ suc rest ≡ 2 ^ 64 =
+        sym (pow-add 256 k (suc rest)) ∙ ap (λ e. 256 ^ e) {x = k + suc rest} {y = 8} (omega only below) in
+      let last : 256 ^ suc rest ≡ 256 * 256 ^ rest = pow-suc 256 rest ∙ mul_comm (256 ^ rest) 256 in
+      ap (λ n. n * b) (sym powers)
+      ∙ mul_assoc (256 ^ k) (256 ^ suc rest) b
+      ∙ ap (λ n. 256 ^ k * (n * b)) last
+      ∙ ap (λ n. 256 ^ k * n) (mul_assoc 256 (256 ^ rest) b) in
+    let positive : 0 < 256 ^ k = one-le-pow k 256 (omega only) in
+    ap (λ n. n / 256 ^ k % 256) (ap (λ m. a + m) split)
+    ∙ ap (λ n. n % 256) (add-mul-div_left a (256 * (256 ^ rest * b)) positive)
+    ∙ add-mul-mod_self_left (a / 256 ^ k) 256 (256 ^ rest * b)
+
+high_bytes : (a b j : ℕ) → a < 2 ^ 64 → (a + 2 ^ 64 * b) / 256 ^ (8 + j) % 256 ≡ b / 256 ^ j % 256
+high_bytes a b j small =
+    let powers : 256 ^ (8 + j) ≡ 2 ^ 64 * 256 ^ j = pow-add 256 8 j in
+    let positive : 0 < 2 ^ 64 = omega only in
+    let top : (a + 2 ^ 64 * b) / 2 ^ 64 ≡ b =
+      let nothing : 0 + b ≡ b = omega only in
+      add-mul-div_left a b positive ∙ ap (λ n. n + b) (div-eq_of_lt small) ∙ nothing in
+    ap (λ n. n % 256)
+      (ap (λ d. (a + 2 ^ 64 * b) / d) powers
+       ∙ sym (div-div-eq-div-mul (a + 2 ^ 64 * b) (2 ^ 64) (256 ^ j))
+       ∙ ap (λ n. n / 256 ^ j) top)
+
+-- Two stores of 8 bytes, as one store of 16.
+pub stored_joined : (to a b : ℕ) (bytes : ℕ → ℕ) (x : ℕ) → a < 2 ^ 64
+    → write_number (write_number bytes to 8 a) (to + 8) 8 b x ≡ stored 16 to (a + 2 ^ 64 * b) bytes x
+stored_joined to a b bytes x small =
+    let same_writes : write_number (write_number bytes to 8 a) (to + 8) 8 b x ≡ write_number bytes to 16 (a + 2 ^ 64 * b) x =
+    by_test (leb to x)
+        (λ above. let above_le : to ≤ x = (leb-eq-true_iff to x).0 above in
+          by_test (ltb x (to + 8))
+            (λ low. let low_lt : x < to + 8 = grind_qf only low in
+              let not_high : leb (to + 8) x ≡ false = grind_qf only low_lt in
+              let inside : ltb x (to + 16) ≡ true = grind_qf only low_lt in
+              rw (above, low, not_high, inside)
+                (sym (low_bytes a b (x - to) small (omega only (above_le, low_lt)))))
+            λ high. let high_le : to + 8 ≤ x = grind_qf only high in
+              let is_high : leb (to + 8) x ≡ true = grind_qf only high_le in
+              let distance : x - to ≡ 8 + (x - (to + 8)) = omega only high_le in
+              let same_end : to + 8 + 8 ≡ to + 16 = omega only in
+              rw (above, high, is_high, same_end)
+                (ap (λ v. cond (ltb x (to + 16)) v (bytes x))
+                     (sym (high_bytes a b (x - (to + 8)) small)
+                      ∙ ap (λ e. (a + 2 ^ 64 * b) / 256 ^ e % 256) (sym distance))))
+        λ below. let not_high : leb (to + 8) x ≡ false = grind_qf only below in
+          rw (below, not_high) refl in
+    same_writes ∙ writes_stored 16 to (a + 2 ^ 64 * b) bytes x
+
 -- Stored bytes that start from equal bytes are equal.
 same_stored : (count to word : ℕ) (old new : ℕ → ℕ) (a : ℕ)
     → new a ≡ old a
@@ -75,6 +131,22 @@ unfolding stored
 same_stored zero _ _ _ _ _ same = same
 same_stored (suc count) to word old new a same =
     ap (cond (eqb a to) (word % 256)) (same_stored count (to + 1) (word / 256) old new a same)
+
+-- ---- Locals
+
+-- A local reads what was last set in it.
+pub get_set_same : {A : Type 0} (l : List A) (i : ℕ) (a : A) → i < length l → get_elem? (set l i a) i ≡ some a
+get_set_same [] i _ inside = let no : ⊥ = omega only inside in elim no [ ]
+get_set_same (_ ∷ _) zero _ _ = refl
+get_set_same (_ ∷ rest) (suc i) a inside = get_set_same rest i a (omega only inside)
+
+-- Setting one local leaves the others.
+pub get_set_other : {A : Type 0} (l : List A) (i j : ℕ) (a : A) → ¬ (i ≡ j) → get_elem? (set l i a) j ≡ get_elem? l j
+get_set_other [] _ _ _ _ = refl
+get_set_other (_ ∷ _) zero zero _ other = let no : ⊥ = other refl in elim no [ ]
+get_set_other (_ ∷ _) zero (suc _) _ _ = refl
+get_set_other (_ ∷ _) (suc _) zero _ _ = refl
+get_set_other (_ ∷ rest) (suc i) (suc j) a other = get_set_other rest i j a λ same. other (ap suc same)
 
 -- ---- What a command's code needs and keeps
 
@@ -129,6 +201,21 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
     writable = it.writable;
     has_bytes = λ address readable. it.has_bytes address readable ∙ ap (λ f. f address) same;
   }
+
+  -- Setting a temporary keeps what the state shows, and the room.
+  pub set_temporary : {scene : Scene} (s : State) (t i : ℕ) (v : W.Value)
+      → Room t s → t ≤ i → i < t + temporaries
+      → Shows scene s → Shows scene (record s { locals = set s.locals i v })
+  set_temporary s t i v room above below it = record {
+    pointer = get_set_other s.locals i 0 v (λ zero. omega only (room.apart, above, zero)) ∙ it.pointer;
+    small = it.small;
+    readable = it.readable;
+    writable = it.writable;
+    has_bytes = it.has_bytes;
+  }
+
+  pub room_kept : (s : State) (t i : ℕ) (v : W.Value) → Room t s → Room t (record s { locals = set s.locals i v })
+  room_kept s t i v room = record { apart = room.apart; fits = rw (length-set s.locals i v) room.fits }
 
   abbrev pub cframe : WasmBackend.Words.Frame
   cframe = code_frame frame
