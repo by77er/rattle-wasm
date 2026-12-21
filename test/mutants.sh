@@ -36,3 +36,18 @@ mutant select-order Interpreter.antt '(cond (eqb c 0) b a ∷ vs)' '(cond (eqb c
 COUNT=12 mutant table-default Interpreter.antt 'get_or depths c last' 'get_or depths c (last + 1)' &
 mutant indirect-type Interpreter.antt 'cond (same_type f.type type) (perform m fuel s vs (call x)) trapping' 'perform m fuel s vs (call x)' &
 wait
+mutant zero-sign Floats.antt '(is_sign_negative a || is_sign_negative b)' '(is_sign_negative a && is_sign_negative b)' &
+mutant nearest-ties Floats.antt 'A.ties_even' 'A.ties_away' &
+mutant single-rounding Floats.antt 'float_operand to from a = is_float to (is_quiet_enough from a) (rounded (format to)' 'float_operand to from a = is_float to (is_quiet_enough from a) (rounded (format from)' &
+mutant truncation-bound Floats.antt 'cond negative (cond (leb whole (2 ^ (n - 1)))' 'cond negative (cond (ltb whole (2 ^ (n - 1)))' &
+wait
+mutant saturation-bound Floats.antt 'bound n unsigned negative = cond negative 0 (2 ^ n - 1)' 'bound n unsigned negative = cond negative 0 (2 ^ n - 2)' &
+mutant nan-lost Floats.antt 'float_unary_of ty neg a = bits (signed_as ty (not (is_minus ty a)) a)' 'float_unary_of ty neg a = bits (signed_as ty (is_minus ty a) a)' &
+mutant copy-overlap Memory.antt '(bytes (from + (other - to)))' '(bytes (from + (other - to) % 8))' &
+mutant low-sign Floats.antt '(extend signed (width_bits w) (width ty) (a % 2 ^ width_bits w))' '(extend unsigned (width_bits w) (width ty) (a % 2 ^ width_bits w))' &
+wait
+mutant host-order Interpreter.antt '(finished (answered s x arguments reply.results reply.received)' '(finished (answered s 0 arguments reply.results reply.received)' &
+mutant valid-tee Valid.antt 'passes [ ty ] [ ty ] t' 'takes ty t' &
+mutant valid-select Valid.antt 'selected (some a) b = only_if (suits b a) (some a)' 'selected (some a) b = some (some a)' &
+mutant valid-leftover Valid.antt '_ ∷ _ ↦ false ]' '_ ∷ _ ↦ true ]' &
+wait

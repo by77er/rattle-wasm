@@ -14,7 +14,7 @@ from RattleLanguage.Bytes use range
 from RattleLanguage.Syntax use IntTy
 from RattleLanguage.Value use Pointer, Value, bool, byte, int, ptr, unit
 from Wasm.Memory use page_size, size_of
-from Wasm.Step use Next, Stack, State, Step, exhausted, going, trapped
+from Wasm.Step use Event, Next, Stack, State, Step, exhausted, going, trapped
 from Wasm.Syntax use
     Code, Module, call, done, frame, i32_of, i64_of, label, load, store, ◌⨾◌
 use Wasm.Syntax as W
@@ -28,6 +28,7 @@ from std.Path use ◌≡◌
 pub record Registers : Type 0 where
   pub called : ℕ  -- the function that is being called, which is all a program counter is used for
   pub pages : ℕ
+  pub history : List Event
   pub globals : List W.Value  -- the first is the pointer to the stack in linear memory
   pub locals : List W.Value
   pub stack : Stack
@@ -38,6 +39,7 @@ state_of cpu = record {
   store = record {
     memory = record { bytes = cpu.bytes; pages = cpu.registers.pages };
     globals = cpu.registers.globals;
+    history = cpu.registers.history;
   };
   locals = cpu.registers.locals;
 }
@@ -45,6 +47,7 @@ state_of cpu = record {
 abbrev bits : W.Value → ℕ
 bits (i32_of n) = n
 bits (i64_of n) = n
+bits (W.float_of _ n) = n
 
 -- What the next instruction, inside its labels and frames, accesses.
 abbrev access_of : Stack → Code → Option Access

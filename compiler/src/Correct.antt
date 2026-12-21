@@ -24,9 +24,9 @@ from RattleTrees.Node use fault, fin, ret, ◌⊕◌
 from RattleTrees.Proofs.Tree use again, iterate_unfold, root-node
 from RattleTrees.Tree use Tree, iterate, node, pure, root, step, ◌>>=◌
 from Wasm.Interpreter use
-    Outcome, after_label, branching, compute, finished, out_of_fuel, perform, returning, run, trapping
+    Host, Outcome, after_label, branching, compute, finished, out_of_fuel, perform, returning, run, trapping
 from Wasm.Memory use page_size, read_number
-from Wasm.Step use Stack, State, arity, split
+from Wasm.Step use Stack, State, split
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Instr, Module, done, i64_of, ◌then◌, ◌⨾◌
 from WasmCompiler.Blocks use Holds, in_list, loads, set_other, set_same, stored, stores
@@ -81,7 +81,7 @@ pub then-done : (a : Code) → (a then done) ≡ a
 then-done done = refl
 then-done (i ⨾ a) = ap (λ rest. i ⨾ rest) (then-done a)
 
-mod _ (m : Module) (base : Declarations) (environment : Environment) (types : List Mir.Ty) where
+mod _ (h : Host) (m : Module) (base : Declarations) (environment : Environment) (types : List Mir.Ty) where
   abbrev pub context : Context
   context = record { declarations = record base { target = wasm }; environment = environment }
 
@@ -100,7 +100,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
     goes_on : {after : Memory} {locals : Locals} {s : State} {fuel : ℕ}
         → Reaches wasm before t after (returned (normally locals))
         → Fits after locals s
-        → o ≡ run m fuel s vs rest
+        → o ≡ run h m fuel s vs rest
         → After labels before t vs rest o
     leaves : {after : Memory} {depth : ℕ} {locals : Locals} {s : State} {inner : Stack}
         → Reaches wasm before t after (returned (exiting depth locals))
@@ -138,7 +138,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
   Follows labels tree code =
       (rest : Code) (fuel : ℕ) (before : Memory) (locals : Locals) (s : State) (vs : Stack)
       → Fits before locals s
-      → After labels before (tree locals) vs rest (run m fuel s vs (code then rest))
+      → After labels before (tree locals) vs rest (run h m fuel s vs (code then rest))
 
   returns : {A : Type 0} {memory : Memory} (a : A) → Reaches wasm memory (pure {E = Op ⊕ Call} a) memory (returned a)
   returns a = ends (root-node _)
@@ -148,7 +148,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
       → Follows labels second b
       → Follows labels (λ locals. first locals >>= and_then second) (a then b)
   sequence {labels} {first} {second} {a} {b} first_ok second_ok rest fuel before locals s vs fits =
-      subst (λ code. After labels before (first locals >>= and_then second) vs rest (run m fuel s vs code))
+      subst (λ code. After labels before (first locals >>= and_then second) vs rest (run h m fuel s vs code))
         (sym (then-then a b rest)) (continue (first_ok (b then rest) fuel before locals s vs fits))
     where
       continue : {o : Outcome}
@@ -169,16 +169,16 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
 
   -- What is left to do once an instruction has given its outcome.
   abbrev after_it : (fuel : ℕ) → (vs : Stack) → Code → Outcome → Outcome
-  after_it fuel _ rest (finished s vs) = run m fuel s vs rest
+  after_it fuel _ rest (finished s vs) = run h m fuel s vs rest
   after_it _ _ _ o = o
 
   starts : (fuel : ℕ) (s : State) (vs : Stack) (i : Instr) (rest : Code)
-      → run m (suc fuel) s vs (i ⨾ rest) ≡ after_it fuel vs rest (perform m fuel s vs i)
+      → run h m (suc fuel) s vs (i ⨾ rest) ≡ after_it fuel vs rest (perform h m fuel s vs i)
   unfolding run
-  starts fuel s vs i rest = by_outcome (perform m fuel s vs i)
+  starts fuel s vs i rest = by_outcome (perform h m fuel s vs i)
     where
       by_outcome : (o : Outcome)
-          → elim o [ finished s' vs' ↦ run m fuel s' vs' rest | other ↦ other ]
+          → elim o [ finished s' vs' ↦ run h m fuel s' vs' rest | other ↦ other ]
             ≡ after_it fuel vs rest o
       by_outcome (finished _ _) = refl
       by_outcome (branching _ _ _) = refl
@@ -193,13 +193,13 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
   block_end vs o = after_label vs o
 
   blocks_perform : (fuel : ℕ) (s : State) (vs : Stack) (code : Code)
-      → perform m (suc fuel) s vs (W.block none code) ≡ block_end vs (run m fuel s [] code)
+      → perform h m (suc fuel) s vs (W.block W.plain code) ≡ block_end vs (run h m fuel s [] code)
   unfolding perform
-  blocks_perform fuel s vs code = by_outcome (run m fuel s [] code)
+  blocks_perform fuel s vs code = by_outcome (run h m fuel s [] code)
     where
       by_outcome : (o : Outcome)
           → elim o [
-              | branching zero s' inner ↦ elim (split (arity none) inner) [
+              | branching zero s' inner ↦ elim (split 0 inner) [
                 | some (top, _) ↦ finished s' (top ++ vs)
                 | none ↦ Outcome.stuck
               ]
@@ -218,16 +218,16 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
   loop_end _ vs o = after_label vs o
 
   loops_perform : (fuel : ℕ) (s : State) (vs : Stack) (code : Code)
-      → perform m (suc fuel) s vs (W.loop none code)
-        ≡ loop_end (λ s'. perform m fuel s' vs (W.loop none code)) vs (run m fuel s [] code)
+      → perform h m (suc fuel) s vs (W.loop W.plain code)
+        ≡ loop_end (λ s'. perform h m fuel s' vs (W.loop W.plain code)) vs (run h m fuel s [] code)
   unfolding perform
-  loops_perform fuel s vs code = by_outcome (run m fuel s [] code)
+  loops_perform fuel s vs code = by_outcome (run h m fuel s [] code)
     where
       by_outcome : (o : Outcome)
           → elim o [
-              | branching zero s' _ ↦ perform m fuel s' vs (W.loop none code)
+              | branching zero s' _ ↦ perform h m fuel s' vs (W.loop W.plain code)
               | other ↦ after_label vs other
-            ] ≡ loop_end (λ s'. perform m fuel s' vs (W.loop none code)) vs o
+            ] ≡ loop_end (λ s'. perform h m fuel s' vs (W.loop W.plain code)) vs o
       by_outcome (finished _ _) = refl
       by_outcome (branching zero _ _) = refl
       by_outcome (branching (suc _) _ _) = refl
@@ -246,7 +246,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
       After labels before t vs rest (outside fuel vs rest o)
 
   nothing_left : (fuel : ℕ) (s : State) (vs : Stack)
-      → (run m fuel s vs done ≡ out_of_fuel) ⊎ (run m fuel s vs done ≡ finished s vs)
+      → (run h m fuel s vs done ≡ out_of_fuel) ⊎ (run h m fuel s vs done ≡ finished s vs)
   unfolding run
   nothing_left zero _ _ = inl refl
   nothing_left (suc _) _ _ = inr refl
@@ -289,22 +289,22 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
     leaves_if fuel (hands_back it shows holds is) = hands_back it shows holds (ap (outside fuel vs rest) is)
 
   only_then : (code : Code) (tree : Tree (Op ⊕ Call) Flow) (labels : ℕ → ℕ) (before : Memory) (fuel : ℕ) (s : State)
-      → After labels before tree [] done (run m fuel s [] (code then done))
-      → After labels before tree [] done (run m fuel s [] code)
+      → After labels before tree [] done (run h m fuel s [] (code then done))
+      → After labels before tree [] done (run h m fuel s [] code)
   only_then code tree labels before fuel s =
-      subst (λ all. After labels before tree [] done (run m fuel s [] all)) (then-done code)
+      subst (λ all. After labels before tree [] done (run h m fuel s [] all)) (then-done code)
 
   block_ok : {labels : ℕ → ℕ} {tree : Locals → Tree (Op ⊕ Call) Flow} {code : Code}
       → Follows (under labels) tree code
       → Follows labels (λ locals. tree locals >>= λ flow. pure (after_block flow))
-          (W.block none code ⨾ done)
+          (W.block W.plain code ⨾ done)
   unfolding run perform
   block_ok body_ok rest zero before locals s vs fits = spent refl
   block_ok body_ok rest (suc zero) before locals s vs fits = spent refl
   block_ok {labels} {tree} {code} body_ok rest (suc (suc fuel)) before locals s vs fits =
       subst (After labels before (tree locals >>= λ flow. pure (after_block flow)) vs rest)
         (sym (
-          starts (suc fuel) s vs (W.block none code) rest
+          starts (suc fuel) s vs (W.block W.plain code) rest
           ∙ ap (after_it (suc fuel) vs rest) (blocks_perform fuel s vs code)))
         (leaves_block labels vs rest (suc fuel)
           (only_then code (tree locals) (under labels) before fuel s
@@ -312,14 +312,14 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
 
   if_ok : {labels : ℕ → ℕ} {tree : Locals → Tree (Op ⊕ Call) Flow} {code : Code}
       → Follows (λ depth. suc (labels depth)) tree code
-      → Follows labels tree (W.block none code ⨾ done)
+      → Follows labels tree (W.block W.plain code ⨾ done)
   unfolding run perform
   if_ok body_ok rest zero before locals s vs fits = spent refl
   if_ok body_ok rest (suc zero) before locals s vs fits = spent refl
   if_ok {labels} {tree} {code} body_ok rest (suc (suc fuel)) before locals s vs fits =
       subst (After labels before (tree locals) vs rest)
         (sym (
-          starts (suc fuel) s vs (W.block none code) rest
+          starts (suc fuel) s vs (W.block W.plain code) rest
           ∙ ap (after_it (suc fuel) vs rest) (blocks_perform fuel s vs code)))
         (leaves_if labels vs rest (suc fuel)
           (only_then code (tree locals) (λ depth. suc (labels depth)) before fuel s
@@ -331,10 +331,10 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
   round tree current = tree current >>= λ flow. pure (after_iteration flow)
 
   abbrev around : Code → Instr
-  around code = W.loop none (code then W.br 0 ⨾ done)
+  around code = W.loop W.plain (code then W.br 0 ⨾ done)
 
   back : (fuel : ℕ) (s : State) (vs : Stack)
-      → (run m fuel s vs (W.br 0 ⨾ done) ≡ out_of_fuel) ⊎ (run m fuel s vs (W.br 0 ⨾ done) ≡ branching 0 s vs)
+      → (run h m fuel s vs (W.br 0 ⨾ done) ≡ out_of_fuel) ⊎ (run h m fuel s vs (W.br 0 ⨾ done) ≡ branching 0 s vs)
   unfolding run perform compute
   back zero _ _ = inl refl
   back (suc zero) _ _ = inl refl
@@ -346,17 +346,17 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
     Loops fuel = (before : Memory) (locals : Locals) (s : State)
         → Fits before locals s
         → After labels before (iterate (round tree) locals) vs rest
-            (after_it left vs rest (perform m fuel s vs (around code)))
+            (after_it left vs rest (perform h m fuel s vs (around code)))
 
     abbrev seen : (fuel : ℕ) → Outcome → Outcome
-    seen fuel o = after_it left vs rest (loop_end (λ s'. perform m fuel s' vs (around code)) vs o)
+    seen fuel o = after_it left vs rest (loop_end (λ s'. perform h m fuel s' vs (around code)) vs o)
 
     -- One more time round, from the top.
     goes_round : (fuel : ℕ) → Loops fuel
         → {before after : Memory} {locals locals' : Locals} {s' : State} {o : Outcome}
         → Reaches wasm before (round tree locals) after (returned (inl locals'))
         → Fits after locals' s'
-        → o ≡ after_it left vs rest (perform m fuel s' vs (around code))
+        → o ≡ after_it left vs rest (perform h m fuel s' vs (around code))
         → After labels before (iterate (round tree) locals) vs rest o
     unfolding Loops
     goes_round fuel later {before} {after} {locals} {locals'} {s'} {o} it fits is =
@@ -621,7 +621,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
         bind (read_digits 8 bytes) λ bits. some (int u64 (from_bits u64 bits))
 
   abbrev load_code : Instr → Code
-  load_code i = i ⨾ W.wrap_i64 ⨾ W.load W.i64 W.bits64 W.unsigned 0 ⨾ done
+  load_code i = i ⨾ W.change W.wrap_i64 ⨾ W.load W.i64 W.bits64 W.unsigned 0 ⨾ done
 
   load_ok : (pointer : Operand) (i : Instr)
       → OperandFollows pointer i
@@ -667,7 +667,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
                     (sym is) (ends (root-node _))))
                 (subst (λ z. Shows (int u64 z) n) (sym (word_bits n small)) (number n small))
                 λ vs.
-                  step_in i (W.wrap_i64 ⨾ W.load W.i64 W.bits64 W.unsigned 0 ⨾ done) s s vs (i64_of p.address ∷ vs)
+                  step_in i (W.change W.wrap_i64 ⨾ W.load W.i64 W.bits64 W.unsigned 0 ⨾ done) s s vs (i64_of p.address ∷ vs)
                     is_so (does vs)
                   ∙ step_in (W.load W.i64 W.bits64 W.unsigned 0) done s s (W.i32_of (p.address % 2 ^ 32) ∷ vs)
                     (i64_of n ∷ vs) refl
@@ -747,10 +747,10 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
   through : {labels : ℕ → ℕ} {before : Memory} {tree : Tree (Op ⊕ Call) Flow} {vs' : Stack} {rest : Code}
       (code more : Code) (fuel : ℕ) (s after : State) (vs left : Stack)
       → execute code s vs ≡ some (after, left)
-      → ((fuel' : ℕ) → After labels before tree vs' rest (run m fuel' after left more))
-      → After labels before tree vs' rest (run m fuel s vs (code then more))
+      → ((fuel' : ℕ) → After labels before tree vs' rest (run h m fuel' after left more))
+      → After labels before tree vs' rest (run h m fuel s vs (code then more))
   through {labels} {before} {tree} {vs'} {rest} code more fuel s after vs left is next =
-      elim (straight m more after left code fuel s vs is) [
+      elim (straight h m more after left code fuel s vs is) [
         | inl ended ↦ spent ended
         | inr (fuel', same) ↦ subst (After labels before tree vs' rest) (sym same) (next fuel')
       ]
@@ -812,7 +812,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
       → Shows v n
       → execute code s vs ≡ some (s, i64_of n ∷ vs)
       → After labels memory (finish_with context types locals x v) vs rest
-          (run m fuel s vs ((code then W.local_set x ⨾ done) then rest))
+          (run h m fuel s vs ((code then W.local_set x ⨾ done) then rest))
   unfolding compute
   finish_ok {labels} x v n code rest fuel memory locals s vs fits shows does = by_type (get_elem? types x) refl
     where
@@ -831,7 +831,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
               (or_fault (
                 bind (bind found λ ty. only_if (has_type context v ty) (update locals x v))
                   λ changed. some (normally changed)))
-              vs rest (run m fuel s vs ((code then W.local_set x ⨾ done) then rest))
+              vs rest (run h m fuel s vs ((code then W.local_set x ⨾ done) then rest))
       by_type none _ = may_fault (faults (root-node _))
       by_type (some ty) is = typed (has_type context v ty)
         where
@@ -839,7 +839,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
               → After labels memory
                   (or_fault (
                     bind (only_if b (update locals x v)) λ changed. some (normally changed)))
-                  vs rest (run m fuel s vs ((code then W.local_set x ⨾ done) then rest))
+                  vs rest (run h m fuel s vs ((code then W.local_set x ⨾ done) then rest))
           typed false = may_fault (faults (root-node _))
           typed true =
               let small = subst (λ count. x < count) (sym fits.room) (in_list types x is) in
@@ -858,7 +858,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
           → Fits memory locals s
           → Evaluates memory s (run_rvalue wasm r (evaluate context locals r)) code (λ vs. vs)
           → After labels memory (run_statement context types (Mir.assign x r) locals) vs rest
-              (run m fuel s vs ((code then W.local_set x ⨾ done) then rest))
+              (run h m fuel s vs ((code then W.local_set x ⨾ done) then rest))
       by_value rest fuel memory locals s vs fits (undefined it) = may_fault (faults-bind _ it)
       by_value rest fuel memory locals s vs fits (puts {v} {n} it shows does) =
           prefixed it (finish_ok x v n code rest fuel memory locals s vs fits shows (does vs))
@@ -873,7 +873,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
       hands : (v : Value) (n : ℕ) (fuel : ℕ)
           → Shows v n
           → After labels memory (pure (Flow.returning v)) vs rest
-              (run m fuel s (i64_of n ∷ vs) (W.return ⨾ rest))
+              (run h m fuel s (i64_of n ∷ vs) (W.return ⨾ rest))
       hands _ _ zero _ = spent refl
       hands _ _ (suc zero) _ = spent refl
       hands v n (suc (suc _)) shows = hands_back (returns _) shows fits.holds refl
@@ -881,7 +881,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
       by_read : (found : Option Value)
           → Puts found s i
           → After labels memory (or_fault (bind found λ v. some (Flow.returning v))) vs rest
-              (run m fuel s vs ((i ⨾ W.return ⨾ done) then rest))
+              (run h m fuel s vs ((i ⨾ W.return ⨾ done) then rest))
       by_read none _ = may_fault (faults (root-node _))
       by_read (some v) i_puts =
           let (n, shows, is_so, does) = i_puts v refl in
@@ -895,7 +895,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
       → (rest : Code) (fuel : ℕ) (memory : Memory) (locals : Locals) (s : State) (vs : Stack)
       → Fits memory locals s
       → After labels memory (tree locals) vs rest
-          (run m fuel s (W.i32_of c ∷ vs) (W.if none yes_code no_code ⨾ rest))
+          (run h m fuel s (W.i32_of c ∷ vs) (W.if W.plain yes_code no_code ⨾ rest))
   unfolding run perform
   choice_ok _ _ _ _ _ _ _ zero _ _ _ _ _ = spent refl
   choice_ok _ _ _ _ _ _ _ (suc zero) _ _ _ _ _ = spent refl
@@ -903,8 +903,8 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
   choice_ok {labels} {tree} yes_code no_code code c is code_ok rest (suc (suc (suc fuel))) memory locals s vs fits =
       subst (After labels memory (tree locals) vs rest)
         (sym (
-          starts (suc (suc fuel)) s (W.i32_of c ∷ vs) (W.if none yes_code no_code) rest
-          ∙ ap (λ chosen. after_it (suc (suc fuel)) vs rest (perform m (suc fuel) s vs (W.block none chosen))) is
+          starts (suc (suc fuel)) s (W.i32_of c ∷ vs) (W.if W.plain yes_code no_code) rest
+          ∙ ap (λ chosen. after_it (suc (suc fuel)) vs rest (perform h m (suc fuel) s vs (W.block W.plain chosen))) is
           ∙ ap (after_it (suc (suc fuel)) vs rest) (blocks_perform fuel s vs code)))
         (leaves_if labels vs rest (suc (suc fuel))
           (only_then code (tree locals) (λ depth. suc (labels depth)) memory fuel s
@@ -915,7 +915,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
       → Follows (λ depth. suc (labels depth)) (run_body context types on_true) yes_code
       → Follows (λ depth. suc (labels depth)) (run_body context types on_false) no_code
       → Follows labels (run_statement context types (Mir.cond condition on_true on_false))
-          (i ⨾ W.wrap_i64 ⨾ W.if none yes_code no_code ⨾ done)
+          (i ⨾ W.change W.wrap_i64 ⨾ W.if W.plain yes_code no_code ⨾ done)
   unfolding compute
   cond_ok {labels} condition on_true on_false i yes_code no_code i_ok yes_ok no_ok rest fuel memory locals s vs fits =
       by_read (read context locals condition) (i_ok memory locals s fits)
@@ -924,7 +924,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
           → After labels memory
               (or_fault (some b) >>= λ holds.
                 cond holds (run_body context types on_true locals) (run_body context types on_false locals))
-              vs rest (run m fuel' s (W.i32_of (cond b 1 0 % 2 ^ 32) ∷ vs) (W.if none yes_code no_code ⨾ rest))
+              vs rest (run h m fuel' s (W.i32_of (cond b 1 0 % 2 ^ 32) ∷ vs) (W.if W.plain yes_code no_code ⨾ rest))
       chooses_by true fuel' =
           prefixed (returns true)
             (choice_ok {tree = run_body context types on_true} yes_code no_code yes_code 1 refl yes_ok rest fuel'
@@ -939,7 +939,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
           → After labels memory
               (or_fault (bind found as_bool) >>= λ holds.
                 cond holds (run_body context types on_true locals) (run_body context types on_false locals))
-              vs rest (run m fuel s vs ((i ⨾ W.wrap_i64 ⨾ W.if none yes_code no_code ⨾ done) then rest))
+              vs rest (run h m fuel s vs ((i ⨾ W.change W.wrap_i64 ⨾ W.if W.plain yes_code no_code ⨾ done) then rest))
       by_read none _ = may_fault (faults-bind _ (faults (root-node _)))
       by_read (some v) i_puts = let (n, shows, is_so, does) = i_puts v refl in by_shows shows is_so does
         where
@@ -950,16 +950,16 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
               → After labels memory
                   (or_fault (as_bool v) >>= λ holds.
                     cond holds (run_body context types on_true locals) (run_body context types on_false locals))
-                  vs rest (run m fuel s vs ((i ⨾ W.wrap_i64 ⨾ W.if none yes_code no_code ⨾ done) then rest))
+                  vs rest (run h m fuel s vs ((i ⨾ W.change W.wrap_i64 ⨾ W.if W.plain yes_code no_code ⨾ done) then rest))
           by_shows (number _ _) _ _ = may_fault (faults-bind _ (faults (root-node _)))
           by_shows (address _ _) _ _ = may_fault (faults-bind _ (faults (root-node _)))
           by_shows (truth b) is_so does =
-              through (i ⨾ W.wrap_i64 ⨾ done) (W.if none yes_code no_code ⨾ rest) fuel s s vs (W.i32_of (cond b 1 0 % 2 ^ 32) ∷ vs)
-                (step_in i (W.wrap_i64 ⨾ done) s s vs (i64_of (cond b 1 0) ∷ vs) is_so (does vs))
+              through (i ⨾ W.change W.wrap_i64 ⨾ done) (W.if W.plain yes_code no_code ⨾ rest) fuel s s vs (W.i32_of (cond b 1 0 % 2 ^ 32) ∷ vs)
+                (step_in i (W.change W.wrap_i64 ⨾ done) s s vs (i64_of (cond b 1 0) ∷ vs) is_so (does vs))
                 (chooses_by b)
 
   abbrev store_code : Instr → Instr → Code
-  store_code i j = i ⨾ W.wrap_i64 ⨾ j ⨾ W.store W.i64 W.bits64 0 ⨾ done
+  store_code i j = i ⨾ W.change W.wrap_i64 ⨾ j ⨾ W.store W.i64 W.bits64 0 ⨾ done
 
   -- What a store does, once its operands are read.
   abbrev storing : (found other : Option Value) (nans : ℕ) → Option Action
@@ -975,7 +975,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
       → OperandFollows pointer i
       → OperandFollows source j
       → Follows labels (run_statement context types (Mir.store (Mir.deref pointer (Mir.int u64)) source))
-          (i ⨾ W.wrap_i64 ⨾ j ⨾ W.store W.i64 W.bits64 0 ⨾ done)
+          (i ⨾ W.change W.wrap_i64 ⨾ j ⨾ W.store W.i64 W.bits64 0 ⨾ done)
   unfolding compute
   store_ok {labels} pointer source i j i_ok j_ok rest fuel memory locals s vs fits =
       by_reads (read context locals pointer) (read context locals source) (i_ok memory locals s fits)
@@ -986,7 +986,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
           → choose_nans other ≡ pure 0
           → storing found other 0 ≡ none
           → After labels memory (store_tree locals found other) vs rest
-              (run m fuel s vs (store_code i j then rest))
+              (run h m fuel s vs (store_code i j then rest))
       bad found other is_pure is_none =
           may_fault (reaches-bind (λ nans. run_action (storing found other nans) >>= λ _. pure (normally locals))
             (subst (λ u. Reaches wasm memory u memory (returned 0)) (sym is_pure) (returns 0))
@@ -1006,7 +1006,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
                   bind (only_if is_word (number_bytes little_endian 8 (n % 2 ^ 64) V.no_provenance)) λ bytes.
                     performs (on_memory (store p 8 8 bytes)) λ _. some V.unit)
                 >>= λ _. pure (normally locals))
-              vs rest (run m fuel s vs (store_code i j then rest))
+              vs rest (run h m fuel s vs (store_code i j then rest))
       by_number _ _ false _ _ _ _ _ =
           may_fault (reaches-bind _ (returns 0) (faults-bind _ (faults (root-node _))))
       by_number p n true small i_so i_does j_so j_does = elim (stores memory s.store.memory p n small fits.holds) [
@@ -1017,7 +1017,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
         | inr (after, answers, inside, holds) ↦
             let s' = record s { store.memory = stored s.store.memory p.address n } in
             through (store_code i j) rest fuel s s' vs vs
-              (step_in i (W.wrap_i64 ⨾ j ⨾ W.store W.i64 W.bits64 0 ⨾ done) s s vs (i64_of p.address ∷ vs) i_so (i_does vs)
+              (step_in i (W.change W.wrap_i64 ⨾ j ⨾ W.store W.i64 W.bits64 0 ⨾ done) s s vs (i64_of p.address ∷ vs) i_so (i_does vs)
               ∙ step_in j (W.store W.i64 W.bits64 0 ⨾ done) s s (W.i32_of (p.address % 2 ^ 32) ∷ vs)
                 (i64_of n ∷ W.i32_of (p.address % 2 ^ 32) ∷ vs) j_so (j_does _)
               ∙ step_in (W.store W.i64 W.bits64 0) done s s' (i64_of n ∷ W.i32_of (p.address % 2 ^ 32) ∷ vs) vs refl
@@ -1045,7 +1045,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
           → is_straight j ≡ true
           → ((vs : Stack) → compute j s vs ≡ finished s (i64_of n ∷ vs))
           → After labels memory (store_tree locals (some v) (some w)) vs rest
-              (run m fuel s vs (store_code i j then rest))
+              (run h m fuel s vs (store_code i j then rest))
       by_shows (address p _) (number n small) = by_number p n (V.fits u64 (pos n)) small
       by_shows (address a _) (truth b) = λ _ _ _ _. bad (some (ptr a)) (some (bool b)) refl refl
       by_shows (address a _) (address b _) = λ _ _ _ _. bad (some (ptr a)) (some (ptr b)) refl refl
@@ -1060,7 +1060,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
           → Puts found s i
           → Puts other s j
           → After labels memory (store_tree locals found other) vs rest
-              (run m fuel s vs (store_code i j then rest))
+              (run h m fuel s vs (store_code i j then rest))
       by_reads (some v) (some w) i_puts j_puts =
           let (_, shows, i_so, i_does) = i_puts v refl in
           let (_, other, j_so, j_does) = j_puts w refl in
@@ -1070,7 +1070,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
           no_place : {w : Value} {n : ℕ}
               → Shows w n
               → After labels memory (store_tree locals none (some w)) vs rest
-                  (run m fuel s vs (store_code i j then rest))
+                  (run h m fuel s vs (store_code i j then rest))
           no_place (number b _) = bad none (some (int u64 (pos b))) refl refl
           no_place (truth b) = bad none (some (bool b)) refl refl
           no_place (address b _) = bad none (some (ptr b)) refl refl
@@ -1080,7 +1080,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
           no_value : {v : Value} {n : ℕ}
               → Shows v n
               → After labels memory (store_tree locals (some v) none) vs rest
-                  (run m fuel s vs (store_code i j then rest))
+                  (run h m fuel s vs (store_code i j then rest))
           no_value (number b _) = bad (some (int u64 (pos b))) none refl refl
           no_value (truth b) = bad (some (bool b)) none refl refl
           no_value (address b _) = bad (some (ptr b)) none refl refl
@@ -1132,7 +1132,7 @@ mod _ (m : Module) (base : Declarations) (environment : Environment) (types : Li
       → body_code labels body ≡ some code
       → (fuel : ℕ) (memory : Memory) (locals : Locals) (s : State)
       → Fits memory locals s
-      → After labels memory (run_body context types body locals) [] done (run m fuel s [] code)
+      → After labels memory (run_body context types body locals) [] done (run h m fuel s [] code)
   body_follows labels body code is fuel memory locals s fits =
       only_then code (run_body context types body locals) labels memory fuel s
         (subst (λ o. IfSome o (Follows labels (run_body context types body))) is (body_ok labels body)

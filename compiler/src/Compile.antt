@@ -12,8 +12,8 @@ from RattleLanguage.Syntax use
 from RattleLanguage.Target use Target, x86_64
 use RattleLanguage.Syntax as Mir
 from Wasm.Syntax use
-    Code, Instr, add, binary, bits64, block, br, compare, const, done, eq, extend_i32, i64, i64_of,
-    if, local_get, local_set, loop, lt, mul, return, sub, unreachable, unsigned, wrap_i64,
+    Code, Instr, add, binary, bits64, block, br, change, compare, const, done, eq, extend_i32, i64, i64_of,
+    if, local_get, local_set, loop, lt, mul, plain, return, sub, unreachable, unsigned, wrap_i64,
     ◌then◌, ◌⨾◌
 use Wasm.Syntax as W
 from native.Bool use ltb
@@ -40,9 +40,9 @@ abbrev pub operator_code : Mir.BinaryOp → Option Code
 operator_code (Mir.add wrapping) = some (binary i64 add ⨾ done)
 operator_code (Mir.sub wrapping) = some (binary i64 sub ⨾ done)
 operator_code (Mir.mul wrapping) = some (binary i64 mul ⨾ done)
-operator_code Mir.eq = some (compare i64 eq ⨾ extend_i32 unsigned ⨾ done)
+operator_code Mir.eq = some (compare i64 eq ⨾ change (extend_i32 unsigned) ⨾ done)
 operator_code Mir.lt =
-    some (compare i64 (lt unsigned) ⨾ extend_i32 unsigned ⨾ done)
+    some (compare i64 (lt unsigned) ⨾ change (extend_i32 unsigned) ⨾ done)
 operator_code _ = none
 
 -- Leaves the value on the stack.
@@ -51,7 +51,7 @@ rvalue_code (Rvalue.operand source) = bind (operand_code source) λ i. some (i �
 rvalue_code (Rvalue.binary op (int u64) left right) = bind (operand_code left) λ a.
     bind (operand_code right) λ b. bind (operator_code op) λ code. some (a ⨾ b ⨾ code)
 rvalue_code (Rvalue.load (deref pointer (int u64))) = bind (operand_code pointer) λ p.
-    some (p ⨾ wrap_i64 ⨾ W.load i64 bits64 unsigned 0 ⨾ done)
+    some (p ⨾ change wrap_i64 ⨾ W.load i64 bits64 unsigned 0 ⨾ done)
 rvalue_code _ = none
 
 -- `labels` says which WebAssembly label each of MIR's exits is.
@@ -65,18 +65,18 @@ abbrev mutual
       bind (rvalue_code rvalue) λ code. some (code then local_set target ⨾ done)
   statement_code _ (Statement.store (deref pointer (int u64)) source) =
       bind (operand_code pointer) λ p. bind (operand_code source) λ value.
-        some (p ⨾ wrap_i64 ⨾ value ⨾ W.store i64 bits64 0 ⨾ done)
+        some (p ⨾ change wrap_i64 ⨾ value ⨾ W.store i64 bits64 0 ⨾ done)
   -- WebAssembly's `if` is a label too, and MIR's is not.
   statement_code labels (Statement.cond condition on_true on_false) =
       bind (operand_code condition) λ c.
         bind (body_code (λ depth. suc (labels depth)) on_true) λ yes_code.
           bind (body_code (λ depth. suc (labels depth)) on_false) λ no_code.
-            some (c ⨾ wrap_i64 ⨾ if none yes_code no_code ⨾ done)
+            some (c ⨾ change wrap_i64 ⨾ if plain yes_code no_code ⨾ done)
   statement_code labels (Statement.block body) =
-      bind (body_code (under labels) body) λ code. some (block none code ⨾ done)
+      bind (body_code (under labels) body) λ code. some (block plain code ⨾ done)
   -- MIR's loop goes round at the end of its body, and WebAssembly's only at a branch.
   statement_code labels (Statement.loop body) =
-      bind (body_code (under labels) body) λ code. some (loop none (code then br 0 ⨾ done) ⨾ done)
+      bind (body_code (under labels) body) λ code. some (loop plain (code then br 0 ⨾ done) ⨾ done)
   statement_code labels (exit depth) = some (br (labels depth) ⨾ done)
   statement_code _ (Statement.return source) =
       bind (operand_code source) λ value. some (value ⨾ return ⨾ done)

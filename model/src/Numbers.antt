@@ -3,7 +3,7 @@
 use Prim.Native.Nat
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
 from Wasm.Syntax use
-    BinaryOp, Comparison, Sign, Ty, UnaryOp, Value, Width, add, and, bits16, bits32, bits64, bits8,
+    BinaryOp, Comparison, Sign, Ty, UnaryOp, Value, ValueTy, Width, float, float_of, int, add, and, bits16, bits32, bits64, bits8,
     clz, ctz, div, eq, ge, gt, i32, i32_of, i64, i64_of, le, lt, mul, ne, or, popcnt, rem, rotl,
     rotr, shl, shr, signed, sub, unsigned, xor
 from native.Bool use eqb, leb, ltb
@@ -24,8 +24,9 @@ abbrev pub value : Ty → (bits : ℕ) → Value
 value i32 bits = i32_of bits
 value i64 bits = i64_of bits
 
-abbrev pub zero_of : Ty → Value
-zero_of ty = value ty 0
+abbrev pub zero_of : ValueTy → Value
+zero_of (int ty) = value ty 0
+zero_of (float ty) = float_of ty 0
 
 abbrev pub bits_of : Ty → Value → Option ℕ
 bits_of i32 (i32_of bits) = some bits

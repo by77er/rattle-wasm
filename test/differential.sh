@@ -12,14 +12,14 @@ done
 wait
 node -e '
 const parts = process.argv.slice(1).map((f) => require("fs").readFileSync(f, "utf8").trim());
-const sum = { calls: 0, failures: 0, broken: 0, endings: {}, used: {} };
+const sum = { calls: 0, failures: 0, broken: 0, valid: 0, invalid: 0, endings: {}, used: {} };
 const add = (to, from) => { for (const k in from) to[k] = (to[k] ?? 0) + from[k]; };
 for (const p of parts) {
   const line = p.split("\n").at(-1);
   if (!line.startsWith("{")) { sum.broken++; continue; }
   if (p.includes("\n")) console.log(p.slice(0, 600));
   const r = JSON.parse(line);
-  sum.calls += r.calls; sum.failures += r.failures; add(sum.endings, r.endings); add(sum.used, r.used);
+  sum.calls += r.calls; sum.failures += r.failures; sum.valid += r.valid; sum.invalid += r.invalid; add(sum.endings, r.endings); add(sum.used, r.used);
 }
 sum.kinds = Object.keys(sum.used).length;
 sum.rarest = Object.entries(sum.used).sort((a, b) => a[1] - b[1]).slice(0, 6);

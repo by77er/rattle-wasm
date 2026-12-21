@@ -31,6 +31,15 @@ write_number bytes address size number other =
     cond (leb address other && ltb other (address + size))
       (number / 256 ^ (other - address) % 256) (bytes other)
 
+abbrev pub filled : (bytes : ℕ → ℕ) (address size byte : ℕ) → ℕ → ℕ
+filled bytes address size byte other =
+    cond (leb address other && ltb other (address + size)) byte (bytes other)
+
+-- As if the source were read first, so the two may overlap.
+abbrev pub copied : (bytes : ℕ → ℕ) (to from size : ℕ) → ℕ → ℕ
+copied bytes to from size other =
+    cond (leb to other && ltb other (to + size)) (bytes (from + (other - to))) (bytes other)
+
 -- New pages hold zeros.
 abbrev pub grown : Memory → (more : ℕ) → Memory
 grown memory more = record {

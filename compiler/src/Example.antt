@@ -5,7 +5,7 @@ from Prim.Native.Nat use ℕ, ◌*◌
 use RattleLanguage.Syntax as Mir
 from RattleLanguage.Syntax use Body, copy, u64, ◌⨾◌, skip, wrapping
 from Wasm.Observed use module_bytes, observed
-from Wasm.Syntax use Module, i64, i64_of, unreachable, ◌then◌
+from Wasm.Syntax use Module, i64, i64_of, int, unreachable, ◌then◌
 use Wasm.Syntax as W
 from WasmCompiler.Compile use body_code
 from std.List use List, [], ◌∷◌
@@ -35,23 +35,27 @@ example =
 
 m : Module
 m = record {
+  imports = [];
   functions = [ record {
-    type = record { parameters = [ i64, i64 ]; results = [ i64 ] };
-    locals = [ i64, i64, i64, i64, i64 ];
+    type = record { parameters = [ int i64, int i64 ]; results = [ int i64 ] };
+    locals = [ int i64, int i64, int i64, int i64, int i64 ];
     body = elim (body_code (λ depth. depth) example) [
       | some code ↦ code then W.◌⨾◌ unreachable W.done
       | none ↦ W.done
     ];
   } ];
   table = [];
+  globals = [];
+  pages = 1;
   max_pages = 1;
+  data_segments = [];
 }
 
 pub results : List (List ℕ)
 results = [
-  module_bytes m 1 [],
-  observed m 1 [] 0 [ i64_of 64, i64_of 0 ] [ 64 ],
-  observed m 1 [] 0 [ i64_of 64, i64_of 1 ] [ 64 ],
-  observed m 1 [] 0 [ i64_of 128, i64_of 10 ] [ 128 ],
-  observed m 1 [] 0 [ i64_of 65528, i64_of 100 ] [ 65528 ]
+  module_bytes m,
+  observed m 0 [ i64_of 64, i64_of 0 ] [ 64 ],
+  observed m 0 [ i64_of 64, i64_of 1 ] [ 64 ],
+  observed m 0 [ i64_of 128, i64_of 10 ] [ 128 ],
+  observed m 0 [ i64_of 65528, i64_of 100 ] [ 65528 ]
 ]
