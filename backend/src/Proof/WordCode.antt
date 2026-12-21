@@ -41,11 +41,14 @@ abbrev pub code_frame : Meaning.Frame → Frame
 code_frame f = record { places = f.places; image = f.image; thread = f.thread }
 
 -- What a WebAssembly state shows of a scene: the frame pointer in local 0, and every byte that the
--- scene may read, all of them below 4 GiB.
+-- scene may read. Everything that it may read or write is inside the memory, and the memory is
+-- under 4 GiB, so that no address or size of a part of it wraps round.
 pub record Shows (scene : Scene) (s : State) : Type 0 where
   pub pointer : get_elem? s.locals frame_pointer ≡ some (i64_of scene.frame.pointer)
-  pub small : s.store.memory.pages * page_size ≤ 2 ^ 32
+  pub small : s.store.memory.pages * page_size < 2 ^ 32
   pub readable : (address : ℕ) → scene.rights.may_read address ≡ true
+      → address < s.store.memory.pages * page_size
+  pub writable : (address : ℕ) → scene.rights.may_write address ≡ true
       → address < s.store.memory.pages * page_size
   pub has_bytes : (address : ℕ) → scene.rights.may_read address ≡ true
       → s.store.memory.bytes address ≡ scene.bytes address
@@ -75,13 +78,13 @@ after_some none _ _ _ = tt
 
 -- ---- Sizes
 
-sizes : (w : Width) → size_of (width_of w) ≡ byte_count w
+pub sizes : (w : Width) → size_of (width_of w) ≡ byte_count w
 sizes Bits8 = refl
 sizes Bits16 = refl
 sizes Bits32 = refl
 sizes Bits64 = refl
 
-counts : (w : Width) → 0 < byte_count w
+pub counts : (w : Width) → 0 < byte_count w
 counts Bits8 = omega
 counts Bits16 = omega
 counts Bits32 = omega

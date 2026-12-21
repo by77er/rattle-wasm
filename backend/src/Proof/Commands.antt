@@ -1,0 +1,293 @@
+-- The code for a command changes the memory as `RattleMiniProof.Machine.Meaning`'s `after` says,
+-- wherever the command can run, and leaves the stack and the frame pointer as they were.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
+from Rattle.assembler.specs.Machine use byte_count, stored
+from RattleFunction.Proofs.Blocks use by_test
+from RattleMini.Words use
+    Command, Word, branch, copy, fill_bytes, move_bytes, skip, spread, store, store_long
+from RattleMini.Words use ◌⨾◌ as seq
+from RattleMiniProof.Machine.Meaning use AllIn, CanCompute, CanRun, Frame, Rights, after, value
+from RattleMiniProof.Machine.Scene use Fits, Scene
+from RattleMiniProof.Machine.Words use after_has_bytes, value_is_word
+from Wasm.Interpreter use Host, compute
+from Wasm.Memory use is_inside, page_size, size_of, write_number
+from Wasm.Step use Stack, State, with_memory
+use Wasm.Syntax as W
+from Wasm.Syntax use Code, Module, done, i32_of, i64_of, ◌then◌, ◌⨾◌
+from WasmBackend.Proof.Runs use Leads, leads_done, leads_if, leads_straight, leads_then
+from WasmBackend.Proof.WordCode use
+    Runs, Shows, after_both, after_some, code_frame, counts, if_some_map, sizes, word_runs
+from WasmBackend.Words use address_code, command_code, temporaries, width_of, word_code, ◌>>◌
+from WasmCompiler.Correct use IfSome, both
+from WasmCompiler.Straight use execute
+from WasmBackend.Proof.Runs use leads_as
+from native.Bool use eqb, leb, leb-eq-true_iff, ltb
+from native.List use length
+from native.Nat use div-div-eq-div-mul, div-one, mod-eq_of_lt, pow-suc
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Stores
+
+-- WebAssembly's store writes what the bootstrap's `stored` does, byte by byte.
+pub writes_stored : (count address word : ℕ) (bytes : ℕ → ℕ) (a : ℕ)
+    → write_number bytes address count word a ≡ stored count address word bytes a
+unfolding stored
+writes_stored zero address word bytes a =
+    by_test (leb address a)
+      (λ above. let not_below : ltb a (address + 0) ≡ false = grind_qf only above in
+        rw above (rw not_below refl))
+      λ below. rw below refl
+writes_stored (suc count) address word bytes a =
+    let rest = writes_stored count (address + 1) (word / 256) bytes a in
+    by_test (eqb a address)
+      (λ here. let is_here : a ≡ address = grind_qf only here in
+        let starts : leb address a ≡ true = grind_qf only is_here in
+        let inside : ltb a (address + suc count) ≡ true = grind_qf only is_here in
+        let no_distance : a - address ≡ 0 = omega only is_here in
+        let first : word / 256 ^ (a - address) % 256 ≡ word % 256 =
+          ap (λ e. word / 256 ^ e % 256) no_distance ∙ ap (λ n. n % 256) (div-one word) in
+        rw (here, starts, inside) first)
+      λ elsewhere. let not_here : ¬ (a ≡ address) = grind_qf only elsewhere in
+        rw elsewhere (by_test (leb address a)
+          (λ above. let later : leb (address + 1) a ≡ true = grind_qf only (above, not_here) in
+            let above_le : address ≤ a = (leb-eq-true_iff address a).0 above in
+            let exponent : suc (a - (address + 1)) ≡ a - address = omega only (above_le, not_here) in
+            let shifted : word / 256 / 256 ^ (a - (address + 1)) ≡ word / 256 ^ (a - address) =
+              div-div-eq-div-mul word 256 (256 ^ (a - (address + 1)))
+              ∙ ap (λ d. word / d) (omega only (pow-suc 256 (a - (address + 1))) ∙ ap (λ e. 256 ^ e) exponent) in
+            let same_end : address + suc count ≡ address + 1 + count = omega only in
+            rw (above, later)
+              (ap₂ (λ c v. cond c v (bytes a)) (ap (ltb a) same_end) (ap (λ n. n % 256) (sym shifted)))
+            ∙ rest)
+          λ below. let not_later : leb (address + 1) a ≡ false = grind_qf only below in
+            rw (below, not_later) refl ∙ rest)
+
+-- Stored bytes that start from equal bytes are equal.
+same_stored : (count to word : ℕ) (old new : ℕ → ℕ) (a : ℕ)
+    → new a ≡ old a
+    → stored count to word new a ≡ stored count to word old a
+unfolding stored
+same_stored zero _ _ _ _ _ same = same
+same_stored (suc count) to word old new a same =
+    ap (cond (eqb a to) (word % 256)) (same_stored count (to + 1) (word / 256) old new a same)
+
+-- ---- What a command's code needs and keeps
+
+-- The temporaries come after local 0, and the function has them all.
+pub record Room (t : ℕ) (s : State) : Type 0 where
+  pub apart : 0 < t
+  pub fits : t + temporaries ≤ length s.locals
+
+mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Rights) where
+  abbrev pub scene_of : (bytes : ℕ → ℕ) → ((address : ℕ) → bytes address < 256) → Scene
+  scene_of bytes are =
+      record { frame = frame; fits = fits; rights = rights; bytes = bytes; are_bytes = are }
+
+  -- The scene once the command has run.
+  abbrev pub scene_after : Command → (bytes : ℕ → ℕ) → ((address : ℕ) → bytes address < 256) → Scene
+  scene_after c bytes are = scene_of (after frame c bytes) (after_has_bytes frame c bytes are)
+
+  -- The code runs to a state that shows the scene after the command.
+  pub record Did (c : Command) (t : ℕ) (bytes : ℕ → ℕ) (are : (address : ℕ) → bytes address < 256)
+      (s : State) (vs : Stack) (code : Code) : Type 0 where
+    pub state : State
+    pub leads : Leads h m s vs code state vs
+    pub shows : Shows (scene_after c bytes are) state
+    pub room : Room t state
+
+  abbrev pub Does : Command → ℕ → Code → Type 0
+  Does c t code =
+      (bytes : ℕ → ℕ) (are : (address : ℕ) → bytes address < 256)
+      → CanRun frame rights bytes c
+      → (s : State) → Shows (scene_of bytes are) s → Room t s
+      → (vs : Stack) → Did c t bytes are s vs code
+
+  -- `Shows` reads no proof that the bytes are bytes.
+  pub reshow : {bytes : ℕ → ℕ} {are are' : (address : ℕ) → bytes address < 256} {s : State}
+      → Shows (scene_of bytes are) s → Shows (scene_of bytes are') s
+  reshow it = record {
+    pointer = it.pointer;
+    small = it.small;
+    readable = it.readable;
+    writable = it.writable;
+    has_bytes = it.has_bytes;
+  }
+
+  -- Equal bytes, shown the same.
+  pub shows_same : {first second : ℕ → ℕ} {are : (address : ℕ) → first address < 256}
+      {are' : (address : ℕ) → second address < 256} {s : State}
+      → first ≡ second → Shows (scene_of first are) s → Shows (scene_of second are') s
+  shows_same {first} {second} same it = record {
+    pointer = it.pointer;
+    small = it.small;
+    readable = it.readable;
+    writable = it.writable;
+    has_bytes = λ address readable. it.has_bytes address readable ∙ ap (λ f. f address) same;
+  }
+
+  abbrev pub cframe : WasmBackend.Words.Frame
+  cframe = code_frame frame
+
+  -- ---- Words, in every scene
+
+  abbrev pub Pushes : Word → Code → Type 0
+  Pushes w code =
+      (bytes : ℕ → ℕ) (are : (address : ℕ) → bytes address < 256) (s : State)
+      → Shows (scene_of bytes are) s → CanCompute frame rights bytes w
+      → (vs : Stack) → Leads h m s vs code s (i64_of (value frame bytes w) ∷ vs)
+
+  pub words_run : (w : Word) → IfSome (word_code cframe w) (Pushes w)
+  words_run w = by_code (word_code cframe w) refl
+    where
+      by_code : (o : Option Code) → word_code cframe w ≡ o → IfSome o (Pushes w)
+      by_code (some code) is = λ bytes are s shows.
+        subst (λ o. IfSome o (Runs h m (scene_of bytes are) s shows w)) is
+          (word_runs h m (scene_of bytes are) s shows w)
+      by_code none _ = tt
+
+  -- An address, as memory takes it.
+  abbrev pub Addresses : Word → Code → Type 0
+  Addresses w code =
+      (bytes : ℕ → ℕ) (are : (address : ℕ) → bytes address < 256) (s : State)
+      → Shows (scene_of bytes are) s → CanCompute frame rights bytes w
+      → (vs : Stack) → Leads h m s vs code s (i32_of (value frame bytes w % 2 ^ 32) ∷ vs)
+
+  pub addresses_run : (w : Word) → IfSome (address_code cframe w) (Addresses w)
+  unfolding compute
+  addresses_run w =
+      after_some {P = Pushes w} {R = Addresses w} (word_code cframe w) _ (words_run w)
+        λ code pushes bytes are s shows can vs.
+          leads_then h m (pushes bytes are s shows can vs) (leads_straight h m _ refl)
+
+  -- ---- Stores
+
+  -- The state once `count` bytes of `word` are stored at `to`.
+  abbrev pub stored_state : State → (to count word : ℕ) → State
+  stored_state s to count word =
+      with_memory s (record s.store.memory { bytes = write_number s.store.memory.bytes to count word })
+
+  -- What is left of a store once its address is on the stack.
+  abbrev pub StoreTail : Width → Word → Code → Type 0
+  StoreTail w a code =
+      (bytes : ℕ → ℕ) (are : (address : ℕ) → bytes address < 256) (s : State)
+      → Shows (scene_of bytes are) s → CanCompute frame rights bytes a
+      → (to : ℕ) → AllIn rights.may_write to (byte_count w)
+      → (vs : Stack)
+      → Leads h m s (i32_of to ∷ vs) code (stored_state s to (byte_count w) (value frame bytes a)) vs
+
+  stores : (w : Width) (s : State) (to word : ℕ) (vs : Stack)
+      → is_inside s.store.memory to (byte_count w) ≡ true
+      → execute (W.store W.i64 (width_of w) 0 ⨾ done) s (i64_of word ∷ i32_of to ∷ vs)
+        ≡ some (stored_state s to (byte_count w) word, vs)
+  unfolding compute
+  stores w s to word vs inside =
+      let plus_zero : to + 0 ≡ to = omega only in
+      rw (plus_zero, sizes w, inside) refl
+
+  -- Every byte of the part is inside the memory.
+  inside_of : (s : State) (start count : ℕ) → 0 < count
+      → AllIn (λ address. leb (address + 1) (s.store.memory.pages * page_size)) start count
+      → is_inside s.store.memory start count ≡ true
+  inside_of s start count some_bytes all =
+      let last = all (start + count - 1) (omega only some_bytes) (omega only some_bytes) in
+      (leb-eq-true_iff (start + count) (s.store.memory.pages * page_size)).1
+        (omega only ((leb-eq-true_iff (start + count - 1 + 1) (s.store.memory.pages * page_size)).0 last, some_bytes))
+
+  pub store_tail : (w : Width) (a : Word)
+      → IfSome (word_code cframe a >> some (W.store W.i64 (width_of w) 0 ⨾ done)) (StoreTail w a)
+  store_tail w a =
+      after_some {P = Pushes a} {R = StoreTail w a} (word_code cframe a) _ (words_run a)
+        λ code pushes bytes are s shows can to writable vs.
+          leads_then h m (pushes bytes are s shows can (i32_of to ∷ vs))
+            (leads_straight h m _ (stores w s to (value frame bytes a) vs
+              (inside_of s to (byte_count w) (counts w)
+                λ address low high. (leb-eq-true_iff (address + 1) (s.store.memory.pages * page_size)).1
+                  (omega only (shows.writable address (writable address low high))))))
+
+  -- ---- Commands
+
+  pub command_runs : (t : ℕ) (c : Command) → IfSome (command_code cframe t c) (Does c t)
+  unfolding command_code after CanRun compute
+  command_runs t skip = λ bytes are can s shows room vs.
+      record { state = s; leads = leads_done h m; shows = reshow shows; room = room }
+  command_runs t (seq first rest) =
+      after_both {P = Does first t} {Q = Does rest t} {R = Does (seq first rest) t}
+        (command_code cframe t first) (command_code cframe t rest)
+        (command_runs t first) (command_runs t rest)
+        λ a b does_first does_rest bytes are can s shows room vs.
+          let one = does_first bytes are can.0 s shows room vs in
+          let two = does_rest (after frame first bytes) (after_has_bytes frame first bytes are) can.1
+            one.state one.shows one.room vs in
+          record { state = two.state; leads = leads_then h m one.leads two.leads; shows = reshow two.shows; room = two.room }
+  command_runs t (branch test a b) =
+      both {Q = Pushes test} {P = Does (branch test a b) t} (word_code cframe test) (words_run test) λ test' pushes.
+        both {Q = Does a t} {P = Does (branch test a b) t} (command_code cframe t a) (command_runs t a) λ a' does_a.
+          both {Q = Does b t} {P = Does (branch test a b) t} (command_code cframe t b) (command_runs t b) λ b' does_b.
+            λ bytes are can s shows room vs.
+              by_test (eqb (value frame bytes test) 0)
+                (λ zero.
+                  let is_zero : value frame bytes test ≡ 0 = grind_qf only zero in
+                  let did = does_b bytes are (can.2 is_zero) s shows room [] in
+                  let arm : Leads h m s [] (cond (eqb (cond (eqb (value frame bytes test) 0) 1 0) 0) a' b') did.state [] =
+                    rw zero did.leads in
+                  let chosen : after frame b bytes ≡ after frame (branch test a b) bytes =
+                    sym (ap (λ x. cond x (after frame b bytes) (after frame a bytes)) zero) in
+                  record {
+                    state = did.state;
+                    leads = leads_then h m (pushes bytes are s shows can.0 vs)
+                      (leads_then h m {a = W.eqz W.i64 ⨾ done} {b = W.if W.plain b' a' ⨾ done} (leads_straight h m _ refl) (leads_if h m {s' = did.state} {inner = []} arm));
+                    shows = shows_same chosen did.shows;
+                    room = did.room;
+                  })
+                λ other.
+                  let not_zero : ¬ (value frame bytes test ≡ 0) = grind_qf only other in
+                  let did = does_a bytes are (can.1 not_zero) s shows room [] in
+                  let arm : Leads h m s [] (cond (eqb (cond (eqb (value frame bytes test) 0) 1 0) 0) a' b') did.state [] =
+                    rw other did.leads in
+                  let chosen : after frame a bytes ≡ after frame (branch test a b) bytes =
+                    sym (ap (λ x. cond x (after frame b bytes) (after frame a bytes)) other) in
+                  record {
+                    state = did.state;
+                    leads = leads_then h m (pushes bytes are s shows can.0 vs)
+                      (leads_then h m {a = W.eqz W.i64 ⨾ done} {b = W.if W.plain b' a' ⨾ done} (leads_straight h m _ refl) (leads_if h m {s' = did.state} {inner = []} arm));
+                    shows = shows_same chosen did.shows;
+                    room = did.room;
+                  }
+  command_runs t (store w to a) =
+      after_both {P = Addresses to} {Q = StoreTail w a} {R = Does (store w to a) t}
+        (address_code cframe to) (word_code cframe a >> some (W.store W.i64 (width_of w) 0 ⨾ done))
+        (addresses_run to) (store_tail w a)
+        λ to' tail addressing storing bytes are can s shows room vs.
+          let place : ℕ = value frame bytes to in
+          let word : ℕ = value frame bytes a in
+          let some_bytes : 0 < byte_count w = counts w in
+          let last : place + byte_count w - 1 < s.store.memory.pages * page_size =
+            shows.writable _ (can.2 (place + byte_count w - 1) (omega only some_bytes) (omega only some_bytes)) in
+          let wrapped : place ≡ place % 2 ^ 32 = omega only (last, shows.small, some_bytes) in
+          record {
+            state = stored_state s place (byte_count w) word;
+            leads = leads_then h m (addressing bytes are s shows can.0 vs)
+              (subst (λ x. Leads h m s (i32_of x ∷ vs) tail (stored_state s place (byte_count w) word) vs)
+                wrapped (storing bytes are s shows can.1 place can.2 vs));
+            shows = record {
+              pointer = shows.pointer;
+              small = shows.small;
+              readable = shows.readable;
+              writable = shows.writable;
+              has_bytes = λ address readable.
+                writes_stored (byte_count w) place word s.store.memory.bytes address
+                ∙ same_stored (byte_count w) place word bytes s.store.memory.bytes address
+                    (shows.has_bytes address readable);
+            };
+            room = record { apart = room.apart; fits = room.fits };
+          }
+  command_runs t (store_long to a b) = ?
+  command_runs t (copy size to from) = ?
+  command_runs t (move_bytes to from count) = ?
+  command_runs t (fill_bytes to byte count) = ?
+  command_runs t (spread to size count) = ?
