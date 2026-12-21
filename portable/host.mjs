@@ -54,8 +54,10 @@ function memoryLimits(bytes) {
   return null;
 }
 
-export async function run(bytes, { stdin = new Uint8Array(0) } = {}) {
-  bytes = new Uint8Array(bytes);
+// `program` is the module's bytes, or the module itself where a host compiles none (Workers).
+export async function run(program, { stdin = new Uint8Array(0) } = {}) {
+  const compiled = program instanceof WebAssembly.Module;
+  const bytes = compiled ? null : new Uint8Array(program);
   const out = [], err = [];
   let memory, input = 0, time = 0n;
   const view = () => new DataView(memory.buffer);
@@ -118,9 +120,11 @@ export async function run(bytes, { stdin = new Uint8Array(0) } = {}) {
     },
   };
 
-  const limits = memoryLimits(bytes);
+  // Without the bytes, 16 MiB is the least that it gives, as host.wat does.
+  const limits = compiled ? { initial: 256, maximum: 65536 } : memoryLimits(bytes);
   if (limits) host.m = memory = new WebAssembly.Memory(limits);
-  const { instance } = await WebAssembly.instantiate(bytes, { host });
+  const made = await WebAssembly.instantiate(compiled ? program : bytes, { host });
+  const instance = compiled ? made : made.instance;
   memory = instance.exports.m;
   const last = Math.max(...Object.keys(instance.exports).filter((k) => /^f[0-9]+$/.test(k)).map((k) => +k.slice(1)));
   let outcome;

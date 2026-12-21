@@ -23,6 +23,10 @@ from RattleLanguage.Syntax use
     exit, fence, fetch, intrinsic, label, loop, map_pages, otherwise, remap_pages, wrapping,
     return, skip, switch, system_call, unmap_pages, unreachable, user_abort, with_storage,
     with_witness, ◌⨾◌ as then_body
+from RattleLanguage.Syntax use
+    BinaryOp, binary, div, eq, ge, gt, le, lt, mul, ne, rounding_cast
+from RattleIeee.Float use binary32, binary64
+from RattleLanguage.Types use scalar
 from RattleLanguage.Syntax use add as Rvalue_add
 from RattleLanguage.Syntax use sub as Rvalue_sub
 from RattleLanguage.Types use Concrete, Declarations
@@ -46,7 +50,7 @@ from RattleMini.Objects use as_integer, get, load_integer, set, store_integer
 from RattleLemmas.Text use codes
 from Prim.Native.String use String
 use Wasm.Syntax as W
-from Wasm.Syntax use Code, FunctionType, Instr, ValueTy, done, i64_of, int, ◌then◌, ◌⨾◌
+from Wasm.Syntax use Code, FloatTy, FunctionType, Instr, ValueTy, done, i64_of, int, ◌then◌, ◌⨾◌
 from WasmBackend.Words use
     Frame, as_address, command_code, frame_pointer, number_code, one, temporaries, word_code
 from native.Bool use eqb, leb, ltb
@@ -122,6 +126,45 @@ argument_local index = 2 + index
 
 abbrev pub first_temporary : (count : ℕ) → ℕ
 first_temporary count = 2 + in_arguments count
+
+-- ---- Floats, which a word holds as their bits
+
+abbrev pub float_type : Concrete → Option FloatTy
+float_type (scalar (Ty.float binary32)) = some W.f32
+float_type (scalar (Ty.float binary64)) = some W.f64
+float_type (scalar (Ty.maybe_nan binary32)) = some W.f32
+float_type (scalar (Ty.maybe_nan binary64)) = some W.f64
+float_type _ = none
+
+abbrev pub to_float : FloatTy → Code
+to_float W.f32 = W.change W.wrap_i64 ⨾ W.change (W.to_float W.f32) ⨾ done
+to_float W.f64 = one (W.change (W.to_float W.f64))
+
+abbrev pub from_float : FloatTy → Code
+from_float W.f32 = W.change (W.to_int W.f32) ⨾ W.change (W.extend_i32 W.unsigned) ⨾ done
+from_float W.f64 = one (W.change (W.to_int W.f64))
+
+abbrev pub float_test : FloatTy → W.FloatComparison → Code
+float_test f c = W.float_compare f c ⨾ W.change (W.extend_i32 W.unsigned) ⨾ done
+
+-- As the bootstrap backend does: the four operations, which round to the nearest, and comparisons.
+abbrev pub float_operation : BinaryOp → FloatTy → Option Code
+float_operation (Rvalue_add _) f = some (W.float_binary f W.plus ⨾ from_float f)
+float_operation (Rvalue_sub _) f = some (W.float_binary f W.minus ⨾ from_float f)
+float_operation (mul _) f = some (W.float_binary f W.times ⨾ from_float f)
+float_operation (div _) f = some (W.float_binary f W.over ⨾ from_float f)
+float_operation eq f = some (float_test f W.equal)
+float_operation ne f = some (float_test f W.unequal)
+float_operation lt f = some (float_test f W.less)
+float_operation gt f = some (float_test f W.greater)
+float_operation le f = some (float_test f W.at_most)
+float_operation ge f = some (float_test f W.at_least)
+float_operation _ _ = none
+
+abbrev pub float_change : (from to : FloatTy) → Code
+float_change W.f32 W.f64 = one (W.change W.promote)
+float_change W.f64 W.f32 = one (W.change W.demote)
+float_change _ _ = done
 
 mod _ (frame : Frame) (stack_limit : ℕ) where
   -- ---- Words that a call passes
@@ -322,6 +365,21 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       | some command ↦ command_code frame temporary command
       | none ↦ none
     ]
+    special to (binary op ty a b) = do
+      home ← plan.home to
+      f ← concrete context ty >>= float_type
+      code ← float_operation op f
+      first ← as_word context plan a
+      second ← as_word context plan b
+      some (passed_code first then to_float f then passed_code second then to_float f then code
+          then keep temporary home)
+    special to (rounding_cast _ old new a) = do
+      home ← plan.home to
+      from ← concrete context old >>= float_type
+      into ← concrete context new >>= float_type
+      it ← as_word context plan a
+      some (passed_code it then to_float from then float_change from into then from_float into
+          then keep temporary home)
     special _ _ = none
 
     abbrev pub either : Option Code → (Unit {0} → Option Code) → Option Code
