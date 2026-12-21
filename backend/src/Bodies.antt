@@ -1,0 +1,350 @@
+-- WebAssembly for a function's body, with its generic arguments known.
+--
+-- It follows the bootstrap backend's `RattleMini.Control` (Apache-2.0, Anthropic PBC), and uses its
+-- frames, statements and calling convention: every value goes as one word, itself or its address, and
+-- the callee copies it into its own home. A result that is not a word goes by an address that the
+-- frame keeps. What changes is the code: MIR's blocks and loops become WebAssembly's, so no jump has
+-- an offset.
+--
+-- A function takes the frame pointer, the address for its result and its first six words, and gives
+-- a word. Its locals are those, then the temporaries of `Words`. The rest of its words are below the
+-- caller's frame, as the bootstrap backend leaves them: the callee's frame is 16 bytes below that.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌^◌
+from Rattle.assembler.specs.Instructions use Bits64
+from Rattle.object.types use symbol-Runtime as Runtime
+from RattleDenotation.Context use Context, concrete
+from RattleDenotation.Denotation use context_of
+from RattleDenotation.Tables use late_method
+from RattleLanguage.Options use all, bind, is_some, only_if, traverse, ◌>>=◌
+from RattleLanguage.Syntax use
+    AbortKind, Arms, Body, Function, FunctionId, FunctionRef, Operand, Rvalue, Statement, Ty, abort,
+    arm, assign, block, call, exit, intrinsic, label, loop, map_pages, otherwise, remap_pages,
+    return, skip, switch, system_call, unmap_pages, unreachable, user_abort, with_storage,
+    with_witness, ◌⨾◌ as then_body
+from RattleLanguage.Types use Concrete, Declarations
+from RattleLanguage.Value use Callee
+from RattleMini.Control use bits_of, is_one_of, plan_for, storage_at
+from RattleMini.Frames use Home, Plan, result_depth, spare_depth
+from RattleMini.Item use Item, function_item, routine_item
+from RattleMini.Numbers use Number
+from RattleMini.Objects use alignment, object, size
+use RattleMini.Operands
+use RattleMini.Simple
+from RattleMini.Statements.Calls use
+    Laid, Passed, a_number, address_at, as_word, is_word, lay, receive_all, word_at
+from RattleMini.Words use Command, Word, address_of, below, load, store
+from RattleLemmas.Text use codes
+from Prim.Native.String use String
+use Wasm.Syntax as W
+from Wasm.Syntax use Code, FunctionType, Instr, ValueTy, done, i64_of, int, ◌then◌, ◌⨾◌
+from WasmBackend.Words use
+    Frame, as_address, command_code, frame_pointer, number_code, one, temporaries, word_code
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, replicate, take
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- ---- What the host supplies
+
+pub data Host : Type 0 where
+  overflows panics : Host  -- neither returns
+  calls_system : Host  -- the first eight bytes of its name, and six words
+  maps unmaps remaps : Host
+
+abbrev pub host_index : Host → ℕ
+host_index overflows = 0
+host_index panics = 1
+host_index calls_system = 2
+host_index maps = 3
+host_index unmaps = 4
+host_index remaps = 5
+
+abbrev pub words : ℕ → List ValueTy
+words n = replicate n (int W.i64)
+
+abbrev pub host_type : Host → FunctionType
+host_type overflows = W.plain
+host_type panics = W.plain
+host_type calls_system = record { parameters = words 7; results = words 1 }
+host_type maps = record { parameters = words 1; results = words 1 }
+host_type unmaps = record { parameters = words 2; results = words 1 }
+host_type remaps = record { parameters = words 3; results = words 1 }
+
+abbrev pub host_types : List FunctionType
+host_types =
+  [ host_type overflows, host_type panics, host_type calls_system, host_type maps,
+    host_type unmaps, host_type remaps ]
+
+-- The first function of the program's own.
+abbrev pub first_own : ℕ
+first_own = 6
+
+-- A system call's name, by its first eight bytes, which is enough for those the host knows.
+unfoldable pub bytes_number : List ℕ → ℕ
+bytes_number [] = 0
+bytes_number (first ∷ rest) = first + 256 * bytes_number rest
+
+abbrev pub name_number : String → ℕ
+name_number name = bytes_number (take 8 (codes name))
+
+abbrev pub stops : Host → Code
+stops h = W.call (host_index h) ⨾ W.unreachable ⨾ done
+
+abbrev pub trap_host : AbortKind → Host
+trap_host user_abort = panics
+trap_host _ = overflows
+
+-- ---- Functions' types
+
+-- How many words go as WebAssembly's arguments.
+abbrev pub in_arguments : (count : ℕ) → ℕ
+in_arguments count = min count 6
+
+abbrev pub function_type : (count : ℕ) → FunctionType
+function_type count = record { parameters = words (2 + in_arguments count); results = words 1 }
+
+abbrev pub result_local : ℕ
+result_local = 1
+
+abbrev pub argument_local : (index : ℕ) → ℕ
+argument_local index = 2 + index
+
+abbrev pub first_temporary : (count : ℕ) → ℕ
+first_temporary count = 2 + in_arguments count
+
+mod _ (frame : Frame) (stack_limit : ℕ) where
+  -- ---- Words that a call passes
+
+  abbrev pub passed_code : Passed → Code
+  passed_code (word_at depth) =
+      W.local_get frame_pointer ⨾ number_code depth
+      then W.binary W.i64 W.sub ⨾ as_address then one (W.load W.i64 W.bits64 W.unsigned 0)
+  passed_code (address_at depth) =
+      W.local_get frame_pointer ⨾ number_code depth then one (W.binary W.i64 W.sub)
+  passed_code (a_number n) = number_code n
+
+  unfoldable pub all_passed : List Passed → Code
+  all_passed [] = done
+  all_passed (first ∷ rest) = passed_code first then all_passed rest
+
+  -- Words past the sixth go to the bottom of the caller's frame, `size` below its pointer.
+  unfoldable pub spilled : (size index : ℕ) → List Passed → Code
+  spilled _ _ [] = done
+  spilled size index (first ∷ rest) =
+      W.local_get frame_pointer ⨾ number_code (size - 8 * index)
+      then W.binary W.i64 W.sub ⨾ as_address then passed_code first
+      then W.store W.i64 W.bits64 0 ⨾ spilled size (suc index) rest
+
+  -- The callee's frame pointer.
+  abbrev pub callee_frame : Plan → Code
+  callee_frame plan =
+      W.local_get frame_pointer ⨾ number_code (plan.size + 16) then one (W.binary W.i64 W.sub)
+
+  -- How the call is made, once its words are on the stack.
+  unfoldable pub call_target : (target : Word) → (count : ℕ) → Option Code
+  call_target (address_of (function_item callee)) _ =
+      bind (frame.places (function_item callee)) λ index. some (one (W.call (first_own + index)))
+  call_target target count =
+      bind (word_code frame target)
+        λ code. some (code then W.change W.wrap_i64 ⨾ W.call_indirect (function_type count) ⨾ done)
+
+  abbrev pub keep : (temporary : ℕ) → Home → Code
+  keep temporary home = elim home.size [
+    | zero ↦ one W.drop
+    | suc _ ↦
+        W.local_set temporary ⨾ W.local_get frame_pointer ⨾ number_code home.depth
+        then W.binary W.i64 W.sub ⨾ as_address then W.local_get temporary
+        ⨾ W.store W.i64 W.bits64 0 ⨾ done
+  ]
+
+  mod _ (context : Context) (plan : Plan) (temporary : ℕ) where
+    unfoldable pub function_call :
+        (target : Word) → List Operand → (result : Home) (top : ℕ) → Option Code
+    function_call target arguments result top = do
+      laid ← lay context plan frame.places arguments top
+      writes ← command_code frame temporary laid.command
+      _ ← only_if (leb (plan.limit + 8 * (length laid.passed - 6)) plan.size) tt
+      how ← call_target target (length laid.passed)
+      some (writes
+          then spilled plan.size 0 (drop 6 laid.passed)
+          then callee_frame plan
+          then W.local_get frame_pointer ⨾ number_code result.depth then W.binary W.i64 W.sub ⨾ done
+          then all_passed (take 6 laid.passed)
+          then how
+          then elim (is_word result.type) [ true ↦ keep temporary result | false ↦ one W.drop ])
+
+    unfoldable pub host_call : Host → List Operand → (result : Home) → Option Code
+    host_call h operands result = do
+      passed ← traverse (as_word context plan) operands
+      some (all_passed passed then W.call (host_index h) ⨾ keep temporary result)
+
+    -- `result` is the function's result type.
+    unfoldable pub return_code : (result : Concrete) → Operand → Option Code
+    return_code result a = elim (is_word result) [
+      | true ↦ bind (as_word context plan a) λ it. some (passed_code it then one W.return)
+      | false ↦ do
+        writes ←
+            Operands.write context plan frame.places a
+              (object (load Bits64 (below result_depth)) result)
+        code ← command_code frame temporary writes
+        some (code then number_code 0 then one W.return)
+    ]
+
+    -- ---- Entering
+
+    unfoldable pub keep_arguments : (index count : ℕ) → Code
+    keep_arguments _ zero = done
+    keep_arguments index (suc count) =
+        W.local_get frame_pointer ⨾ number_code (spare_depth index)
+        then W.binary W.i64 W.sub ⨾ as_address
+        then W.local_get (argument_local index) ⨾ W.store W.i64 W.bits64 0
+        ⨾ keep_arguments (suc index) count
+
+    -- It overflows unless the frame and the words it passes fit above the stack's limit.
+    unfoldable pub prologue : (parameters : ℕ) → Option Code
+    prologue parameters = do
+      receive ← receive_all plan parameters
+      code ← command_code frame temporary receive
+      some (
+          W.local_get frame_pointer ⨾ number_code (plan.size + stack_limit)
+          then W.compare W.i64 (W.lt W.unsigned) ⨾ W.if W.plain (stops overflows) done
+          ⨾ W.local_get frame_pointer ⨾ number_code result_depth
+          then W.binary W.i64 W.sub ⨾ as_address then W.local_get result_local
+          ⨾ W.store W.i64 W.bits64 0 ⨾ keep_arguments 0 (in_arguments parameters)
+          then code)
+
+    -- The command that sets the pointer, and the depth that the storage reaches.
+    unfoldable pub begin_storage : (pointer : ℕ) → Ty → (top : ℕ) → Option (Code × ℕ)
+    begin_storage pointer ty top = do
+      home ← plan.home pointer
+      own ← concrete context ty
+      bytes ← size context.declarations own
+      align ← alignment context.declarations own
+      let at = storage_at context top bytes align
+      _ ← only_if (leb at.0 plan.limit && ltb 0 align) tt
+      code ← command_code frame temporary (store Bits64 (below home.depth) at.1)
+      some (code, at.0)
+
+    abbrev pub simply : Statement → Option Code
+    simply statement = Simple.simple context plan frame.places statement >>= command_code frame temporary
+
+    abbrev pub call_statement : (to : ℕ) → FunctionRef → List Operand → (top : ℕ) → Option Code
+    call_statement to name arguments top = do
+      home ← plan.home to
+      target ← Operands.callee_code context plan frame.places name
+      function_call target arguments home top
+
+    abbrev pub special : (to : ℕ) → Rvalue → Option Code
+    special to (intrinsic map_pages [ a ]) =
+        bind (plan.home to) λ home. host_call maps [ a ] home
+    special to (intrinsic unmap_pages [ a, b ]) =
+        bind (plan.home to) λ home. host_call unmaps [ a, b ] home
+    special to (intrinsic remap_pages [ a, b, c ]) =
+        bind (plan.home to) λ home. host_call remaps [ a, b, c ] home
+    special to (intrinsic (system_call name) operands) =
+        bind (plan.home to) λ home. do
+          passed ← traverse (as_word context plan) (take 6 operands)
+          some (number_code (name_number name)
+              then all_passed passed then all_passed (replicate (6 - length passed) (a_number 0))
+              then W.call (host_index calls_system) ⨾ keep temporary home)
+    special _ _ = none
+
+    abbrev pub either : Option Code → (Unit {0} → Option Code) → Option Code
+    either (some code) _ = some code
+    either none other = other tt
+
+    -- `depth` counts the WebAssembly labels around the code, and `exits` has the depth of each of
+    -- MIR's: a block's end or a loop's start.
+    unfoldable mutual
+      pub run_statement : (result : Concrete) → Statement → (top depth : ℕ) (exits : List ℕ) → Option Code
+      run_statement _ (assign to rvalue) _ _ _ =
+          either (simply (assign to rvalue)) λ _. special to rvalue
+      run_statement _ (call to name arguments) top _ _ = call_statement to name arguments top
+      run_statement result (with_storage pointer ty body) top depth exits = do
+        begun ← begin_storage pointer ty top
+        rest ← run_body result body begun.1 depth exits
+        some (begun.0 then rest)
+      run_statement _ (with_witness _ _ _ _ _) _ _ _ = some (stops overflows)
+      run_statement result (Statement.cond condition on_true on_false) top depth exits = do
+        test ← Operands.read context plan frame.places condition
+        test' ← word_code frame test.low
+        when_true ← run_body result on_true top (suc depth) exits
+        when_false ← run_body result on_false top (suc depth) exits
+        some (test' then W.eqz W.i64 ⨾ W.if W.plain when_false when_true ⨾ done)
+      run_statement result (switch a arms) top depth exits = do
+        bits ← bits_of frame.places context plan result a
+        run_arms result arms bits.0 bits.1 top depth exits
+      run_statement result (block body) top depth exits = do
+        inner ← run_body result body top (suc depth) (depth ∷ exits)
+        some (one (W.block W.plain inner))
+      run_statement result (loop body) top depth exits = do
+        inner ← run_body result body top (suc depth) (depth ∷ exits)
+        some (one (W.loop W.plain (inner then one (W.br 0))))
+      run_statement _ (exit index) _ depth exits = do
+        target ← get_elem? exits index
+        _ ← only_if (ltb target depth) tt
+        some (one (W.br (depth - 1 - target)))
+      run_statement result (return a) _ _ _ = return_code result a
+      run_statement _ (label _) _ _ _ = some done
+      run_statement _ (abort kind) _ _ _ = some (stops (trap_host kind))
+      run_statement _ unreachable _ _ _ = some (one W.unreachable)
+      run_statement _ statement _ _ _ = simply statement
+
+      pub run_body : (result : Concrete) → Body → (top depth : ℕ) (exits : List ℕ) → Option Code
+      run_body _ skip _ _ _ = some done
+      run_body result (then_body first rest) top depth exits = elim (late_method first) [
+        | some _ ↦ some (stops overflows)
+        | none ↦ do
+          code ← run_statement result first top depth exits
+          later ← run_body result rest top depth exits
+          some (code then later)
+      ]
+
+      pub run_arms : (result : Concrete) → Arms → (is_long : Bool) → Number
+          → (top depth : ℕ) (exits : List ℕ) → Option Code
+      run_arms result (otherwise body) _ _ top depth exits = run_body result body top depth exits
+      run_arms result (arm keys body rest) is_long bits top depth exits = do
+        test ← word_code frame (is_one_of is_long bits keys)
+        when_true ← run_body result body top (suc depth) exits
+        when_false ← run_arms result rest is_long bits top (suc depth) exits
+        some (test then W.eqz W.i64 ⨾ W.if W.plain when_false when_true ⨾ done)
+
+  -- ---- Functions
+
+  abbrev pub locals_of : ℕ → List ValueTy
+  locals_of _ = words temporaries
+
+  unfoldable pub compiled_in : Declarations → Context → Function → Option W.Function
+  compiled_in declarations context f = do
+    _ ← only_if (all is_some context.environment) tt
+    result ← concrete context f.result
+    _ ← size declarations result
+    plan ← plan_for context f
+    let count = length f.parameters
+    let temporary = first_temporary count
+    enter ← prologue context plan temporary count
+    body ← run_body context plan temporary result f.body plan.homes_end 0 []
+    some (record {
+      type = function_type count;
+      locals = locals_of count;
+      body = enter then body then one W.unreachable
+    })
+
+  -- A function that can't be compiled overflows as it starts.
+  abbrev pub stub : (count : ℕ) → W.Function
+  stub count = record { type = function_type count; locals = []; body = stops overflows }
+
+  unfoldable pub function_code :
+      Declarations → (functions : FunctionId → Option Function) → Callee
+      → W.Function
+  function_code declarations functions callee = elim (functions callee.id) [
+    | none ↦ stub 0
+    | some f ↦
+        elim (bind (context_of declarations f callee.generic_args)
+            λ context. compiled_in declarations context f) [
+          | some it ↦ it
+          | none ↦ stub (length f.parameters)
+        ]
+  ]

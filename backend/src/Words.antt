@@ -1,0 +1,151 @@
+-- WebAssembly for the bootstrap backend's language of words (`RattleMini.Words`), whose meaning is
+-- `RattleMiniProof.Machine.Meaning`.
+--
+-- A word is a 64-bit number on the stack. Local 0 holds the frame pointer, and `temporary` is the first
+-- local that this code may use for itself. Memory takes an address of 32 bits, so this keeps
+-- everything below 4 GiB, and a word that is an address is wrapped to its low 32 bits.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌
+from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
+from RattleLanguage.Options use ◌>>=◌
+from RattleMini.Item use Item, Places
+from RattleMini.Words use ◌⨾◌ as seq
+from RattleMini.Words use
+    Binary, Command, Unary, Word, above, add, address_of, and, below, binary, branch, choose,
+    compare_bytes, copy, count_ones, divide, fill_bytes, is_below, is_equal, is_less,
+    leading_zeros, load, long_quotient, long_remainder, move_bytes, multiply, multiply_high,
+    number, or, remainder, shift_left, shift_right, shift_right_signed, sign_extend_from, skip,
+    spread, store, store_long, subtract, thread_pointer, trailing_zeros, unary, xor, zero_extend
+use Wasm.Syntax as W
+from Wasm.Syntax use Code, FunctionType, Instr, done, i32_of, i64_of, int, ◌then◌, ◌⨾◌
+from std.List use [], ◌∷◌
+from std.Option use Option, none, some
+
+-- What stays the same while a function runs: where items are, and the thread's block.
+pub record Frame : Type 0 where
+  pub places : Places
+  pub image : ℕ
+  pub thread : ℕ
+
+abbrev pub frame_pointer : ℕ
+frame_pointer = 0
+
+abbrev pub one : Instr → Code
+one i = i ⨾ done
+
+abbrev pub number_code : ℕ → Code
+number_code n = one (W.const (i64_of (n % 2 ^ 64)))
+
+-- A 64-bit word that is an address, as memory takes it.
+abbrev pub as_address : Code
+as_address = one (W.change W.wrap_i64)
+
+abbrev pub gives : FunctionType
+gives = record { parameters = []; results = [ int W.i64 ] }
+
+abbrev pub width_of : Width → W.Width
+width_of Bits8 = W.bits8
+width_of Bits16 = W.bits16
+width_of Bits32 = W.bits32
+width_of Bits64 = W.bits64
+
+abbrev pub mask : Width → ℕ
+mask Bits8 = 2 ^ 8 - 1
+mask Bits16 = 2 ^ 16 - 1
+mask Bits32 = 2 ^ 32 - 1
+mask Bits64 = 2 ^ 64 - 1
+
+abbrev pub unary_code : Unary → Code
+unary_code (zero_extend w) = number_code (mask w) then one (W.binary W.i64 W.and)
+unary_code (sign_extend_from Bits64) = done
+unary_code (sign_extend_from w) = one (W.change (W.extend_low W.i64 (width_of w)))
+unary_code leading_zeros = one (W.unary W.i64 W.clz)
+unary_code trailing_zeros = one (W.unary W.i64 W.ctz)
+unary_code count_ones = one (W.unary W.i64 W.popcnt)
+
+-- A test gives 0 or 1, as a word.
+abbrev pub test_code : W.Comparison → Code
+test_code c = W.compare W.i64 c ⨾ W.change (W.extend_i32 W.unsigned) ⨾ done
+
+-- With both operands on the stack. `none` for what has no instruction yet.
+abbrev pub binary_code : Binary → Option Code
+binary_code add = some (one (W.binary W.i64 W.add))
+binary_code subtract = some (one (W.binary W.i64 W.sub))
+binary_code multiply = some (one (W.binary W.i64 W.mul))
+binary_code divide = some (one (W.binary W.i64 (W.div W.unsigned)))
+binary_code remainder = some (one (W.binary W.i64 (W.rem W.unsigned)))
+binary_code and = some (one (W.binary W.i64 W.and))
+binary_code or = some (one (W.binary W.i64 W.or))
+binary_code xor = some (one (W.binary W.i64 W.xor))
+binary_code shift_left = some (one (W.binary W.i64 W.shl))
+binary_code shift_right = some (one (W.binary W.i64 (W.shr W.unsigned)))
+binary_code shift_right_signed = some (one (W.binary W.i64 (W.shr W.signed)))
+binary_code is_equal = some (test_code W.eq)
+binary_code is_below = some (test_code (W.lt W.unsigned))
+binary_code is_less = some (test_code (W.lt W.signed))
+binary_code multiply_high = none
+
+abbrev ◌>>◌ : Option Code → Option Code → Option Code
+some a >> some b = some (a then b)
+_ >> _ = none
+infixr 15 ◌>>◌
+
+-- How many locals of its own a command's code needs.
+abbrev pub temporaries : ℕ
+temporaries = 3
+
+mod _ (frame : Frame) where
+  abbrev pub address_for : Item → ℕ
+  address_for item = elim (frame.places item) [ some offset ↦ frame.image + offset | none ↦ 0 ]
+
+  -- Code that pushes the word.
+  unfoldable pub word_code : Word → Option Code
+  word_code (number n) = some (number_code n)
+  word_code (below offset) =
+      some (W.local_get frame_pointer ⨾ number_code offset then one (W.binary W.i64 W.sub))
+  word_code (above offset) =
+      some (W.local_get frame_pointer ⨾ number_code offset then one (W.binary W.i64 W.add))
+  word_code (address_of item) = some (number_code (address_for item))
+  word_code thread_pointer = some (number_code frame.thread)
+  word_code (load w address) =
+      word_code address >> some (as_address then one (W.load W.i64 (width_of w) W.unsigned 0))
+  word_code (unary op a) = word_code a >> some (unary_code op)
+  word_code (binary op a b) = word_code a >> word_code b >> binary_code op
+  word_code (choose test a b) = do
+    test' ← word_code test
+    a' ← word_code a
+    b' ← word_code b
+    some (test' then W.eqz W.i64 ⨾ W.if gives b' a' ⨾ done)
+  word_code (long_quotient _ _ _ _ _) = none
+  word_code (long_remainder _ _ _ _ _) = none
+  word_code (compare_bytes _ _ _) = none
+
+  abbrev pub address_code : Word → Option Code
+  address_code a = word_code a >> some as_address
+
+  -- Code for the command. `temporary` is the first local that it may use.
+  unfoldable pub command_code : (temporary : ℕ) → Command → Option Code
+  command_code _ skip = some done
+  command_code t (seq first rest) = command_code t first >> command_code t rest
+  command_code t (branch test a b) = do
+    test' ← word_code test
+    a' ← command_code t a
+    b' ← command_code t b
+    some (test' then W.eqz W.i64 ⨾ W.if W.plain b' a' ⨾ done)
+  command_code _ (store w to a) =
+      address_code to >> word_code a >> some (one (W.store W.i64 (width_of w) 0))
+  -- It computes all three before it stores.
+  command_code t (store_long to a b) =
+      word_code to >> some (one (W.local_set t)) >> word_code a >> some (one (W.local_set (t + 1)))
+      >> word_code b >> some (one (W.local_set (t + 2)))
+      >> some (W.local_get t ⨾ as_address then W.local_get (t + 1) ⨾ W.store W.i64 W.bits64 0 ⨾ done)
+      >> some (W.local_get t ⨾ number_code 8 then W.binary W.i64 W.add ⨾ as_address
+            then W.local_get (t + 2) ⨾ W.store W.i64 W.bits64 0 ⨾ done)
+  command_code _ (copy size to from) =
+      address_code to >> address_code from
+      >> some (W.const (i32_of (size % 2 ^ 32)) ⨾ W.memory_copy ⨾ done)
+  command_code _ (move_bytes to from count) =
+      address_code to >> address_code from >> address_code count >> some (one W.memory_copy)
+  command_code _ (fill_bytes to byte count) =
+      address_code to >> address_code byte >> address_code count >> some (one W.memory_fill)
+  command_code _ (spread _ _ _) = none

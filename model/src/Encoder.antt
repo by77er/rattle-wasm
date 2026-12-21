@@ -286,8 +286,13 @@ indices : (start : ℕ) → List Function → Bytes
 indices _ [] = []
 indices start (_ ∷ rest) = number start ++ indices (suc start) rest
 
+-- A number's decimal digits. Twenty are enough for any index.
+decimal : (fuel n : ℕ) → Bytes
+decimal zero _ = []
+decimal (suc fuel) n = cond (ltb n 10) [ 48 + n ] (decimal fuel (n / 10) ++ [ 48 + n % 10 ])
+
 digits : ℕ → Bytes
-digits n = cond (ltb n 10) [ 48 + n ] [ 48 + n / 10, 48 + n % 10 ]
+digits n = decimal 20 n
 
 export_named : (letter index kind : ℕ) → Bytes
 export_named letter index kind =
