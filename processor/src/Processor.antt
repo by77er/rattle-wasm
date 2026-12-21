@@ -1,6 +1,9 @@
 -- Does the interface that Rattle's proof of one function rests on, `RattleFunction.Processor`, take
 -- WebAssembly? It was written for machines with registers and a program counter. This gives it the
 -- steps of the model instead. Nothing is proved here but that everything has the right type.
+--
+-- `Permits`, `no_tables` and the shape of the instance follow Rattle's own toy processor,
+-- `compiler/backend/refinement/function/tests/src/Toy.antt`, copyright 2026 Anthropic PBC, Apache-2.0.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
 from RattleFunction.Cache use Cache
