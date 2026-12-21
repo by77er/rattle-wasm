@@ -19,7 +19,7 @@ from Wasm.Syntax use Code, Module, done, i32_of, i64_of, ◌then◌, ◌⨾◌
 from WasmBackend.Proof.Runs use Leads, leads_done, leads_if, leads_straight, leads_then
 from WasmBackend.Proof.WordCode use
     Runs, Shows, after_both, after_some, code_frame, counts, if_some_map, sizes, word_runs
-from WasmBackend.Words use address_code, command_code, temporaries, width_of, word_code, ◌>>◌
+from WasmBackend.Words use as_address, number_code, address_code, one, command_code, temporaries, width_of, word_code, ◌>>◌
 from WasmCompiler.Correct use IfSome, both
 from WasmCompiler.Straight use execute
 from WasmBackend.Proof.Runs use leads_as
@@ -217,6 +217,14 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
   pub room_kept : (s : State) (t i : ℕ) (v : W.Value) → Room t s → Room t (record s { locals = set s.locals i v })
   room_kept s t i v room = record { apart = room.apart; fits = rw (length-set s.locals i v) room.fits }
 
+  -- One local set.
+  pub sets_local : (s : State) (i : ℕ) (v : W.Value) (vs : Stack) → i < length s.locals
+      → execute (W.local_set i ⨾ done) s (v ∷ vs) ≡ some (record s { locals = set s.locals i v }, vs)
+  unfolding compute
+  sets_local s i v vs inside =
+      let is_less : ltb i (length s.locals) ≡ true = grind_qf only inside in
+      rw is_less refl
+
   abbrev pub cframe : WasmBackend.Words.Frame
   cframe = code_frame frame
 
@@ -284,6 +292,21 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
       let last = all (start + count - 1) (omega only some_bytes) (omega only some_bytes) in
       (leb-eq-true_iff (start + count) (s.store.memory.pages * page_size)).1
         (omega only ((leb-eq-true_iff (start + count - 1 + 1) (s.store.memory.pages * page_size)).0 last, some_bytes))
+
+  -- A part that the scene may write is inside the memory, and its address needs no wrapping.
+  pub inside_written : {scene : Scene} (s : State) → Shows scene s → (start count : ℕ) → 0 < count
+      → AllIn scene.rights.may_write start count → is_inside s.store.memory start count ≡ true
+  inside_written s shows start count some_bytes writable =
+      inside_of s start count some_bytes λ address low high.
+        (leb-eq-true_iff (address + 1) (s.store.memory.pages * page_size)).1
+          (omega only (shows.writable address (writable address low high)))
+
+  pub unwrapped : {scene : Scene} (s : State) → Shows scene s → (start count : ℕ) → 0 < count
+      → AllIn scene.rights.may_write start count → start % 2 ^ 32 ≡ start
+  unwrapped s shows start count some_bytes writable =
+      let last : start + count - 1 < s.store.memory.pages * page_size =
+        shows.writable _ (writable (start + count - 1) (omega only some_bytes) (omega only some_bytes)) in
+      mod-eq_of_lt (omega only (last, shows.small, some_bytes))
 
   pub store_tail : (w : Width) (a : Word)
       → IfSome (word_code cframe a >> some (W.store W.i64 (width_of w) 0 ⨾ done)) (StoreTail w a)
@@ -373,7 +396,91 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
             };
             room = record { apart = room.apart; fits = room.fits };
           }
-  command_runs t (store_long to a b) = ?
+  command_runs t (store_long to a b) =
+      long (word_code cframe to) (word_code cframe a) (word_code cframe b) refl refl refl
+    where
+      long : (o_to o_a o_b : Option Code)
+          → word_code cframe to ≡ o_to → word_code cframe a ≡ o_a → word_code cframe b ≡ o_b
+          → IfSome (o_to >> some (one (W.local_set t)) >> o_a >> some (one (W.local_set (t + 1)))
+              >> o_b >> some (one (W.local_set (t + 2)))
+              >> some (W.local_get t ⨾ as_address then W.local_get (t + 1) ⨾ W.store W.i64 W.bits64 0 ⨾ done)
+              >> some (W.local_get t ⨾ number_code 8 then W.binary W.i64 W.add ⨾ as_address
+                    then W.local_get (t + 2) ⨾ W.store W.i64 W.bits64 0 ⨾ done))
+            (Does (store_long to a b) t)
+      long (some x) (some y) (some z) is_to is_a is_b = λ bytes are can s shows room vs.
+        let push_to : Pushes to x = subst (λ o. IfSome o (Pushes to)) is_to (words_run to) in
+        let push_a : Pushes a y = subst (λ o. IfSome o (Pushes a)) is_a (words_run a) in
+        let push_b : Pushes b z = subst (λ o. IfSome o (Pushes b)) is_b (words_run b) in
+        let vt : ℕ = value frame bytes to in
+        let va : ℕ = value frame bytes a in
+        let vb : ℕ = value frame bytes b in
+        let s1 : State = record s { locals = set s.locals t (i64_of vt) } in
+        let s2 : State = record s1 { locals = set s1.locals (t + 1) (i64_of va) } in
+        let s3 : State = record s2 { locals = set s2.locals (t + 2) (i64_of vb) } in
+        let shows1 : Shows (scene_of bytes are) s1 = set_temporary s t t _ room (omega only) (omega only) shows in
+        let room1 : Room t s1 = room_kept s t t _ room in
+        let shows2 : Shows (scene_of bytes are) s2 = set_temporary s1 t (t + 1) _ room1 (omega only) (omega only) shows1 in
+        let room2 : Room t s2 = room_kept s1 t (t + 1) _ room1 in
+        let shows3 : Shows (scene_of bytes are) s3 = set_temporary s2 t (t + 2) _ room2 (omega only) (omega only) shows2 in
+        let room3 : Room t s3 = room_kept s2 t (t + 2) _ room2 in
+        let fits3 : t + 3 ≤ length s3.locals = room3.fits in
+        let fits2 : t + 3 ≤ length s2.locals = room2.fits in
+        let fits1 : t + 3 ≤ length s1.locals = room1.fits in
+        let get_to : get_elem? s3.locals t ≡ some (i64_of vt) =
+          get_set_other s2.locals (t + 2) t _ (λ same. omega only same)
+          ∙ get_set_other s1.locals (t + 1) t _ (λ same. omega only same)
+          ∙ get_set_same s.locals t _ (omega only room.fits) in
+        let get_a : get_elem? s3.locals (t + 1) ≡ some (i64_of va) =
+          get_set_other s2.locals (t + 2) (t + 1) _ (λ same. omega only same)
+          ∙ get_set_same s1.locals (t + 1) _ (omega only fits1) in
+        let get_b : get_elem? s3.locals (t + 2) ≡ some (i64_of vb) =
+          get_set_same s2.locals (t + 2) _ (omega only fits2) in
+        let low_all : AllIn rights.may_write vt 8 = λ address low high. can.3 address low (omega only high) in
+        let low_inside : is_inside s.store.memory vt 8 ≡ true = inside_written s shows vt 8 (omega only) low_all in
+        let low_wrapped : vt % 2 ^ 32 ≡ vt = unwrapped s shows vt 8 (omega only) low_all in
+        let low_plus : vt + 0 ≡ vt = omega only in
+        let s4 : State = stored_state s3 vt 8 va in
+        let low : Leads h m s3 vs
+            (W.local_get t ⨾ as_address then W.local_get (t + 1) ⨾ W.store W.i64 W.bits64 0 ⨾ done) s4 vs =
+          leads_straight h m _ (rw (get_to, low_wrapped, get_a, low_plus, low_inside) refl) in
+        let high_all : AllIn rights.may_write (vt + 8) 8 = λ address low high. can.3 address (omega only low) (omega only high) in
+        let high_inside : is_inside s.store.memory (vt + 8) 8 ≡ true = inside_written s shows (vt + 8) 8 (omega only) high_all in
+        let high_wrapped : (vt + 8) % 2 ^ 32 ≡ vt + 8 = unwrapped s shows (vt + 8) 8 (omega only) high_all in
+        let high_word : (vt + 8) % 2 ^ 64 ≡ vt + 8 = mod-eq_of_lt (omega only high_wrapped) in
+        let high_plus : vt + 8 + 0 ≡ vt + 8 = omega only in
+        let s5 : State = stored_state s4 (vt + 8) 8 vb in
+        let high : Leads h m s4 vs
+            (W.local_get t ⨾ number_code 8 then W.binary W.i64 W.add ⨾ as_address
+              then W.local_get (t + 2) ⨾ W.store W.i64 W.bits64 0 ⨾ done) s5 vs =
+          leads_straight h m _ (rw (get_to, high_word, high_wrapped, get_b, high_plus, high_inside) refl) in
+        let small_a : va < 2 ^ 64 = value_is_word {rights = rights} {bytes = bytes} fits a can.1 in
+        record {
+          state = s5;
+          leads =
+            leads_then h m {a = x} (push_to bytes are s shows can.0 vs)
+              (leads_then h m {a = W.local_set t ⨾ done} (leads_straight h m _ (sets_local s t _ vs (omega only room.fits)))
+                (leads_then h m {a = y} (push_a bytes are s1 shows1 can.1 vs)
+                  (leads_then h m {a = W.local_set (t + 1) ⨾ done}
+                    (leads_straight h m _ (sets_local s1 (t + 1) _ vs (omega only fits1)))
+                    (leads_then h m {a = z} (push_b bytes are s2 shows2 can.2 vs)
+                      (leads_then h m {a = W.local_set (t + 2) ⨾ done}
+                        (leads_straight h m _ (sets_local s2 (t + 2) _ vs (omega only fits2)))
+                        (leads_then h m low high))))));
+          shows = record {
+            pointer = shows3.pointer;
+            small = shows.small;
+            readable = shows.readable;
+            writable = shows.writable;
+            has_bytes = λ address readable.
+              stored_joined vt va vb s.store.memory.bytes address small_a
+              ∙ same_stored 16 vt (va + 2 ^ 64 * vb) bytes s.store.memory.bytes address
+                  (shows.has_bytes address readable);
+          };
+          room = record { apart = room3.apart; fits = room3.fits };
+        }
+      long none _ _ _ _ _ = tt
+      long (some _) none _ _ _ _ = tt
+      long (some _) (some _) none _ _ _ = tt
   command_runs t (copy size to from) = ?
   command_runs t (move_bytes to from count) = ?
   command_runs t (fill_bytes to byte count) = ?
