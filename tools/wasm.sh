@@ -64,7 +64,7 @@ nice -n 15 "$ANTT" check -j "$JOBS" --memory-limit "${JOB_MEMORY}GiB" src/Whole.
   { tail -40 check.log >&2; exit 1; }
 
 step "survey"
-{ cat "$R/bootstrap/imports"; echo 'from WasmBackend.Program use Layout, bytes_of'; } > imports
+{ cat "$R/bootstrap/imports"; echo 'from WasmBackend.Program use Layout, bytes_in_pieces'; } > imports
 export imports=$out/imports
 source "$R/bootstrap/modules.sh"
 survey() {
@@ -106,7 +106,8 @@ term() {
 }
 { echo "(callee $main C.no_args)"; sed 's/^/(/; s/$/)/' callees; } > callees_all
 term | define Laid Layout
-echo 'bytes_of Whole Laid' | evaluate Bytes 'List ℕ' Whole Laid
+# In pieces, which print without nesting too deep.
+echo 'bytes_in_pieces Whole Laid' | evaluate Bytes 'List (List ℕ)' Whole Laid
 python3 "$here/tools/bytes.py" Bytes "$name.wasm"
 # A function that this backend can't compile only overflows: its body calls the host's first function.
 "$here/ext/wabt/wabt-1.0.42/bin/wasm2wat" "$name.wasm" |

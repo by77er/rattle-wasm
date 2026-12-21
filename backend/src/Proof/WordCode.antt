@@ -1,0 +1,282 @@
+-- The code for a word leaves the word's value on the stack, the value that
+-- `RattleMiniProof.Machine.Meaning` gives it, whenever the word can be computed.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
+from Rattle.assembler.specs.Loaded use sign_extend
+from Rattle.assembler.specs.Machine use byte_count, load as read
+from RattleFunction.Proofs.Blocks use by_test
+from RattleMini.Words use
+    Binary, Unary, Word, above, add, address_of, and, below, binary, choose, compare_bytes,
+    count_ones, divide, is_below, is_equal, is_less, leading_zeros, load, long_quotient,
+    long_remainder, multiply, multiply_high, number, or, remainder, shift_left, shift_right,
+    shift_right_signed, sign_extend_from, subtract, thread_pointer, trailing_zeros, unary, xor,
+    zero_extend
+from RattleMiniProof.Machine.Meaning use AllIn, CanApply, CanCompute, apply, apply_unary, value
+use RattleMiniProof.Machine.Meaning as Meaning
+from RattleMiniProof.Machine.Scene use CanComputeIn, Scene, value_in
+from RattleMiniProof.Machine.Words use value_is_word
+from Wasm.Interpreter use Host, compute
+from Wasm.Memory use is_inside, page_size, size_of
+from Wasm.Step use Stack, State
+use Wasm.Syntax as W
+from Wasm.Syntax use Code, Module, done, i32_of, i64_of, int, ◌then◌, ◌⨾◌
+from WasmBackend.Proof.Arithmetic use
+    extended, reads_same, same_leading, same_ones, same_trailing, signed_shift
+from WasmBackend.Proof.Runs use Leads, leads_as, leads_done, leads_if, leads_straight, leads_then
+from WasmBackend.Words use Frame, binary_code, frame_pointer, gives, unary_code, width_of, word_code, ◌>>◌
+from WasmCompiler.Correct use IfSome, both
+from WasmCompiler.Straight use execute
+from native.Bool use eqb, leb, leb-eq-true_iff, ltb
+from native.Bits use bit_and-two-pow-sub-one
+from native.List use get_elem?
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The bootstrap's frame, as the backend's code sees it: the frame pointer is in local 0.
+abbrev pub code_frame : Meaning.Frame → Frame
+code_frame f = record { places = f.places; image = f.image; thread = f.thread }
+
+-- What a WebAssembly state shows of a scene: the frame pointer in local 0, and every byte that the
+-- scene may read, all of them below 4 GiB.
+pub record Shows (scene : Scene) (s : State) : Type 0 where
+  pub pointer : get_elem? s.locals frame_pointer ≡ some (i64_of scene.frame.pointer)
+  pub small : s.store.memory.pages * page_size ≤ 2 ^ 32
+  pub readable : (address : ℕ) → scene.rights.may_read address ≡ true
+      → address < s.store.memory.pages * page_size
+  pub has_bytes : (address : ℕ) → scene.rights.may_read address ≡ true
+      → s.store.memory.bytes address ≡ scene.bytes address
+
+-- ---- Joining code that may be missing
+
+pub after_both : {P Q R : Code → Type 0} (x y : Option Code)
+    → IfSome x P
+    → IfSome y Q
+    → ((a b : Code) → P a → Q b → R (a then b))
+    → IfSome (x >> y) R
+after_both (some a) (some b) p q join = join a b p q
+after_both (some _) none _ _ _ = tt
+after_both none _ _ _ _ = tt
+
+pub if_some_map : {A : Type 0} {P Q : A → Type 0} (x : Option A)
+    → IfSome x P → ((a : A) → P a → Q a) → IfSome x Q
+if_some_map (some a) p f = f a p
+if_some_map none _ _ = tt
+
+pub after_some : {P R : Code → Type 0} (x : Option Code) (b : Code)
+    → IfSome x P
+    → ((a : Code) → P a → R (a then b))
+    → IfSome (x >> some b) R
+after_some (some a) _ p join = join a p
+after_some none _ _ _ = tt
+
+-- ---- Sizes
+
+sizes : (w : Width) → size_of (width_of w) ≡ byte_count w
+sizes Bits8 = refl
+sizes Bits16 = refl
+sizes Bits32 = refl
+sizes Bits64 = refl
+
+counts : (w : Width) → 0 < byte_count w
+counts Bits8 = omega
+counts Bits16 = omega
+counts Bits32 = omega
+counts Bits64 = omega
+
+extended_64 : (a : ℕ) → a < 2 ^ 64 → sign_extend 64 a ≡ a
+unfolding sign_extend
+extended_64 a small =
+    by_test (ltb (a % 2 ^ 64) (2 ^ 63))
+      (λ low. rw low (mod-eq_of_lt small))
+      λ high. rw high (omega only (mod-eq_of_lt small))
+
+-- ---- Operations on the stack alone
+
+mod _ (h : Host) (m : Module) (s : State) where
+  -- Straight code that leaves a number which is the one wanted. The run comes first, so that the
+  -- number is known when the equation is checked.
+  pub pushes_as : {before vs : Stack} {code : Code} {x y : ℕ}
+      → execute code s before ≡ some (s, i64_of x ∷ vs)
+      → x ≡ y
+      → Leads h m s before code s (i64_of y ∷ vs)
+  pushes_as {before} {vs} {code} is same =
+      leads_as h m refl (ap (λ n. i64_of n ∷ vs) same) (leads_straight h m code is)
+
+  pub not_zero : (b : ℕ) → 0 < b → eqb b 0 ≡ false
+  not_zero b positive = grind_qf only positive
+
+  -- The code for an operator, with its operands on the stack, `b` on top.
+  pub binary_runs : (op : Binary) (a b : ℕ)
+      → IfSome (binary_code op) λ code. a < 2 ^ 64 → b < 2 ^ 64 → CanApply op b → (vs : Stack)
+          → Leads h m s (i64_of b ∷ i64_of a ∷ vs) code s (i64_of (apply op a b) ∷ vs)
+  unfolding compute
+  binary_runs add _ _ = λ _ _ _ vs. leads_straight h m _ refl
+  binary_runs subtract a b = λ _ small _ vs. pushes_as refl (omega only small)
+  binary_runs multiply _ _ = λ _ _ _ vs. leads_straight h m _ refl
+  binary_runs divide a b = λ _ _ positive vs. leads_straight h m _ (rw (not_zero b positive) refl)
+  binary_runs remainder a b = λ _ _ positive vs. leads_straight h m _ (rw (not_zero b positive) refl)
+  binary_runs and _ _ = λ _ _ _ vs. leads_straight h m _ refl
+  binary_runs or _ _ = λ _ _ _ vs. leads_straight h m _ refl
+  binary_runs xor _ _ = λ _ _ _ vs. leads_straight h m _ refl
+  binary_runs shift_left _ _ = λ _ _ _ vs. leads_straight h m _ refl
+  binary_runs shift_right _ _ = λ _ _ _ vs. leads_straight h m _ refl
+  binary_runs shift_right_signed a b = λ small _ _ vs.
+      leads_as h m refl (ap (λ n. i64_of n ∷ vs) (signed_shift a (b % 64) small (omega only)))
+        (leads_straight h m _ refl)
+  binary_runs is_equal _ _ = λ _ _ _ vs. leads_straight h m _ refl
+  binary_runs is_below _ _ = λ _ _ _ vs. leads_straight h m _ refl
+  binary_runs is_less _ _ = λ _ _ _ vs. leads_straight h m _ refl
+  binary_runs multiply_high _ _ = tt
+
+  pub unary_runs : (op : Unary) (a : ℕ) → a < 2 ^ 64 → (vs : Stack)
+      → Leads h m s (i64_of a ∷ vs) (unary_code op) s (i64_of (apply_unary op a) ∷ vs)
+  unfolding compute
+  unary_runs (zero_extend Bits8) a _ vs =
+      leads_as h m refl (ap (λ n. i64_of n ∷ vs) (bit_and-two-pow-sub-one 8 a)) (leads_straight h m _ refl)
+  unary_runs (zero_extend Bits16) a _ vs =
+      leads_as h m refl (ap (λ n. i64_of n ∷ vs) (bit_and-two-pow-sub-one 16 a)) (leads_straight h m _ refl)
+  unary_runs (zero_extend Bits32) a _ vs =
+      leads_as h m refl (ap (λ n. i64_of n ∷ vs) (bit_and-two-pow-sub-one 32 a)) (leads_straight h m _ refl)
+  unary_runs (zero_extend Bits64) a _ vs =
+      leads_as h m refl (ap (λ n. i64_of n ∷ vs) (bit_and-two-pow-sub-one 64 a)) (leads_straight h m _ refl)
+  unary_runs (sign_extend_from Bits8) a _ vs =
+      leads_as h m refl (ap (λ n. i64_of n ∷ vs) (extended 8 a omega omega)) (leads_straight h m _ refl)
+  unary_runs (sign_extend_from Bits16) a _ vs =
+      leads_as h m refl (ap (λ n. i64_of n ∷ vs) (extended 16 a omega omega)) (leads_straight h m _ refl)
+  unary_runs (sign_extend_from Bits32) a _ vs =
+      leads_as h m refl (ap (λ n. i64_of n ∷ vs) (extended 32 a omega omega)) (leads_straight h m _ refl)
+  unary_runs (sign_extend_from Bits64) a small vs =
+      leads_as h m refl (ap (λ n. i64_of n ∷ vs) (sym (extended_64 a small))) (leads_done h m)
+  unary_runs leading_zeros a small vs =
+      leads_as h m refl (ap (λ n. i64_of n ∷ vs) (same_leading a small)) (leads_straight h m _ refl)
+  unary_runs trailing_zeros a _ vs =
+      leads_as h m refl (ap (λ n. i64_of n ∷ vs) (same_trailing 64 a)) (leads_straight h m _ refl)
+  unary_runs count_ones a _ vs =
+      leads_as h m refl (ap (λ n. i64_of n ∷ vs) (same_ones 64 a)) (leads_straight h m _ refl)
+
+-- ---- Words
+
+mod _ (h : Host) (m : Module) (scene : Scene) (s : State) (shows : Shows scene s) where
+  abbrev frame : Frame
+  frame = code_frame scene.frame
+
+  -- The code leaves the word's value on whatever stack it finds.
+  abbrev pub Runs : Word → Code → Type 0
+  Runs w code =
+      CanComputeIn scene w → (vs : Stack) → Leads h m s vs code s (i64_of (value_in scene w) ∷ vs)
+
+  reads_pointer : (rest : Code) (vs : Stack)
+      → execute (W.local_get frame_pointer ⨾ rest) s vs
+        ≡ execute rest s (i64_of scene.frame.pointer ∷ vs)
+  unfolding compute
+  reads_pointer rest vs = rw shows.pointer refl
+
+  loads : (w : Width) (va : ℕ) (vs : Stack) → AllIn scene.rights.may_read va (byte_count w)
+      → execute (W.change W.wrap_i64 ⨾ W.load W.i64 (width_of w) W.unsigned 0 ⨾ done) s (i64_of va ∷ vs)
+        ≡ some (s, i64_of (read (byte_count w) va scene.bytes) ∷ vs)
+  unfolding compute
+  loads w va vs readable =
+      let some_bytes : 0 < byte_count w = counts w in
+      let last : va + byte_count w - 1 < s.store.memory.pages * page_size =
+        shows.readable (va + byte_count w - 1)
+          (readable (va + byte_count w - 1) (omega only some_bytes) (omega only some_bytes)) in
+      let wrapped : va % 2 ^ 32 + 0 ≡ va = omega only (last, shows.small, some_bytes) in
+      let inside : is_inside s.store.memory va (byte_count w) ≡ true =
+        (leb-eq-true_iff (va + byte_count w) (s.store.memory.pages * page_size)).1 (omega only last) in
+      let same : (address : ℕ) → va ≤ address → address < va + byte_count w
+          → s.store.memory.bytes address ≡ scene.bytes address =
+        λ address low high. shows.has_bytes address (readable address low high) in
+      rw wrapped (rw (sizes w) (rw inside
+        (ap (λ n. some (s, i64_of n ∷ vs))
+          (reads_same s.store.memory.bytes scene.bytes scene.are_bytes (byte_count w) va same))))
+
+  -- A number that the word code pushes as it is.
+  pushes_number : (n : ℕ) (vs : Stack) → n < 2 ^ 64
+      → Leads h m s vs (W.const (i64_of (n % 2 ^ 64)) ⨾ done) s (i64_of n ∷ vs)
+  unfolding compute
+  pushes_number n vs small =
+      leads_as h m refl (ap (λ k. i64_of k ∷ vs) (mod-eq_of_lt small)) (leads_straight h m _ refl)
+
+  -- A choice tests its first word, then runs one arm as a block that gives one word.
+  chosen : (test a b : Word) (test' a' b' : Code)
+      → Runs test test' → Runs a a' → Runs b b'
+      → Runs (choose test a b) (test' then W.eqz W.i64 ⨾ W.if gives b' a' ⨾ done)
+  unfolding CanCompute value compute
+  chosen test a b test' a' b' runs_test runs_a runs_b can vs =
+      leads_then h m (runs_test can.0 vs)
+        (leads_then h m {a = W.eqz W.i64 ⨾ done} {b = W.if gives b' a' ⨾ done}
+          (leads_straight h m _ refl)
+          (leads_if h m {inner = [ i64_of (value_in scene (choose test a b)) ]} arm))
+    where
+      t : ℕ
+      t = value_in scene test
+
+      arm : Leads h m s [] (cond (eqb (cond (eqb t 0) 1 0) 0) a' b') s [ i64_of (value_in scene (choose test a b)) ]
+      arm = by_test (eqb t 0)
+        (λ zero. let is_zero : t ≡ 0 = grind_qf only zero in rw zero (runs_b (can.2 is_zero) []))
+        λ other. let not_zero : ¬ (t ≡ 0) = grind_qf only other in rw other (runs_a (can.1 not_zero) [])
+
+  pub word_runs : (w : Word) → IfSome (word_code frame w) (Runs w)
+  unfolding word_code value CanCompute compute
+  word_runs (number n) = λ _ vs. leads_straight h m _ refl
+  word_runs (below offset) = λ can vs.
+      let runs : execute (W.local_get frame_pointer ⨾ W.const (i64_of (offset % 2 ^ 64)) ⨾ W.binary W.i64 W.sub ⨾ done) s vs
+          ≡ some (s, i64_of ((scene.frame.pointer + (2 ^ 64 - offset % 2 ^ 64)) % 2 ^ 64) ∷ vs) =
+        reads_pointer (W.const (i64_of (offset % 2 ^ 64)) ⨾ W.binary W.i64 W.sub ⨾ done) vs in
+      pushes_as h m s runs (omega only (can, scene.fits.pointer))
+  word_runs (above offset) = λ can vs.
+      let runs : execute (W.local_get frame_pointer ⨾ W.const (i64_of (offset % 2 ^ 64)) ⨾ W.binary W.i64 W.add ⨾ done) s vs
+          ≡ some (s, i64_of ((scene.frame.pointer + offset % 2 ^ 64) % 2 ^ 64) ∷ vs) =
+        reads_pointer (W.const (i64_of (offset % 2 ^ 64)) ⨾ W.binary W.i64 W.add ⨾ done) vs in
+      pushes_as h m s runs (omega only (can, scene.fits.pointer))
+  word_runs (address_of item) = λ can vs.
+      pushes_number _ vs (value_is_word {rights = scene.rights} {bytes = scene.bytes} scene.fits (address_of item) can)
+  word_runs thread_pointer = λ can vs. pushes_number _ vs scene.fits.thread
+  word_runs (load w a) =
+      after_some {P = Runs a} {R = Runs (load w a)} (word_code frame a) _ (word_runs a)
+        λ code pushes can vs.
+          leads_then h m (pushes can.0 vs) (leads_straight h m _ (loads w _ vs can.1))
+  word_runs (unary op a) =
+      after_some {P = Runs a} {R = Runs (unary op a)} (word_code frame a) _ (word_runs a)
+        λ code pushes can vs.
+          leads_then h m (pushes can vs)
+            (unary_runs h m s op _ (value_is_word {rights = scene.rights} {bytes = scene.bytes} scene.fits a can) vs)
+  word_runs (binary op a b) =
+      after_both {P = Runs a}
+        {Q = λ code. (can : CanComputeIn scene (binary op a b)) → (vs : Stack)
+          → Leads h m s (i64_of (value_in scene a) ∷ vs) code s (i64_of (value_in scene (binary op a b)) ∷ vs)}
+        {R = Runs (binary op a b)}
+        (word_code frame a) (word_code frame b >> binary_code op) (word_runs a)
+        (after_both {P = Runs b}
+          {Q = λ code. (can : CanComputeIn scene (binary op a b)) → (vs : Stack)
+            → Leads h m s (i64_of (value_in scene b) ∷ i64_of (value_in scene a) ∷ vs) code s
+                (i64_of (value_in scene (binary op a b)) ∷ vs)}
+          {R = λ code. (can : CanComputeIn scene (binary op a b)) → (vs : Stack)
+            → Leads h m s (i64_of (value_in scene a) ∷ vs) code s (i64_of (value_in scene (binary op a b)) ∷ vs)}
+          (word_code frame b) (binary_code op) (word_runs b)
+          (operator op)
+          λ first second pushes operates can vs.
+            leads_then h m (pushes can.1 (i64_of (value_in scene a) ∷ vs)) (operates can vs))
+        λ first rest pushes continues can vs. leads_then h m (pushes can.0 vs) (continues can vs)
+    where
+      operator : (op : Binary)
+          → IfSome (binary_code op) λ code. (can : CanComputeIn scene (binary op a b)) → (vs : Stack)
+            → Leads h m s (i64_of (value_in scene b) ∷ i64_of (value_in scene a) ∷ vs) code s
+                (i64_of (value_in scene (binary op a b)) ∷ vs)
+      operator op =
+          if_some_map (binary_code op) (binary_runs h m s op (value_in scene a) (value_in scene b))
+            λ code runs can vs.
+              runs (value_is_word {rights = scene.rights} {bytes = scene.bytes} scene.fits a can.0)
+                (value_is_word {rights = scene.rights} {bytes = scene.bytes} scene.fits b can.1) can.2 vs
+  word_runs (choose test a b) =
+      both {Q = Runs test} {P = Runs (choose test a b)} (word_code frame test) (word_runs test) λ test' runs_test.
+        both {Q = Runs a} {P = Runs (choose test a b)} (word_code frame a) (word_runs a) λ a' runs_a.
+          both {Q = Runs b} {P = Runs (choose test a b)} (word_code frame b) (word_runs b) λ b' runs_b.
+            chosen test a b test' a' b' runs_test runs_a runs_b
+  word_runs (long_quotient _ _ _ _ _) = tt
+  word_runs (long_remainder _ _ _ _ _) = tt
+  word_runs (compare_bytes _ _ _) = tt

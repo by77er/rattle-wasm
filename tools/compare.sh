@@ -9,6 +9,7 @@ name=$1 ref=$here/out/reference/$1 wasm=$here/out/wasm/$1
 # A user's abort is `ud2` in x86-64, which Linux reports as SIGILL.
 ending() { sed -n '1{s/^returned /exited /; s/^exited with status /exited /; s/^signal 4$/aborted/; s/^aborted: UserAbort$/aborted/; s/^panicked$/aborted/; p}' "$1"; }
 x86=$(ending "$ref/x86.ending") interpreted=$(ending "$ref/interpret.ending")
+[ -s "$wasm/$name.wasm" ] || { echo "$name: no module in $wasm"; exit 1; }
 status=0 agreed=()
 [ "$x86" = "$interpreted" ] || echo "$name: note: x86-64 $x86, interpreter $interpreted"
 cmp -s "$ref/x86.stdout" "$ref/interpret.stdout" || echo "$name: note: x86-64 and the interpreter print differently"

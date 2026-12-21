@@ -3,3 +3,4 @@
 pub mod Words
 pub mod Bodies
 pub mod Program
+pub mod Proof

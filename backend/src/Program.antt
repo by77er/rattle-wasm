@@ -24,7 +24,7 @@ from Wasm.Syntax use Module, done, ◌then◌, ◌⨾◌
 from WasmBackend.Bodies use calls_system, first_own, function_code, host_index, host_types, name_number
 from WasmBackend.Words use Frame, number_code
 from native.Bool use eqb, ltb
-from native.List use length, replicate
+from native.List use drop, length, replicate, take
 from std.Bool use Bool, false, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
@@ -178,3 +178,12 @@ mod _ (source : Source) where
 
   abbrev pub bytes_of : Layout → List ℕ
   bytes_of layout = elim (module_of layout) [ some m ↦ encoded_as true m | none ↦ [] ]
+
+-- The bytes in pieces of 4096: a printer would nest a whole list of them too deep.
+unfoldable pub pieces : (fuel : ℕ) → List ℕ → List (List ℕ)
+pieces zero _ = []
+pieces (suc _) [] = []
+pieces (suc fuel) (b ∷ bs) = take 4096 (b ∷ bs) ∷ pieces fuel (drop 4096 (b ∷ bs))
+
+abbrev pub bytes_in_pieces : Source → Layout → List (List ℕ)
+bytes_in_pieces source layout = let bytes = bytes_of source layout in pieces (length bytes / 4096 + 1) bytes

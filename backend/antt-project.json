@@ -34,6 +34,7 @@
     "RattleThreads": "../../ext/rattle/rattle/compiler/backend/refinement/threads",
     "RattleTrees": "../../ext/rattle/rattle/logic/semantics/trees",
     "Wasm": "../model",
+    "WasmCompiler": "../compiler",
     "X86": "../../ext/rattle/rattle/compiler/backend/refinement/model/source/x86",
     "X86User": "../../ext/rattle/rattle/compiler/backend/refinement/model/source/x86-user",
     "native": "../../ext/rattle/rattle/antt/lib/native",

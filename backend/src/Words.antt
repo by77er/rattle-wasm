@@ -85,7 +85,7 @@ binary_code is_below = some (test_code (W.lt W.unsigned))
 binary_code is_less = some (test_code (W.lt W.signed))
 binary_code multiply_high = none
 
-abbrev ◌>>◌ : Option Code → Option Code → Option Code
+abbrev pub ◌>>◌ : Option Code → Option Code → Option Code
 some a >> some b = some (a then b)
 _ >> _ = none
 infixr 15 ◌>>◌
