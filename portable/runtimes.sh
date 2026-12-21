@@ -21,6 +21,9 @@ case $runtime in
     entry=$("$root/ext/wabt/wabt-1.0.42/bin/wasm-objdump" -x -j Export "$program" | grep -oE '"f[0-9]+"' | tr -d '"f' | sort -n | tail -1)
     "$root/ext/wasmtime/wasmtime-v52.0.0-x86_64-linux/wasmtime" run --preload host="$here/host.wasm" \
       --invoke "f$entry" "$program" < "$stdin" > "$out.stdout" 2> "$out.stderr"
+    # After a panic or an overflow the host traps, and Wasmtime prints the trap after the host's
+    # last line: the ending is that line, and the trap is left out.
+    sed -i '/^Error: failed to run main module/,$d' "$out.stderr"
     tail -1 "$out.stderr" > "$out.ending"; sed -i '$d' "$out.stderr" ;;
   workerd)
     work=$(mktemp -d)
@@ -46,7 +49,12 @@ END
     port=$((18900 + RANDOM % 100))
     node "$here/serve-program.mjs" "$program" "$stdin" "$port" > "$out.report" & server=$!
     sleep 0.5
+    # The browser stays open until the page has posted its report; the server ends then, or after
+    # a minute without one.
     "$C" --headless --no-sandbox --disable-gpu --user-data-dir="$root/out/chrome-profile" \
-      --virtual-time-budget=20000 --dump-dom "http://127.0.0.1:$port/program-page.html" > /dev/null 2>&1
-    wait $server; from_json < "$out.report"; rm -f "$out.report" ;;
+      "http://127.0.0.1:$port/program-page.html" > /dev/null 2>&1 & browser=$!
+    wait $server; kill $browser 2> /dev/null; wait $browser 2> /dev/null
+    if [ -s "$out.report" ]; then from_json < "$out.report"
+    else : > "$out.stdout"; : > "$out.stderr"; echo "no report" > "$out.ending"; fi
+    rm -f "$out.report" ;;
 esac

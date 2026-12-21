@@ -5,7 +5,7 @@
 -- local that this code may use for itself. Memory takes an address of 32 bits, so this keeps
 -- everything below 4 GiB, and a word that is an address is wrapped to its low 32 bits.
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌
 from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
 from RattleLanguage.Options use ◌>>=◌
 from RattleMini.Item use Item, Places
@@ -94,6 +94,16 @@ infixr 15 ◌>>◌
 abbrev pub temporaries : ℕ
 temporaries = 3
 
+-- With the count on the stack, and the two other operands in the temporaries `t` and `t + 1`: the
+-- bulk instruction, unless the count is 0.
+abbrev pub unless_none : (t : ℕ) → Instr → Code
+unless_none t bulk =
+    W.local_tee (t + 2) ⨾ W.eqz W.i64
+    ⨾ W.if W.plain done
+        (W.local_get t ⨾ as_address then W.local_get (t + 1) ⨾ as_address
+          then W.local_get (t + 2) ⨾ as_address then one bulk)
+    ⨾ done
+
 mod _ (frame : Frame) where
   abbrev pub address_for : Item → ℕ
   address_for item = elim (frame.places item) [ some offset ↦ frame.image + offset | none ↦ 0 ]
@@ -141,13 +151,18 @@ mod _ (frame : Frame) where
       >> some (W.local_get t ⨾ as_address then W.local_get (t + 1) ⨾ W.store W.i64 W.bits64 0 ⨾ done)
       >> some (W.local_get t ⨾ number_code 8 then W.binary W.i64 W.add ⨾ as_address
             then W.local_get (t + 2) ⨾ W.store W.i64 W.bits64 0 ⨾ done)
-  command_code _ (copy size to from) =
+  -- No bytes touch no memory, wherever the addresses point, but WebAssembly's bulk instructions
+  -- trap on an address outside the memory even then. So none of them runs with a count of 0.
+  command_code _ (copy zero _ _) = some done
+  command_code _ (copy (suc size) to from) =
       address_code to >> address_code from
-      >> some (W.const (i32_of (size % 2 ^ 32)) ⨾ W.memory_copy ⨾ done)
-  command_code _ (move_bytes to from count) =
-      address_code to >> address_code from >> address_code count >> some (one W.memory_copy)
-  command_code _ (fill_bytes to byte count) =
-      address_code to >> address_code byte >> address_code count >> some (one W.memory_fill)
+      >> some (W.const (i32_of (suc size % 2 ^ 32)) ⨾ W.memory_copy ⨾ done)
+  command_code t (move_bytes to from count) =
+      word_code to >> some (one (W.local_set t)) >> word_code from >> some (one (W.local_set (t + 1)))
+      >> word_code count >> some (unless_none t W.memory_copy)
+  command_code t (fill_bytes to byte count) =
+      word_code to >> some (one (W.local_set t)) >> word_code byte >> some (one (W.local_set (t + 1)))
+      >> word_code count >> some (unless_none t W.memory_fill)
   -- Each byte from the `size`th on is the one `size` before it: the first `size` bytes, repeated.
   command_code t (spread to size count) =
       word_code to >> some (

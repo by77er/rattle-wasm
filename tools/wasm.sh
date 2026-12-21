@@ -110,7 +110,8 @@ term | define Laid Layout
 echo 'bytes_in_pieces Whole Laid' | evaluate Bytes 'List (List ℕ)' Whole Laid
 python3 "$here/tools/bytes.py" Bytes "$name.wasm"
 # A function that this backend can't compile only overflows: its body calls the host's first function.
+# Function 6 is the first own one, the first line of callees_all.
 "$here/ext/wabt/wabt-1.0.42/bin/wasm2wat" "$name.wasm" |
   awk '/^  \(func \(;/ { f = $2; next } /^  \(/ { f = ""; next } f != "" { gsub(/ /, ""); body[f] = body[f] $0 } END { for (f in body) if (body[f] == "call0unreachable)") print f }' |
-  tr -d '(;)' | sort -n | while read -r f; do sed -n "$((f - 6))p" callees_all; done > own_stubs
+  tr -d '(;)' | sort -n | while read -r f; do sed -n "$((f - 5))p" callees_all; done > own_stubs
 step "$(wc -c < "$name.wasm") bytes in $out/$name.wasm; $(wc -l < own_stubs) functions are stubs, listed in $out/own_stubs"
