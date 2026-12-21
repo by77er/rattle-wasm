@@ -1,0 +1,121 @@
+-- Loads and stores: MIR's memory is a set of blocks, and WebAssembly's is one array of bytes.
+
+from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLanguage.Bytes use
+    Bytes, Range, digits, end_of, from_offset, in_range, is_inside, number_bytes, overlap, overwrite,
+    range, read_digits
+from RattleLanguage.MemoryOp use MemoryOp, load, store
+from RattleLanguage.Options use any
+from RattleLanguage.Target use little_endian
+from RattleLanguage.Value use Byte, Pointer, Provenance, byte, no_provenance
+from RattleMemory.Memory use
+    Block, Memory, access, block_id, has_address, load_bytes, perform_memory, store_bytes, write_block
+from RattleMemory.Result use Result, done, require, required, undefined, ◌>>=◌, ◌>>◌
+from Wasm.Memory use page_size, read_number, write_number
+use Wasm.Memory as WM
+from WasmCompiler.Compile use wasm
+from native.Bool use
+    eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use get_elem?, length, set
+from std.Bool use Bool, cond, false, not, true, true≢false, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Every byte of a live block is at its own address in the linear memory.
+pub record Holds (blocks : Memory) (memory : WM.Memory) : Type 0 where
+  pub few : memory.pages ≤ 65536
+  pub inside : (id : ℕ) (block : Block) (at : ℕ)
+      → get_elem? blocks id ≡ some block
+      → has_address block at ≡ true
+      → at < memory.pages * page_size
+  pub same : (id : ℕ) (block : Block) (at n : ℕ) (provenance : V.Provenance)
+      → get_elem? blocks id ≡ some block
+      → has_address block at ≡ true
+      → block.contents at ≡ V.byte n provenance
+      → (memory.bytes at ≡ n) × n < 256
+  pub apart : (id other : ℕ) (block another : Block) (at : ℕ)
+      → get_elem? blocks id ≡ some block
+      → get_elem? blocks other ≡ some another
+      → has_address block at ≡ true
+      → has_address another at ≡ true
+      → id ≡ other
+
+-- A list's new element.
+pub set_same : {A : Type 0} (l : List A) (x : ℕ) (a : A) → x < length l → get_elem? (set l x a) x ≡ some a
+set_same [] _ _ bad = absurd (omega (bad))
+set_same (_ ∷ _) zero _ _ = refl
+set_same (_ ∷ l) (suc x) a small = set_same l x a omega
+
+pub set_other : {A : Type 0} (l : List A) (x y : ℕ) (a : A)
+    → ¬ (y ≡ x)
+    → get_elem? (set l x a) y ≡ get_elem? l y
+set_other [] _ _ _ _ = refl
+set_other (_ ∷ _) zero zero _ other = absurd (other refl)
+set_other (_ ∷ _) zero (suc _) _ _ = refl
+set_other (_ ∷ _) (suc _) zero _ _ = refl
+set_other (_ ∷ l) (suc x) (suc y) a other = set_other l x y a λ same. other (ap suc same)
+
+
+some_is : {A : Type 0} {a b : A} → some a ≡ some b → a ≡ b
+some_is {a = a} is = ap (λ o. elim o [ some x ↦ x | none ↦ a ]) is
+
+both_hold : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both_hold true _ is = (refl, is)
+both_hold false _ is = absurd (true≢false (sym is))
+
+neither_holds : (a b : Bool) → (a || b) ≡ false → (a ≡ false) × (b ≡ false)
+neither_holds true _ is = absurd (true≢false is)
+neither_holds false _ is = (refl, is)
+
+is_false : (b : Bool) → ¬ (b ≡ true) → b ≡ false
+is_false true no = absurd (no refl)
+is_false false _ = refl
+
+not_false : (b : Bool) → not b ≡ true → b ≡ false
+not_false true is = absurd (true≢false (sym is))
+not_false false _ = refl
+
+range_holds : (r : Range) (at : ℕ) → in_range r at ≡ true → (r.start ≤ at) × (at < end_of r)
+range_holds r at is =
+    let (low, high) = both_hold (leb r.start at) (ltb at (end_of r)) is in
+    ((leb-eq-true_iff r.start at).0 low, (ltb-eq-true_iff at (end_of r)).0 high)
+
+-- A hole that an access doesn't overlap has none of its addresses.
+out_of_holes : (at size : ℕ) (holes : List Range) (i : ℕ)
+    → i < size
+    → any (overlap (range at size)) holes ≡ false
+    → any (λ hole. in_range hole (at + i)) holes ≡ false
+out_of_holes _ _ [] _ _ _ = refl
+out_of_holes at size (hole ∷ holes) i small clear =
+    let (first, rest) = neither_holds (overlap (range at size) hole) (any (overlap (range at size)) holes) clear in
+    let apart = (ltb-eq-false_iff (max at hole.start) (min (at + size) (end_of hole))).0 first in
+    λ j.
+      is_false (in_range hole (at + i))
+          (λ is. let (low, high) = range_holds hole (at + i) is in omega (apart, low, high, small)) j
+      || out_of_holes at size holes i small rest j
+
+pub record Accessed (blocks : Memory) (pointer : Pointer) (size : ℕ) : Type 0 where
+  pub id : ℕ
+  pub block : Block
+  pub found : get_elem? blocks id ≡ some block
+  pub is : access blocks pointer size ≡ done (id, block)
+  pub has : (i : ℕ) → i < size → has_address block (pointer.address + i) ≡ true
+
+accessed : (blocks : Memory) (pointer : Pointer) (size : ℕ)
+    → (access blocks pointer size ≡ undefined) ⊎ Accessed blocks pointer size
+accessed blocks pointer size = by_id (block_id pointer) refl
+  where
+    in_block : (id : ℕ) (block : Block) (r : Range) → Bool → Bool → Result (ℕ × Block)
+    in_block id block r first second = require first >>= λ _. require second >>= λ _. done (id, block)
+
+    after_id : ℕ → Option Block → Result (ℕ × Block)
+    after_id id found = required found >>= λ block.
+        require (block.live && is_inside (range pointer.address size) block.addresses) >>= λ _.
+          require (not (any (overlap (range pointer.address size)) block.holes)) >>= λ _. done (id, block)
+
+    by_id : (id : Option ℕ)
+        → block_id pointer ≡ id
+        → (access blocks pointer size ≡ undefined) ⊎ Accessed blocks pointer size
+    by_id = ?by_id
