@@ -8,3 +8,4 @@ pub mod Step
 pub mod Interpreter
 pub mod Sound
 pub mod Encoder
+pub mod Observed

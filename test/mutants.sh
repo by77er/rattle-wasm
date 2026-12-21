@@ -1,0 +1,35 @@
+#!/bin/bash
+# mutants.sh: plants one error at a time in a copy of the model, and checks that the comparison
+# with the engine notices. Needs about a second for each.
+cd "$(dirname "$0")/.." || exit 1
+mutant() { # NAME FILE FROM TO
+  local d=$PWD/out/mutant-$1
+  rm -rf "$d" && mkdir -p "$d" && cp -r model "$d/model"
+  # The proof is about the model as it was; a mutant only runs.
+  sed -i '/pub mod Sound/d' "$d/model/src/Lib.antt" && rm "$d/model/src/Sound.antt"
+  grep -qF -- "$3" "$d/model/src/$2" || { echo "$1: no such text"; return; }
+  FROM=$3 TO=$4 perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$d/model/src/$2"
+  MODEL=$d/model OUT=$d nice -n 15 node test/differential.mjs 1000 150 >"$d/log" 2>&1
+  if tail -1 "$d/log" | grep -q '"failures":0,'; then echo "$1: MISSED"
+  elif tail -1 "$d/log" | grep -q '"failures":'; then echo "$1: caught ($(tail -1 "$d/log" | grep -o '"failures":[0-9]*'))"
+  else echo "$1: broken: $(head -c 300 "$d/log")"; fi
+}
+mutant shift-amount Numbers.antt 'a * 2 ^ (b % n) % 2 ^ n' 'a * 2 ^ (b % (2 * n)) % 2 ^ n' &
+mutant signed-shift Numbers.antt 'shifted_right signed n a k =' 'shifted_right signed n a k = a / 2 ^ k
+unused_shift : (n a k : ℕ) → ℕ
+unused_shift n a k =' &
+mutant min-by-minus-one Numbers.antt '(cond (eqb q (2 ^ (n - 1))) none (some q))' '(some q)' &
+mutant signed-order Numbers.antt 'key signed n a = (a + 2 ^ (n - 1)) % 2 ^ n' 'key signed n a = a' &
+wait
+mutant remainder-sign Numbers.antt 'cond (is_negative n a) (negated n r) r' 'r' &
+mutant count-zeros Numbers.antt 'unary_bits ctz n a = run_length n' 'unary_bits ctz n a = run_length (n - 1)' &
+mutant wrapping-address Interpreter.antt 'is_inside s.store.memory (address + offset) (size_of w)' 'is_inside s.store.memory ((address + offset) % 2 ^ 32) (size_of w)' &
+mutant bound-off-by-one Memory.antt 'leb (address + size) (memory.pages * page_size)' 'leb (address + size) (memory.pages * page_size + 1)' &
+wait
+mutant grow-result Interpreter.antt '(i32_of s.store.memory.pages ∷ vs))
+        (finished' '(i32_of (s.store.memory.pages + more) ∷ vs))
+        (finished' &
+mutant select-order Interpreter.antt '(cond (eqb c 0) b a ∷ vs)' '(cond (eqb c 0) a b ∷ vs)' &
+mutant table-default Interpreter.antt 'get_or depths c last' 'get_or depths c 0' &
+mutant indirect-type Interpreter.antt 'cond (same_type f.type type) (perform m fuel s vs (call x)) trapping' 'perform m fuel s vs (call x)' &
+wait

@@ -1,0 +1,44 @@
+-- What a test sees of a run, as numbers that it can print.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌
+from Wasm.Encoder use encoded
+from Wasm.Interpreter use Outcome, finished, out_of_fuel, perform, trapping
+from Wasm.Memory use read_number
+from Wasm.Step use State, Store, same_type
+from Wasm.Syntax use Code, Function, FunctionType, Module, Value, call, done, i32_of, i64_of
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+
+numbers : List Value → List ℕ
+numbers [] = []
+numbers (i32_of n ∷ rest) = n ∷ numbers rest
+numbers (i64_of n ∷ rest) = n ∷ numbers rest
+
+words : (bytes : ℕ → ℕ) → List ℕ → List ℕ
+words _ [] = []
+words bytes (at ∷ rest) = read_number bytes at 8 ∷ words bytes rest
+
+shown : (addresses : List ℕ) → Outcome → List ℕ
+shown addresses (finished s vs) =
+    0 ∷ s.store.memory.pages ∷ numbers vs ++ numbers s.store.globals
+      ++ words s.store.memory.bytes addresses
+shown _ trapping = [ 1 ]
+shown _ out_of_fuel = [ 2 ]
+shown _ _ = [ 3 ]
+
+type_index : (start : ℕ) → List Function → FunctionType → ℕ
+type_index start [] _ = start
+type_index start (f ∷ rest) type =
+    cond (same_type f.type type) start (type_index (suc start) rest type)
+
+-- What calling the function leaves: the ending, the pages, the results, the globals, some words.
+pub observed : Module → (pages : ℕ) (globals : List Value) (function : ℕ) (arguments : List Value)
+    → (addresses : List ℕ) → List ℕ
+observed m pages globals x arguments addresses =
+    shown addresses (perform m 100000 (record {
+      store = record { memory = record { pages = pages; bytes = λ _. 0 }; globals = globals };
+      locals = [];
+    }) arguments (call x))
+
+pub module_bytes : Module → (pages : ℕ) (globals : List Value) → List ℕ
+module_bytes m pages globals = encoded m (type_index 0 m.functions) pages globals
