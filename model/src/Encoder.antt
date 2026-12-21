@@ -1,0 +1,236 @@
+-- The binary format, after section 5. A module has one memory and one table, and exports every
+-- function as `f0`, `f1` and so on, the memory as `m` and the globals as `g0`, `g1` and so on.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Wasm.Syntax use
+    BinaryOp, Code, Comparison, Function, FunctionType, Instr, Module, Sign, Ty, UnaryOp, Value,
+    Width, add, and, binary, bits16, bits32, bits64, bits8, block, br, br_if, br_table, call,
+    call_indirect, clz, compare, const, ctz, div, done, drop, eq, eqz, extend_i32, frame, ge,
+    global_get, global_set, gt, i32, i32_of, i64, i64_of, if, label, le, load, local_get, local_set,
+    local_tee, loop, lt, memory_grow, memory_size, mul, ne, nop, or, popcnt, rem, return, rotl, rotr,
+    select, shl, shr, signed, store, sub, unary, unreachable, unsigned, wrap_i64, xor, ◌⨾◌
+from native.Bool use leb, ltb
+from native.List use length
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev Bytes : Type 0
+Bytes = List ℕ
+
+-- LEB128. The fuel is the most bytes that it can take.
+unsigned_leb : (fuel n : ℕ) → Bytes
+unsigned_leb zero _ = []
+unsigned_leb (suc fuel) n =
+    cond (ltb n 128) [ n ] ((128 + n % 128) ∷ unsigned_leb fuel (n / 128))
+
+-- Of the number that these bits are in two's complement. It always takes as many bytes as the type
+-- may need, which the format allows, so no sign has to be found.
+signed_leb : (count width bits : ℕ) → Bytes
+signed_leb zero _ _ = []
+signed_leb (suc zero) _ bits = [ bits % 128 ]
+signed_leb (suc (suc more)) width bits =
+    (128 + bits % 128) ∷ signed_leb (suc more) width (bits / 128)
+
+abbrev extended : (width to bits : ℕ) → ℕ
+extended width to bits = cond (leb (2 ^ (width - 1)) bits) (bits + (2 ^ to - 2 ^ width)) bits
+
+pub number : ℕ → Bytes
+number = unsigned_leb 10
+
+abbrev vector : (count : ℕ) → Bytes → Bytes
+vector count items = number count ++ items
+
+ty_code : Ty → ℕ
+ty_code i32 = 0x7f
+ty_code i64 = 0x7e
+
+tys : List Ty → Bytes
+tys [] = []
+tys (ty ∷ rest) = ty_code ty ∷ tys rest
+
+block_type : Option Ty → ℕ
+block_type none = 0x40
+block_type (some ty) = ty_code ty
+
+function_type : FunctionType → Bytes
+function_type it =
+    0x60 ∷ vector (length it.parameters) (tys it.parameters)
+    ++ vector (length it.results) (tys it.results)
+
+is_signed : Sign → ℕ
+is_signed signed = 0
+is_signed unsigned = 1
+
+unary_code : UnaryOp → ℕ
+unary_code clz = 0
+unary_code ctz = 1
+unary_code popcnt = 2
+
+binary_code : BinaryOp → ℕ
+binary_code add = 3
+binary_code sub = 4
+binary_code mul = 5
+binary_code (div s) = 6 + is_signed s
+binary_code (rem s) = 8 + is_signed s
+binary_code and = 10
+binary_code or = 11
+binary_code xor = 12
+binary_code shl = 13
+binary_code (shr s) = 14 + is_signed s
+binary_code rotl = 16
+binary_code rotr = 17
+
+compare_code : Comparison → ℕ
+compare_code eq = 1
+compare_code ne = 2
+compare_code (lt s) = 3 + is_signed s
+compare_code (gt s) = 5 + is_signed s
+compare_code (le s) = 7 + is_signed s
+compare_code (ge s) = 9 + is_signed s
+
+base : Ty → (of_i32 of_i64 : ℕ) → ℕ
+base i32 a _ = a
+base i64 _ b = b
+
+load_code : Ty → Width → Sign → ℕ
+load_code i32 bits32 _ = 0x28
+load_code i32 bits8 s = 0x2c + is_signed s
+load_code i32 _ s = 0x2e + is_signed s
+load_code i64 bits64 _ = 0x29
+load_code i64 bits8 s = 0x30 + is_signed s
+load_code i64 bits16 s = 0x32 + is_signed s
+load_code i64 bits32 s = 0x34 + is_signed s
+
+store_code : Ty → Width → ℕ
+store_code i32 bits8 = 0x3a
+store_code i32 bits16 = 0x3b
+store_code i32 _ = 0x36
+store_code i64 bits8 = 0x3c
+store_code i64 bits16 = 0x3d
+store_code i64 bits32 = 0x3e
+store_code i64 bits64 = 0x37
+
+numbers : List ℕ → Bytes
+numbers [] = []
+numbers (n ∷ rest) = number n ++ numbers rest
+
+constant : Value → Bytes
+constant (i32_of bits) = 0x41 ∷ signed_leb 5 32 (extended 32 35 bits)
+constant (i64_of bits) = 0x42 ∷ signed_leb 10 64 (extended 64 70 bits)
+
+-- `types` finds a type's number.
+mod _ (types : FunctionType → ℕ) where
+  mutual
+    instr : Instr → Bytes
+    instr unreachable = [ 0x00 ]
+    instr nop = [ 0x01 ]
+    instr (block result body) = 0x02 ∷ block_type result ∷ code body ++ [ 0x0b ]
+    instr (loop result body) = 0x03 ∷ block_type result ∷ code body ++ [ 0x0b ]
+    instr (if result on_true on_false) =
+        0x04 ∷ block_type result ∷ code on_true ++ 0x05 ∷ code on_false ++ [ 0x0b ]
+    instr (br depth) = 0x0c ∷ number depth
+    instr (br_if depth) = 0x0d ∷ number depth
+    instr (br_table depths last) =
+        0x0e ∷ vector (length depths) (numbers depths) ++ number last
+    instr return = [ 0x0f ]
+    instr (call x) = 0x10 ∷ number x
+    instr (call_indirect type) = 0x11 ∷ number (types type) ++ [ 0x00 ]
+    instr drop = [ 0x1a ]
+    instr select = [ 0x1b ]
+    instr (local_get x) = 0x20 ∷ number x
+    instr (local_set x) = 0x21 ∷ number x
+    instr (local_tee x) = 0x22 ∷ number x
+    instr (global_get x) = 0x23 ∷ number x
+    instr (global_set x) = 0x24 ∷ number x
+    instr (load ty w sign offset) = load_code ty w sign ∷ 0x00 ∷ number offset
+    instr (store ty w offset) = store_code ty w ∷ 0x00 ∷ number offset
+    instr memory_size = [ 0x3f, 0x00 ]
+    instr memory_grow = [ 0x40, 0x00 ]
+    instr (const v) = constant v
+    instr (eqz ty) = [ base ty 0x45 0x50 ]
+    instr (compare ty op) = [ base ty 0x45 0x50 + compare_code op ]
+    instr (unary ty op) = [ base ty 0x67 0x79 + unary_code op ]
+    instr (binary ty op) = [ base ty 0x67 0x79 + binary_code op ]
+    instr wrap_i64 = [ 0xa7 ]
+    instr (extend_i32 sign) = [ 0xac + is_signed sign ]
+    instr (label _ _ _ _) = [ 0xff ]  -- no module has these
+    instr (frame _ _ _ _) = [ 0xff ]
+
+    code : Code → Bytes
+    code done = []
+    code (first ⨾ rest) = instr first ++ code rest
+
+  local_groups : List Ty → Bytes
+  local_groups [] = []
+  local_groups (ty ∷ rest) = 0x01 ∷ ty_code ty ∷ local_groups rest
+
+  function_body : Function → Bytes
+  function_body f =
+      let body = vector (length f.locals) (local_groups f.locals) ++ code f.body ++ [ 0x0b ] in
+      number (length body) ++ body
+
+  bodies : List Function → Bytes
+  bodies [] = []
+  bodies (f ∷ rest) = function_body f ++ bodies rest
+
+section : (id : ℕ) → Bytes → Bytes
+section id body = id ∷ number (length body) ++ body
+
+function_types : List Function → Bytes
+function_types [] = []
+function_types (f ∷ rest) = function_type f.type ++ function_types rest
+
+indices : (start : ℕ) → List Function → Bytes
+indices _ [] = []
+indices start (_ ∷ rest) = number start ++ indices (suc start) rest
+
+digits : ℕ → Bytes
+digits n = cond (ltb n 10) [ 48 + n ] [ 48 + n / 10, 48 + n % 10 ]
+
+export_named : (letter index kind : ℕ) → Bytes
+export_named letter index kind =
+    let name = letter ∷ digits index in vector (length name) name ++ kind ∷ number index
+
+exports : {A : Type 0} → (letter kind start : ℕ) → List A → Bytes
+exports _ _ _ [] = []
+exports letter kind start (_ ∷ rest) =
+    export_named letter start kind ++ exports letter kind (suc start) rest
+
+global_entries : List Value → Bytes
+global_entries [] = []
+global_entries (i32_of n ∷ rest) =
+    0x7f ∷ 0x01 ∷ constant (i32_of n) ++ 0x0b ∷ global_entries rest
+global_entries (i64_of n ∷ rest) =
+    0x7e ∷ 0x01 ∷ constant (i64_of n) ++ 0x0b ∷ global_entries rest
+
+-- Each filled entry of the table is a segment of its own.
+elements : (start : ℕ) → List (Option ℕ) → List Bytes
+elements _ [] = []
+elements start (none ∷ rest) = elements (suc start) rest
+elements start (some x ∷ rest) =
+    (0x00 ∷ constant (i32_of start) ++ 0x0b ∷ 0x01 ∷ number x) ∷ elements (suc start) rest
+
+joined : List Bytes → Bytes
+joined [] = []
+joined (first ∷ rest) = first ++ joined rest
+
+-- The type of a `call_indirect` has to be that of one of the module's functions.
+pub encoded :
+    Module → (find_type : FunctionType → ℕ) (pages : ℕ) (globals : List Value) → Bytes
+encoded m find_type pages globals =
+    let count = length m.functions in
+    let segments = elements 0 m.table in
+    [ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00 ]
+    ++ section 1 (vector count (function_types m.functions))
+    ++ section 3 (vector count (indices 0 m.functions))
+    ++ section 4 (0x01 ∷ 0x70 ∷ 0x00 ∷ number (length m.table))
+    ++ section 5 (0x01 ∷ 0x01 ∷ number pages ++ number m.max_pages)
+    ++ section 6 (vector (length globals) (global_entries globals))
+    ++ section 7 (
+      vector (count + length globals + 1) (
+        exports 102 0x00 0 m.functions
+        ++ exports 103 0x03 0 globals
+        ++ [ 0x01, 109, 0x02, 0x00 ]))
+    ++ section 9 (vector (length segments) (joined segments))
+    ++ section 10 (vector count (bodies find_type m.functions))

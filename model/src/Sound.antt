@@ -1,0 +1,415 @@
+-- What the interpreter finds is what the steps of `Step` do.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Wasm.Interpreter use
+    Outcome, after_call, after_label, branching, compute, finished, out_of_fuel, perform, returning,
+    run, stuck, trapping
+from Wasm.Memory use is_inside, size_of
+from Wasm.Numbers use binary_bits, value, width
+from Wasm.Step use
+    Next, Stack, State, Step, Steps, Store, arity, binaries, binary_traps, branches, calls,
+    calls_entry, compares, computes, computes_trap, consts, drops, ends_exhausted, ends_trapped,
+    enters_block, enters_if, enters_loop, entered, entry_in, exhausted, extends, frame_exhausts,
+    frame_traps, further, gets_global, gets_local, going, grows, here, inside_frame, inside_label,
+    label_exhausts, label_traps, leaves_frame, leaves_label, load_traps, loads, no_entry, nops,
+    passes_label, picks, reaches_label, refuses_growth, returns, returns_through, same_type,
+    selects, sets_global, sets_local, sizes, split, stops, store_traps, stores, tees_local, tests,
+    trapped, unaries, wraps, wrong_entry
+from Wasm.Syntax use
+    BinaryOp, Code, Function, FunctionType, Instr, Module, Ty, Value, Width, binary, block, br,
+    br_if, br_table, call, call_indirect, compare, const, done, drop, eqz, extend_i32, frame,
+    global_get, global_set, i32, i32_of, i64, i64_of, if, label, load, local_get, local_set,
+    local_tee, loop, memory_grow, memory_size, nop, return, select, store, unary, unreachable,
+    wrap_i64, ◌⨾◌
+from native.Bool use eqb, leb, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.List use get_elem?, get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use [], append-nil, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, ◌≡◌
+
+mod _ (m : Module) where
+  -- From here, some steps end as this outcome says, with `rest` left to do if it finished.
+  abbrev pub Ends : State → Stack → (code rest : Code) → Outcome → Type 0
+  Ends s vs es rest (finished s' vs') = Steps m s vs es (going s' vs' rest)
+  Ends s vs es _ (branching depth s' vs') =
+      (dead : Code) × Steps m s vs es (going s' vs' (br depth ⨾ dead))
+  Ends s vs es _ (returning s' vs') =
+      (dead : Code) × Steps m s vs es (going s' vs' (return ⨾ dead))
+  Ends s vs es _ trapping = Steps m s vs es trapped
+  Ends _ _ _ _ stuck = Unit
+  Ends _ _ _ _ out_of_fuel = Unit
+
+  one : {s s' : State} {vs vs' : Stack} {es es' : Code}
+      → Step m s vs es (going s' vs' es')
+      → Steps m s vs es (going s' vs' es')
+  one it = further it here
+
+  and_then : {s s' : State} {vs vs' : Stack} {es es' : Code} {last : Next}
+      → Steps m s vs es (going s' vs' es')
+      → Steps m s' vs' es' last
+      → Steps m s vs es last
+  and_then here more = more
+  and_then (further it rest) more = further it (and_then rest more)
+
+  -- More steps before the same end.
+  after : {s s' : State} {vs vs' : Stack} {es es' rest : Code}
+      → Steps m s vs es (going s' vs' es')
+      → (o : Outcome)
+      → Ends s' vs' es' rest o
+      → Ends s vs es rest o
+  after first (finished _ _) more = and_then first more
+  after first (branching _ _ _) (dead, more) = (dead, and_then first more)
+  after first (returning _ _) (dead, more) = (dead, and_then first more)
+  after first trapping more = and_then first more
+  after _ stuck _ = tt
+  after _ out_of_fuel _ = tt
+
+  -- ---- Inside a label or a frame
+
+  in_label : {s s' : State} {vs inner inner' : Stack} {es next code code' : Code} {n : ℕ}
+      → Steps m s inner code (going s' inner' code')
+      → Steps m s vs (label n next inner code ⨾ es) (going s' vs (label n next inner' code' ⨾ es))
+  in_label here = here
+  in_label (further it rest) = further (inside_label it) (in_label rest)
+
+  traps_in_label : {s : State} {vs inner : Stack} {es next code : Code} {n : ℕ}
+      → Steps m s inner code trapped
+      → Steps m s vs (label n next inner code ⨾ es) trapped
+  traps_in_label (further it rest) = further (inside_label it) (traps_in_label rest)
+  traps_in_label (ends_trapped it) = ends_trapped (label_traps it)
+
+  in_frame : {s : State} {store store' : Store} {own own' : _} {vs inner inner' : Stack}
+      {es code code' : Code} {n : ℕ}
+      → Steps m (record { store = store; locals = own }) inner code
+          (going (record { store = store'; locals = own' }) inner' code')
+      → Steps m (record s { store = store }) vs (frame n own inner code ⨾ es)
+          (going (record s { store = store' }) vs (frame n own' inner' code' ⨾ es))
+  in_frame here = here
+  in_frame {s = s} (further it rest) = further (inside_frame it) (in_frame {s = s} rest)
+
+  traps_in_frame :
+      {s : State} {store : Store} {own : _} {vs inner : Stack} {es code : Code} {n : ℕ}
+      → Steps m (record { store = store; locals = own }) inner code trapped
+      → Steps m (record s { store = store }) vs (frame n own inner code ⨾ es) trapped
+  traps_in_frame {s = s} (further it rest) = further (inside_frame it) (traps_in_frame {s = s} rest)
+  traps_in_frame (ends_trapped it) = ends_trapped (frame_traps it)
+
+  -- ---- Instructions that need no fuel
+
+  binary_ends : {s : State} {vs : Stack} {rest : Code} {ty : Ty} {op : BinaryOp} {a b : ℕ}
+      → (c : Option ℕ)
+      → binary_bits op (width ty) a b ≡ c
+      → Ends s (value ty b ∷ value ty a ∷ vs) (binary ty op ⨾ rest) rest
+          (elim c [ some c ↦ finished s (value ty c ∷ vs) | none ↦ trapping ])
+  binary_ends (some c) is_c = one (computes (binaries is_c))
+  binary_ends none is_none = ends_trapped (computes_trap (binary_traps is_none))
+
+  local_ends : {s : State} {vs : Stack} {rest : Code} {x : ℕ}
+      → (found : Option Value)
+      → get_elem? s.locals x ≡ found
+      → Ends s vs (local_get x ⨾ rest) rest
+          (elim found [ some v ↦ finished s (v ∷ vs) | none ↦ stuck ])
+  local_ends (some v) is_v = one (gets_local is_v)
+  local_ends none _ = tt
+
+  global_ends : {s : State} {vs : Stack} {rest : Code} {x : ℕ}
+      → (found : Option Value)
+      → get_elem? s.store.globals x ≡ found
+      → Ends s vs (global_get x ⨾ rest) rest
+          (elim found [ some v ↦ finished s (v ∷ vs) | none ↦ stuck ])
+  global_ends (some v) is_v = one (gets_global is_v)
+  global_ends none _ = tt
+
+  -- A test whose first outcome comes by one step, and whose second is explained too.
+  either : {s : State} {vs : Stack} {es rest : Code} {yes_ends no_ends : Outcome}
+      → (b test : Bool)
+      → test ≡ b
+      → (test ≡ true → Ends s vs es rest yes_ends)
+      → (test ≡ false → Ends s vs es rest no_ends)
+      → Ends s vs es rest (cond b yes_ends no_ends)
+  either true _ is_b on_true _ = on_true is_b
+  either false _ is_b _ on_false = on_false is_b
+
+  compute_sound : (i : Instr) (s : State) (vs : Stack) (rest : Code)
+      → Ends s vs (i ⨾ rest) rest (compute i s vs)
+  unfolding compute
+  compute_sound nop _ _ _ = one (computes nops)
+  compute_sound unreachable _ _ _ = ends_trapped stops
+  compute_sound drop _ (_ ∷ _) _ = one (computes drops)
+  compute_sound select _ (i32_of _ ∷ _ ∷ _ ∷ _) _ = one (computes selects)
+  compute_sound (const _) _ _ _ = one (computes consts)
+  compute_sound (unary i32 _) _ (i32_of _ ∷ _) _ = one (computes (unaries {ty = i32}))
+  compute_sound (unary i64 _) _ (i64_of _ ∷ _) _ = one (computes (unaries {ty = i64}))
+  compute_sound (binary i32 op) _ (i32_of b ∷ i32_of a ∷ _) _ =
+      binary_ends {ty = i32} (binary_bits op 32 a b) refl
+  compute_sound (binary i64 op) _ (i64_of b ∷ i64_of a ∷ _) _ =
+      binary_ends {ty = i64} (binary_bits op 64 a b) refl
+  compute_sound (compare i32 _) _ (i32_of _ ∷ i32_of _ ∷ _) _ = one (computes (compares {ty = i32}))
+  compute_sound (compare i64 _) _ (i64_of _ ∷ i64_of _ ∷ _) _ = one (computes (compares {ty = i64}))
+  compute_sound (eqz i32) _ (i32_of _ ∷ _) _ = one (computes (tests {ty = i32}))
+  compute_sound (eqz i64) _ (i64_of _ ∷ _) _ = one (computes (tests {ty = i64}))
+  compute_sound wrap_i64 _ (i64_of _ ∷ _) _ = one (computes wraps)
+  compute_sound (extend_i32 _) _ (i32_of _ ∷ _) _ = one (computes extends)
+  compute_sound (local_get x) s _ _ = local_ends (get_elem? s.locals x) refl
+  compute_sound (local_set x) s (_ ∷ _) _ =
+      either (ltb x (length s.locals)) _ refl
+        (λ is_below. one (sets_local ((ltb-eq-true_iff _ _).0 is_below))) λ _. tt
+  compute_sound (local_tee x) s (_ ∷ _) _ =
+      either (ltb x (length s.locals)) _ refl
+        (λ is_below. one (tees_local ((ltb-eq-true_iff _ _).0 is_below))) λ _. tt
+  compute_sound (global_get x) s _ _ = global_ends (get_elem? s.store.globals x) refl
+  compute_sound (global_set x) s (_ ∷ _) _ =
+      either (ltb x (length s.store.globals)) _ refl
+        (λ is_below. one (sets_global ((ltb-eq-true_iff _ _).0 is_below))) λ _. tt
+  compute_sound (load _ w _ offset) s (i32_of address ∷ _) _ =
+      either (is_inside s.store.memory (address + offset) (size_of w)) _ refl (λ it. one (loads it))
+        λ it. ends_trapped (load_traps it)
+  compute_sound (store i32 w offset) s (i32_of _ ∷ i32_of address ∷ _) _ =
+      either (is_inside s.store.memory (address + offset) (size_of w)) _ refl
+        (λ it. one (stores {ty = i32} it)) λ it. ends_trapped (store_traps {ty = i32} it)
+  compute_sound (store i64 w offset) s (i64_of _ ∷ i32_of address ∷ _) _ =
+      either (is_inside s.store.memory (address + offset) (size_of w)) _ refl
+        (λ it. one (stores {ty = i64} it)) λ it. ends_trapped (store_traps {ty = i64} it)
+  compute_sound memory_size _ _ _ = one sizes
+  compute_sound (br _) _ _ rest = (rest, here)
+  compute_sound (br_table _ _) _ (i32_of _ ∷ _) rest = (rest, one picks)
+  compute_sound return _ _ rest = (rest, here)
+  compute_sound (br_if depth) s (i32_of c ∷ vs) rest =
+      let goes : Bool → Type 0 = λ b. Steps m s (i32_of c ∷ vs) (br_if depth ⨾ rest)
+          (going s vs (cond b rest (br depth ⨾ rest))) in
+      either (eqb c 0) _ refl (λ is_zero. subst goes is_zero (one branches))
+        λ is_not. (rest, subst goes is_not (one branches))
+  -- Whatever is left is ill typed.
+  compute_sound (binary i32 _) _ (i64_of _ ∷ _ ∷ _) _ = tt
+  compute_sound (binary i64 _) _ (i32_of _ ∷ _ ∷ _) _ = tt
+  compute_sound (compare i32 _) _ (i64_of _ ∷ _ ∷ _) _ = tt
+  compute_sound (compare i64 _) _ (i32_of _ ∷ _ ∷ _) _ = tt
+  compute_sound (store i32 _ _) _ (i64_of _ ∷ i32_of _ ∷ _) _ = tt
+  compute_sound (store i64 _ _) _ (i32_of _ ∷ i32_of _ ∷ _) _ = tt
+  compute_sound _ _ _ _ = tt
+
+  -- ---- Blocks, loops and calls
+
+  mod _ {s : State} {vs : Stack} {body rest : Code} where
+    after_label_sound : {es : Code} {n : ℕ} {next : Code}
+        → Steps m s vs es (going s vs (label n next [] body ⨾ rest))
+        → (o : Outcome)
+        → Ends s [] body done o
+        → Ends s vs es rest (after_label vs o)
+    unfolding after_label
+    after_label_sound enters (finished _ _) it =
+        and_then enters (and_then (in_label it) (one leaves_label))
+    after_label_sound enters (branching zero _ _) _ = tt
+    after_label_sound enters (branching (suc _) _ _) (dead, it) =
+        (dead, and_then enters (and_then (in_label it) (one passes_label)))
+    after_label_sound enters (returning _ _) (dead, it) =
+        (dead, and_then enters (and_then (in_label it) (one returns_through)))
+    after_label_sound enters trapping it = and_then enters (traps_in_label it)
+    after_label_sound _ stuck _ = tt
+    after_label_sound _ out_of_fuel _ = tt
+
+    block_reached : {result : Option Ty} {s' : State} {inner : Stack}
+        → (found : Option (Stack × Stack))
+        → split (arity result) inner ≡ found
+        → (dead : Code) × Steps m s [] body (going s' inner (br 0 ⨾ dead))
+        → Ends s vs (block result body ⨾ rest) rest
+            (elim found [ some (top, _) ↦ finished s' (top ++ vs) | none ↦ stuck ])
+    block_reached (some (_, _)) is_split (_, it) =
+        and_then (one enters_block) (and_then (in_label it) (one (reaches_label is_split)))
+    block_reached none _ _ = tt
+
+    block_sound : {result : Option Ty}
+        → (o : Outcome)
+        → Ends s [] body done o
+        → Ends s vs (block result body ⨾ rest) rest (elim o [
+          | branching zero s' inner ↦ elim (split (arity result) inner) [
+            | some (top, _) ↦ finished s' (top ++ vs)
+            | none ↦ stuck
+          ]
+          | other ↦ after_label vs other
+        ])
+    block_sound {result = result} (branching zero s' inner) it =
+        block_reached (split (arity result) inner) refl it
+    block_sound (finished s' vs') it = after_label_sound (one enters_block) (finished s' vs') it
+    block_sound (branching (suc depth) s' vs') it =
+        after_label_sound (one enters_block) (branching (suc depth) s' vs') it
+    block_sound (returning s' vs') it = after_label_sound (one enters_block) (returning s' vs') it
+    block_sound trapping it = after_label_sound (one enters_block) trapping it
+    block_sound stuck _ = after_label_sound (one enters_block) stuck tt
+    block_sound out_of_fuel _ = after_label_sound (one enters_block) out_of_fuel tt
+
+  mod _ {s : State} {vs : Stack} {body rest : Code} {result : Option Ty} where
+    loop_sound : (again : State → Outcome)
+        → ((s' : State) → Ends s' vs (loop result body ⨾ rest) rest (again s'))
+        → (o : Outcome)
+        → Ends s [] body done o
+        → Ends s vs (loop result body ⨾ rest) rest (elim o [
+          | branching zero s' _ ↦ again s'
+          | other ↦ after_label vs other
+        ])
+    loop_sound again goes_on (branching zero s' _) (_, it) =
+        after (and_then (one enters_loop) (and_then (in_label it) (one (reaches_label refl))))
+          (again s') (goes_on s')
+    loop_sound _ _ (finished s' vs') it = after_label_sound (one enters_loop) (finished s' vs') it
+    loop_sound _ _ (branching (suc depth) s' vs') it =
+        after_label_sound (one enters_loop) (branching (suc depth) s' vs') it
+    loop_sound _ _ (returning s' vs') it = after_label_sound (one enters_loop) (returning s' vs') it
+    loop_sound _ _ trapping it = after_label_sound (one enters_loop) trapping it
+    loop_sound _ _ stuck _ = after_label_sound (one enters_loop) stuck tt
+    loop_sound _ _ out_of_fuel _ = after_label_sound (one enters_loop) out_of_fuel tt
+
+  -- A caller, once its callee has begun.
+  mod _ {s : State} {vs : Stack} {body rest : Code} {n : ℕ} {own : Stack} where
+    abbrev Callee : (code : Code) → Code
+    Callee code = frame n own [] (label n done [] code ⨾ done) ⨾ rest
+
+    leaves_by : {store : Store} {own' : _} {inner : Stack} {dead : Code}
+        → (found : Option (Stack × Stack))
+        → split n inner ≡ found
+        → Steps m s vs (Callee body)
+            (going (record s { store = store }) vs (frame n own' inner (return ⨾ dead) ⨾ rest))
+        → Ends s vs (Callee body) rest (elim found [
+          | some (top, _) ↦ finished (record s { store = store }) (top ++ vs)
+          | none ↦ stuck
+        ])
+    leaves_by (some (_, _)) is_split it = and_then it (one (returns is_split))
+    leaves_by none _ _ = tt
+
+    falls_out : {store : Store} {own' : _} {inner : Stack} {dead : Code}
+        → (found : Option (Stack × Stack))
+        → split n inner ≡ found
+        → Steps m (record { store = s.store; locals = own }) [] body
+            (going (record { store = store; locals = own' }) inner (br 0 ⨾ dead))
+        → Ends s vs (Callee body) rest (elim found [
+          | some (top, _) ↦ finished (record s { store = store }) (top ++ vs)
+          | none ↦ stuck
+        ])
+    falls_out {store = after_it} (some (top, _)) is_split it =
+        subst (λ all. Steps m s vs (Callee body) (going (record s { store = after_it }) all rest))
+          (ap (λ it. it ++ vs) (append-nil top))
+          (and_then (in_frame {s = s} (and_then (in_label it) (one (reaches_label is_split))))
+            (one leaves_frame))
+    falls_out none _ _ = tt
+
+    call_sound : (o : Outcome)
+        → Ends (record { store = s.store; locals = own }) [] body done o
+        → Ends s vs (Callee body) rest (after_call n s vs o)
+    unfolding after_call
+    call_sound (finished s' vs') it =
+        subst (λ all. Steps m s vs (Callee body) (going (record s { store = s'.store }) all rest))
+          (ap (λ it. it ++ vs) (append-nil vs'))
+          (and_then (in_frame {s = s} (and_then (in_label it) (one leaves_label))) (one leaves_frame))
+    call_sound (returning s' vs') (_, it) =
+        leaves_by (split n vs') refl
+          (in_frame {s = s} (and_then (in_label it) (one returns_through)))
+    call_sound (branching zero s' vs') (_, it) = falls_out (split n vs') refl it
+    call_sound (branching (suc _) _ _) _ = tt
+    call_sound trapping it = traps_in_frame {s = s} (traps_in_label it)
+    call_sound stuck _ = tt
+    call_sound out_of_fuel _ = tt
+
+  -- ---- The interpreter
+
+  call_ends : {s : State} {vs : Stack} {rest : Code} {x : ℕ} (go : State → Code → Outcome)
+      → ((s' : State) (es : Code) → Ends s' [] es done (go s' es))
+      → (f : Option Function)
+      → get_elem? m.functions x ≡ f
+      → Ends s vs (call x ⨾ rest) rest (elim f [
+        | some f ↦ elim (split (length f.type.parameters) vs) [
+          | some (arguments, others) ↦
+              after_call (length f.type.results) s others
+                (go (record { store = s.store; locals = entered f arguments }) f.body)
+          | none ↦ stuck
+        ]
+        | none ↦ stuck
+      ])
+  call_ends {s = s} {vs = vs} {rest = rest} {x = x} go is_sound (some f) is_f =
+      finds (split (length f.type.parameters) vs) refl
+    where
+      finds : (found : Option (Stack × Stack))
+          → split (length f.type.parameters) vs ≡ found
+          → Ends s vs (call x ⨾ rest) rest (elim found [
+            | some (arguments, others) ↦
+                after_call (length f.type.results) s others
+                  (go (record { store = s.store; locals = entered f arguments }) f.body)
+            | none ↦ stuck
+          ])
+      finds (some (arguments, others)) is_split =
+          let own : State = record { store = s.store; locals = entered f arguments } in
+          after (one (calls is_f is_split)) _ (call_sound _ (is_sound own f.body))
+      finds none _ = tt
+  call_ends _ _ none _ = tt
+
+  entry_ends : {s : State} {vs : Stack} {rest : Code} {type : FunctionType} {i : ℕ}
+      → (go : ℕ → Outcome)
+      → ((x : ℕ) → Ends s vs (call x ⨾ rest) rest (go x))
+      → (entry : Option ℕ)
+      → entry_in m i ≡ entry
+      → Ends s (i32_of i ∷ vs) (call_indirect type ⨾ rest) rest (elim entry [
+        | some x ↦ elim (get_elem? m.functions x) [
+          | some f ↦ cond (same_type f.type type) (go x) trapping
+          | none ↦ stuck
+        ]
+        | none ↦ trapping
+      ])
+  entry_ends {s = s} {vs = vs} {rest = rest} {type = type} {i = i} go is_sound (some x) is_x =
+      finds (get_elem? m.functions x) refl
+    where
+      finds : (found : Option Function)
+          → get_elem? m.functions x ≡ found
+          → Ends s (i32_of i ∷ vs) (call_indirect type ⨾ rest) rest (elim found [
+            | some f ↦ cond (same_type f.type type) (go x) trapping
+            | none ↦ stuck
+          ])
+      finds (some f) is_f =
+          either (same_type f.type type) _ refl
+            (λ is_same. after (one (calls_entry is_x is_f is_same)) (go x) (is_sound x))
+            λ is_other. ends_trapped (wrong_entry is_x is_f is_other)
+      finds none _ = tt
+  entry_ends _ _ none is_none = ends_trapped (no_entry is_none)
+
+  chain : {s : State} {vs : Stack} {es all : Code} (go : State → Stack → Outcome)
+      → ((s' : State) (vs' : Stack) → Ends s' vs' es done (go s' vs'))
+      → (o : Outcome)
+      → Ends s vs all es o
+      → Ends s vs all done (elim o [ finished s' vs' ↦ go s' vs' | other ↦ other ])
+  chain go is_sound (finished s' vs') it = after it (go s' vs') (is_sound s' vs')
+  chain _ _ (branching _ _ _) it = it
+  chain _ _ (returning _ _) it = it
+  chain _ _ trapping it = it
+  chain _ _ stuck _ = tt
+  chain _ _ out_of_fuel _ = tt
+
+  mutual
+    unfolding run perform
+    pub run_sound : (fuel : ℕ) (s : State) (vs : Stack) (es : Code)
+        → Ends s vs es done (run m fuel s vs es)
+    run_sound zero _ _ _ = tt
+    run_sound (suc _) _ _ done = here
+    run_sound (suc fuel) s vs (i ⨾ es) =
+        chain (λ s' vs'. run m fuel s' vs' es) (λ s' vs'. run_sound fuel s' vs' es)
+          (perform m fuel s vs i) (perform_sound fuel s vs i es)
+
+    pub perform_sound : (fuel : ℕ) (s : State) (vs : Stack) (i : Instr) (rest : Code)
+        → Ends s vs (i ⨾ rest) rest (perform m fuel s vs i)
+    perform_sound zero _ _ _ _ = tt
+    perform_sound (suc fuel) s vs (block _ body) _ =
+        block_sound (run m fuel s [] body) (run_sound fuel s [] body)
+    perform_sound (suc fuel) s vs (loop result body) rest =
+        loop_sound (λ s'. perform m fuel s' vs (loop result body))
+          (λ s'. perform_sound fuel s' vs (loop result body) rest) (run m fuel s [] body)
+          (run_sound fuel s [] body)
+    perform_sound (suc fuel) s (i32_of c ∷ vs) (if result on_true on_false) rest =
+        let chosen = block result (cond (eqb c 0) on_false on_true) in
+        after (one enters_if) (perform m fuel s vs chosen) (perform_sound fuel s vs chosen rest)
+    perform_sound (suc _) s (i32_of more ∷ _) memory_grow _ =
+        either (leb (s.store.memory.pages + more) m.max_pages) _ refl
+          (λ it. one (grows ((leb-eq-true_iff _ _).0 it))) λ _. one refuses_growth
+    perform_sound (suc fuel) s vs (call x) _ =
+        call_ends (λ s' es. run m fuel s' [] es) (λ s' es. run_sound fuel s' [] es)
+          (get_elem? m.functions x) refl
+    perform_sound (suc fuel) s (i32_of i ∷ vs) (call_indirect _) rest =
+        entry_ends (λ x. perform m fuel s vs (call x))
+          (λ x. perform_sound fuel s vs (call x) rest) (entry_in m i) refl
+    perform_sound (suc _) s vs i rest = compute_sound i s vs rest

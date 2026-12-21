@@ -1,0 +1,172 @@
+-- Runs a program. `Sound` proves that what it finds is what the steps of `Step` do.
+--
+-- The fuel bounds how deeply instructions and calls nest, and how long a sequence or a loop runs.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌
+from Wasm.Memory use grown, is_inside, read_number, size_of, write_number
+from Wasm.Numbers use
+    binary_bits, bits_of, compare_bits, extend, flag, unary_bits, value, width, width_bits
+from Wasm.Step use Stack, State, arity, entered, entry_in, same_type, split, with_memory
+from Wasm.Syntax use
+    Code, Instr, Module, binary, block, br, br_if, br_table, call, call_indirect,
+    compare, const, done, drop, eqz, extend_i32, global_get, global_set, i32_of, i64_of, if,
+    load, local_get, local_set, local_tee, loop, memory_grow, memory_size, nop, return,
+    select, store, unary, unreachable, wrap_i64, ◌⨾◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, get_or, length, set
+from std.Bool use cond
+from std.List use [], ◌++◌, ◌∷◌
+from std.Option use none, some
+
+pub data Outcome : Type 0 where
+  finished : State → Stack → Outcome
+  branching : (depth : ℕ) → State → Stack → Outcome
+  returning : State → Stack → Outcome
+  trapping : Outcome
+  stuck : Outcome  -- which validation rules out
+  out_of_fuel : Outcome
+
+-- The operations on the stack alone.
+unfoldable pub compute : Instr → State → Stack → Outcome
+compute nop s vs = finished s vs
+compute unreachable _ _ = trapping
+compute drop s (_ ∷ vs) = finished s vs
+compute select s (i32_of c ∷ b ∷ a ∷ vs) = finished s (cond (eqb c 0) b a ∷ vs)
+compute (const v) s vs = finished s (v ∷ vs)
+compute (unary ty op) s (v ∷ vs) = elim (bits_of ty v) [
+  | some a ↦ finished s (value ty (unary_bits op (width ty) a) ∷ vs)
+  | none ↦ stuck
+]
+compute (binary ty op) s (w ∷ v ∷ vs) = elim (bits_of ty w) [
+  | some b ↦ elim (bits_of ty v) [
+    | some a ↦ elim (binary_bits op (width ty) a b) [
+      | some c ↦ finished s (value ty c ∷ vs)
+      | none ↦ trapping
+    ]
+    | none ↦ stuck
+  ]
+  | none ↦ stuck
+]
+compute (compare ty op) s (w ∷ v ∷ vs) = elim (bits_of ty w) [
+  | some b ↦ elim (bits_of ty v) [
+    | some a ↦ finished s (flag (compare_bits op (width ty) a b) ∷ vs)
+    | none ↦ stuck
+  ]
+  | none ↦ stuck
+]
+compute (eqz ty) s (v ∷ vs) = elim (bits_of ty v) [
+  | some a ↦ finished s (flag (eqb a 0) ∷ vs)
+  | none ↦ stuck
+]
+compute wrap_i64 s (i64_of a ∷ vs) = finished s (i32_of (a % 2 ^ 32) ∷ vs)
+compute (extend_i32 sign) s (i32_of a ∷ vs) = finished s (i64_of (extend sign 32 64 a) ∷ vs)
+compute (local_get x) s vs = elim (get_elem? s.locals x) [
+  | some v ↦ finished s (v ∷ vs)
+  | none ↦ stuck
+]
+compute (local_set x) s (v ∷ vs) =
+    cond (ltb x (length s.locals)) (finished (record s { locals = set s.locals x v }) vs) stuck
+compute (local_tee x) s (v ∷ vs) =
+    cond (ltb x (length s.locals)) (finished (record s { locals = set s.locals x v }) (v ∷ vs))
+      stuck
+compute (global_get x) s vs = elim (get_elem? s.store.globals x) [
+  | some v ↦ finished s (v ∷ vs)
+  | none ↦ stuck
+]
+compute (global_set x) s (v ∷ vs) =
+    cond (ltb x (length s.store.globals))
+      (finished (record s { store.globals = set s.store.globals x v }) vs) stuck
+compute (load ty w sign offset) s (i32_of address ∷ vs) =
+    cond (is_inside s.store.memory (address + offset) (size_of w))
+      (finished s
+        (value ty
+          (extend sign (width_bits w) (width ty)
+            (read_number s.store.memory.bytes (address + offset) (size_of w)))
+        ∷ vs))
+      trapping
+compute (store ty w offset) s (v ∷ i32_of address ∷ vs) = elim (bits_of ty v) [
+  | some a ↦
+      cond (is_inside s.store.memory (address + offset) (size_of w))
+        (finished
+          (with_memory s (record s.store.memory {
+            bytes = write_number s.store.memory.bytes (address + offset) (size_of w) a;
+          }))
+          vs)
+        trapping
+  | none ↦ stuck
+]
+compute memory_size s vs = finished s (i32_of s.store.memory.pages ∷ vs)
+compute (br depth) s vs = branching depth s vs
+compute (br_if depth) s (i32_of c ∷ vs) = cond (eqb c 0) (finished s vs) (branching depth s vs)
+compute (br_table depths last) s (i32_of c ∷ vs) = branching (get_or depths c last) s vs
+compute return s vs = returning s vs
+compute _ _ _ = stuck
+
+-- What a label makes of its code's outcome, but for a branch to it.
+unfoldable pub after_label : (outer : Stack) → Outcome → Outcome
+after_label outer (finished s vs) = finished s (vs ++ outer)
+after_label outer (branching (suc depth) s vs) = branching depth s vs
+after_label outer (branching zero s vs) = stuck
+after_label outer other = other
+
+-- What a caller makes of its callee's outcome. A branch out of the body is a return.
+unfoldable pub after_call : (count : ℕ) → State → (outer : Stack) → Outcome → Outcome
+after_call _ caller outer (finished s vs) = finished (record caller { store = s.store }) (vs ++ outer)
+after_call count caller outer (returning s vs) = elim (split count vs) [
+  | some (top, _) ↦ finished (record caller { store = s.store }) (top ++ outer)
+  | none ↦ stuck
+]
+after_call count caller outer (branching zero s vs) = elim (split count vs) [
+  | some (top, _) ↦ finished (record caller { store = s.store }) (top ++ outer)
+  | none ↦ stuck
+]
+after_call _ _ _ (branching (suc _) _ _) = stuck
+after_call _ _ _ trapping = trapping
+after_call _ _ _ stuck = stuck
+after_call _ _ _ out_of_fuel = out_of_fuel
+
+unfoldable mutual
+  pub run : Module → (fuel : ℕ) → State → Stack → Code → Outcome
+  run _ zero _ _ _ = out_of_fuel
+  run _ (suc _) s vs done = finished s vs
+  run m (suc fuel) s vs (i ⨾ es) = elim (perform m fuel s vs i) [
+    | finished s' vs' ↦ run m fuel s' vs' es
+    | other ↦ other
+  ]
+
+  pub perform : Module → (fuel : ℕ) → State → Stack → Instr → Outcome
+  perform _ zero _ _ _ = out_of_fuel
+  perform m (suc fuel) s vs (block result body) = elim (run m fuel s [] body) [
+    | branching zero s' inner ↦ elim (split (arity result) inner) [
+      | some (top, _) ↦ finished s' (top ++ vs)
+      | none ↦ stuck
+    ]
+    | other ↦ after_label vs other
+  ]
+  perform m (suc fuel) s vs (loop result body) = elim (run m fuel s [] body) [
+    | branching zero s' _ ↦ perform m fuel s' vs (loop result body)
+    | other ↦ after_label vs other
+  ]
+  perform m (suc fuel) s (i32_of c ∷ vs) (if result on_true on_false) =
+      perform m fuel s vs (block result (cond (eqb c 0) on_false on_true))
+  perform m (suc fuel) s (i32_of more ∷ vs) memory_grow =
+      cond (leb (s.store.memory.pages + more) m.max_pages)
+        (finished (with_memory s (grown s.store.memory more)) (i32_of s.store.memory.pages ∷ vs))
+        (finished s (i32_of (2 ^ 32 - 1) ∷ vs))
+  perform m (suc fuel) s vs (call x) = elim (get_elem? m.functions x) [
+    | some f ↦ elim (split (length f.type.parameters) vs) [
+      | some (arguments, rest) ↦
+          after_call (length f.type.results) s rest
+            (run m fuel (record { store = s.store; locals = entered f arguments }) [] f.body)
+      | none ↦ stuck
+    ]
+    | none ↦ stuck
+  ]
+  perform m (suc fuel) s (i32_of i ∷ vs) (call_indirect type) = elim (entry_in m i) [
+    | some x ↦ elim (get_elem? m.functions x) [
+      | some f ↦ cond (same_type f.type type) (perform m fuel s vs (call x)) trapping
+      | none ↦ stuck
+    ]
+    | none ↦ trapping
+  ]
+  perform m (suc fuel) s vs i = compute i s vs
