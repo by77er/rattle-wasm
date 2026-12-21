@@ -92,7 +92,7 @@ host_types =
 
 -- The first function of the program's own.
 abbrev pub first_own : ℕ
-first_own = 6
+first_own = 9
 
 -- A system call's name, by its first eight bytes, which is enough for those the host knows.
 unfoldable pub bytes_number : List ℕ → ℕ

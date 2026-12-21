@@ -1,5 +1,6 @@
 -- A backend from Rattle's MIR to WebAssembly.
 
+pub mod Helpers
 pub mod Words
 pub mod Bodies
 pub mod Program

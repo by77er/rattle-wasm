@@ -7,12 +7,13 @@ from Rattle.assembler.specs.Loaded use sign_extend
 from Rattle.assembler.specs.Machine use byte_count, load as read
 from RattleFunction.Proofs.Blocks use by_test
 from RattleMini.Words use
-    Binary, Unary, Word, above, add, address_of, and, below, binary, choose, compare_bytes,
+    Binary, Half, Unary, Word, above, add, address_of, and, below, binary, choose, compare_bytes,
     count_ones, divide, is_below, is_equal, is_less, leading_zeros, load, long_quotient,
     long_remainder, multiply, multiply_high, number, or, remainder, shift_left, shift_right,
     shift_right_signed, sign_extend_from, subtract, thread_pointer, trailing_zeros, unary, xor,
     zero_extend
-from RattleMiniProof.Machine.Meaning use AllIn, CanApply, CanCompute, apply, apply_unary, value
+from RattleMiniProof.Machine.Meaning use
+    AllIn, CanApply, CanCompute, apply, apply_unary, compared, half_of, joined, value
 use RattleMiniProof.Machine.Meaning as Meaning
 from RattleMiniProof.Machine.Scene use CanComputeIn, Scene, value_in
 from RattleMiniProof.Machine.Words use value_is_word
@@ -24,7 +25,9 @@ from Wasm.Syntax use Code, Module, done, i32_of, i64_of, int, ◌then◌, ◌⨾
 from WasmBackend.Proof.Arithmetic use
     extended, reads_same, same_leading, same_ones, same_trailing, signed_shift
 from WasmBackend.Proof.Runs use Leads, leads_as, leads_done, leads_if, leads_straight, leads_then
-from WasmBackend.Words use Frame, binary_code, frame_pointer, gives, unary_code, width_of, word_code, ◌>>◌
+from WasmBackend.Helpers use compare_bytes_function, long_division_function, multiply_high_function
+from WasmBackend.Words use
+    Frame, binary_code, frame_pointer, gives, half_kind, number_code, one, unary_code, width_of, word_code, ◌>>◌
 from WasmCompiler.Correct use IfSome, both
 from WasmCompiler.Straight use execute
 from native.Bool use eqb, leb, leb-eq-true_iff, ltb
@@ -97,6 +100,50 @@ extended_64 a small =
       (λ low. rw low (mod-eq_of_lt small))
       λ high. rw high (omega only (mod-eq_of_lt small))
 
+-- ---- What the helpers do
+
+-- The module's three helper functions (`WasmBackend.Helpers`) give what the meaning gives, and leave
+-- the state as it was. The proof of the calls shows this of the module that the backend makes.
+pub record Helps (h : Host) (m : Module) : Type 0 where
+  pub multiplies : (s : State) (a b : ℕ) (vs : Stack) → a < 2 ^ 64 → b < 2 ^ 64
+      → Leads h m s (i64_of b ∷ i64_of a ∷ vs) (W.call multiply_high_function ⨾ done) s
+          (i64_of (a * b / 2 ^ 64) ∷ vs)
+  pub quotients : (s : State) (half : Half) (a b c d : ℕ) (vs : Stack)
+      → a < 2 ^ 64 → b < 2 ^ 64 → c < 2 ^ 64 → d < 2 ^ 64
+      → Leads h m s (i64_of d ∷ i64_of c ∷ i64_of b ∷ i64_of a ∷ vs)
+          (number_code (half_kind half) then one (W.call long_division_function)) s
+          (i64_of (half_of half (joined a b / joined c d)) ∷ vs)
+  pub remainders : (s : State) (half : Half) (a b c d : ℕ) (vs : Stack)
+      → a < 2 ^ 64 → b < 2 ^ 64 → c < 2 ^ 64 → d < 2 ^ 64
+      → Leads h m s (i64_of d ∷ i64_of c ∷ i64_of b ∷ i64_of a ∷ vs)
+          (number_code (2 + half_kind half) then one (W.call long_division_function)) s
+          (i64_of (half_of half (joined a b % joined c d)) ∷ vs)
+  pub compares : (s : State) (left right count : ℕ) (vs : Stack)
+      → left < 2 ^ 64 → right < 2 ^ 64 → count < 2 ^ 64
+      → s.store.memory.pages * page_size < 2 ^ 32
+      → ((i : ℕ) → i < count → left + i < s.store.memory.pages * page_size)
+      → ((i : ℕ) → i < count → right + i < s.store.memory.pages * page_size)
+      → Leads h m s (i64_of count ∷ i64_of right ∷ i64_of left ∷ vs) (W.call compare_bytes_function ⨾ done) s
+          (i64_of (compared count left right s.store.memory.bytes) ∷ vs)
+
+-- Comparing reads only the bytes that it compares.
+pub same_compared : (count left right : ℕ) (mine theirs : ℕ → ℕ)
+    → ((i : ℕ) → i < count → mine (left + i) ≡ theirs (left + i))
+    → ((i : ℕ) → i < count → mine (right + i) ≡ theirs (right + i))
+    → compared count left right mine ≡ compared count left right theirs
+unfolding compared
+same_compared zero _ _ _ _ _ _ = refl
+same_compared (suc count) left right mine theirs on_left on_right =
+    let first_left : mine left ≡ theirs left =
+      let at : left + 0 ≡ left = omega only in rw⁻¹ at (on_left 0 (omega only)) in
+    let first_right : mine right ≡ theirs right =
+      let at : right + 0 ≡ right = omega only in rw⁻¹ at (on_right 0 (omega only)) in
+    let rest : compared count (left + 1) (right + 1) mine ≡ compared count (left + 1) (right + 1) theirs =
+      same_compared count (left + 1) (right + 1) mine theirs
+        (λ i below. let at : left + 1 + i ≡ left + suc i = omega only in rw at (on_left (suc i) (omega only below)))
+        (λ i below. let at : right + 1 + i ≡ right + suc i = omega only in rw at (on_right (suc i) (omega only below))) in
+    rw (first_left, first_right, rest) refl
+
 -- ---- Operations on the stack alone
 
 mod _ (h : Host) (m : Module) (s : State) where
@@ -113,27 +160,27 @@ mod _ (h : Host) (m : Module) (s : State) where
   not_zero b positive = grind_qf only positive
 
   -- The code for an operator, with its operands on the stack, `b` on top.
-  pub binary_runs : (op : Binary) (a b : ℕ)
+  pub binary_runs : (helps : Helps h m) (op : Binary) (a b : ℕ)
       → IfSome (binary_code op) λ code. a < 2 ^ 64 → b < 2 ^ 64 → CanApply op b → (vs : Stack)
           → Leads h m s (i64_of b ∷ i64_of a ∷ vs) code s (i64_of (apply op a b) ∷ vs)
   unfolding compute
-  binary_runs add _ _ = λ _ _ _ vs. leads_straight h m _ refl
-  binary_runs subtract a b = λ _ small _ vs. pushes_as refl (omega only small)
-  binary_runs multiply _ _ = λ _ _ _ vs. leads_straight h m _ refl
-  binary_runs divide a b = λ _ _ positive vs. leads_straight h m _ (rw (not_zero b positive) refl)
-  binary_runs remainder a b = λ _ _ positive vs. leads_straight h m _ (rw (not_zero b positive) refl)
-  binary_runs and _ _ = λ _ _ _ vs. leads_straight h m _ refl
-  binary_runs or _ _ = λ _ _ _ vs. leads_straight h m _ refl
-  binary_runs xor _ _ = λ _ _ _ vs. leads_straight h m _ refl
-  binary_runs shift_left _ _ = λ _ _ _ vs. leads_straight h m _ refl
-  binary_runs shift_right _ _ = λ _ _ _ vs. leads_straight h m _ refl
-  binary_runs shift_right_signed a b = λ small _ _ vs.
+  binary_runs _ add _ _ = λ _ _ _ vs. leads_straight h m _ refl
+  binary_runs _ subtract a b = λ _ small _ vs. pushes_as refl (omega only small)
+  binary_runs _ multiply _ _ = λ _ _ _ vs. leads_straight h m _ refl
+  binary_runs _ divide a b = λ _ _ positive vs. leads_straight h m _ (rw (not_zero b positive) refl)
+  binary_runs _ remainder a b = λ _ _ positive vs. leads_straight h m _ (rw (not_zero b positive) refl)
+  binary_runs _ and _ _ = λ _ _ _ vs. leads_straight h m _ refl
+  binary_runs _ or _ _ = λ _ _ _ vs. leads_straight h m _ refl
+  binary_runs _ xor _ _ = λ _ _ _ vs. leads_straight h m _ refl
+  binary_runs _ shift_left _ _ = λ _ _ _ vs. leads_straight h m _ refl
+  binary_runs _ shift_right _ _ = λ _ _ _ vs. leads_straight h m _ refl
+  binary_runs _ shift_right_signed a b = λ small _ _ vs.
       leads_as h m refl (ap (λ n. i64_of n ∷ vs) (signed_shift a (b % 64) small (omega only)))
         (leads_straight h m _ refl)
-  binary_runs is_equal _ _ = λ _ _ _ vs. leads_straight h m _ refl
-  binary_runs is_below _ _ = λ _ _ _ vs. leads_straight h m _ refl
-  binary_runs is_less _ _ = λ _ _ _ vs. leads_straight h m _ refl
-  binary_runs multiply_high _ _ = tt
+  binary_runs _ is_equal _ _ = λ _ _ _ vs. leads_straight h m _ refl
+  binary_runs _ is_below _ _ = λ _ _ _ vs. leads_straight h m _ refl
+  binary_runs _ is_less _ _ = λ _ _ _ vs. leads_straight h m _ refl
+  binary_runs helps multiply_high a b = λ small_a small_b _ vs. helps.multiplies s a b vs small_a small_b
 
   pub unary_runs : (op : Unary) (a : ℕ) → a < 2 ^ 64 → (vs : Stack)
       → Leads h m s (i64_of a ∷ vs) (unary_code op) s (i64_of (apply_unary op a) ∷ vs)
@@ -163,7 +210,7 @@ mod _ (h : Host) (m : Module) (s : State) where
 
 -- ---- Words
 
-mod _ (h : Host) (m : Module) (scene : Scene) (s : State) (shows : Shows scene s) where
+mod _ (h : Host) (m : Module) (scene : Scene) (s : State) (shows : Shows scene s) (helps : Helps h m) where
   abbrev frame : Frame
   frame = code_frame scene.frame
 
@@ -271,7 +318,7 @@ mod _ (h : Host) (m : Module) (scene : Scene) (s : State) (shows : Shows scene s
             → Leads h m s (i64_of (value_in scene b) ∷ i64_of (value_in scene a) ∷ vs) code s
                 (i64_of (value_in scene (binary op a b)) ∷ vs)
       operator op =
-          if_some_map (binary_code op) (binary_runs h m s op (value_in scene a) (value_in scene b))
+          if_some_map (binary_code op) (binary_runs h m s helps op (value_in scene a) (value_in scene b))
             λ code runs can vs.
               runs (value_is_word {rights = scene.rights} {bytes = scene.bytes} scene.fits a can.0)
                 (value_is_word {rights = scene.rights} {bytes = scene.bytes} scene.fits b can.1) can.2 vs
@@ -280,6 +327,84 @@ mod _ (h : Host) (m : Module) (scene : Scene) (s : State) (shows : Shows scene s
         both {Q = Runs a} {P = Runs (choose test a b)} (word_code frame a) (word_runs a) λ a' runs_a.
           both {Q = Runs b} {P = Runs (choose test a b)} (word_code frame b) (word_runs b) λ b' runs_b.
             chosen test a b test' a' b' runs_test runs_a runs_b
-  word_runs (long_quotient _ _ _ _ _) = tt
-  word_runs (long_remainder _ _ _ _ _) = tt
-  word_runs (compare_bytes _ _ _) = tt
+  word_runs (long_quotient half a b c d) =
+      wide (word_code frame a) (word_code frame b) (word_code frame c) (word_code frame d) refl refl refl refl
+        (word_runs a) (word_runs b) (word_runs c) (word_runs d)
+    where
+      wide : (oa ob oc od : Option Code)
+          → word_code frame a ≡ oa → word_code frame b ≡ ob → word_code frame c ≡ oc → word_code frame d ≡ od
+          → IfSome (word_code frame a) (Runs a) → IfSome (word_code frame b) (Runs b)
+          → IfSome (word_code frame c) (Runs c) → IfSome (word_code frame d) (Runs d)
+          → IfSome (oa >> ob >> oc >> od >> some (number_code (half_kind half) then one (W.call long_division_function)))
+              (Runs (long_quotient half a b c d))
+      wide (some xa) (some xb) (some xc) (some xd) ea eb ec ed ra rb rc rd = λ can vs.
+        let va : ℕ = value_in scene a in
+        let vb : ℕ = value_in scene b in
+        let vc : ℕ = value_in scene c in
+        let vd : ℕ = value_in scene d in
+        let word : (w : Word) → CanComputeIn scene w → value_in scene w < 2 ^ 64 =
+          λ w can_w. value_is_word {rights = scene.rights} {bytes = scene.bytes} scene.fits w can_w in
+        leads_then h m {a = xa} (subst (λ o. IfSome o (Runs a)) ea ra can.0 vs)
+          (leads_then h m {a = xb} (subst (λ o. IfSome o (Runs b)) eb rb can.1 (i64_of va ∷ vs))
+            (leads_then h m {a = xc} (subst (λ o. IfSome o (Runs c)) ec rc can.2 (i64_of vb ∷ i64_of va ∷ vs))
+              (leads_then h m {a = xd} (subst (λ o. IfSome o (Runs d)) ed rd can.3 (i64_of vc ∷ i64_of vb ∷ i64_of va ∷ vs))
+                (helps.quotients s half va vb vc vd vs (word a can.0) (word b can.1) (word c can.2) (word d can.3)))))
+      wide none _ _ _ _ _ _ _ _ _ _ _ = tt
+      wide (some _) none _ _ _ _ _ _ _ _ _ _ = tt
+      wide (some _) (some _) none _ _ _ _ _ _ _ _ _ = tt
+      wide (some _) (some _) (some _) none _ _ _ _ _ _ _ _ = tt
+  word_runs (long_remainder half a b c d) =
+      wide (word_code frame a) (word_code frame b) (word_code frame c) (word_code frame d) refl refl refl refl
+        (word_runs a) (word_runs b) (word_runs c) (word_runs d)
+    where
+      wide : (oa ob oc od : Option Code)
+          → word_code frame a ≡ oa → word_code frame b ≡ ob → word_code frame c ≡ oc → word_code frame d ≡ od
+          → IfSome (word_code frame a) (Runs a) → IfSome (word_code frame b) (Runs b)
+          → IfSome (word_code frame c) (Runs c) → IfSome (word_code frame d) (Runs d)
+          → IfSome (oa >> ob >> oc >> od >> some (number_code (2 + half_kind half) then one (W.call long_division_function)))
+              (Runs (long_remainder half a b c d))
+      wide (some xa) (some xb) (some xc) (some xd) ea eb ec ed ra rb rc rd = λ can vs.
+        let va : ℕ = value_in scene a in
+        let vb : ℕ = value_in scene b in
+        let vc : ℕ = value_in scene c in
+        let vd : ℕ = value_in scene d in
+        let word : (w : Word) → CanComputeIn scene w → value_in scene w < 2 ^ 64 =
+          λ w can_w. value_is_word {rights = scene.rights} {bytes = scene.bytes} scene.fits w can_w in
+        leads_then h m {a = xa} (subst (λ o. IfSome o (Runs a)) ea ra can.0 vs)
+          (leads_then h m {a = xb} (subst (λ o. IfSome o (Runs b)) eb rb can.1 (i64_of va ∷ vs))
+            (leads_then h m {a = xc} (subst (λ o. IfSome o (Runs c)) ec rc can.2 (i64_of vb ∷ i64_of va ∷ vs))
+              (leads_then h m {a = xd} (subst (λ o. IfSome o (Runs d)) ed rd can.3 (i64_of vc ∷ i64_of vb ∷ i64_of va ∷ vs))
+                (helps.remainders s half va vb vc vd vs (word a can.0) (word b can.1) (word c can.2) (word d can.3)))))
+      wide none _ _ _ _ _ _ _ _ _ _ _ = tt
+      wide (some _) none _ _ _ _ _ _ _ _ _ _ = tt
+      wide (some _) (some _) none _ _ _ _ _ _ _ _ _ = tt
+      wide (some _) (some _) (some _) none _ _ _ _ _ _ _ _ = tt
+  word_runs (compare_bytes left right count) =
+      compares (word_code frame left) (word_code frame right) (word_code frame count) refl refl refl
+        (word_runs left) (word_runs right) (word_runs count)
+    where
+      compares : (ol or_ oc : Option Code)
+          → word_code frame left ≡ ol → word_code frame right ≡ or_ → word_code frame count ≡ oc
+          → IfSome (word_code frame left) (Runs left) → IfSome (word_code frame right) (Runs right)
+          → IfSome (word_code frame count) (Runs count)
+          → IfSome (ol >> or_ >> oc >> some (one (W.call compare_bytes_function))) (Runs (compare_bytes left right count))
+      compares (some xl) (some xr) (some xc) el er ec rl rr rc = λ can vs.
+        let vl : ℕ = value_in scene left in
+        let vr : ℕ = value_in scene right in
+        let vc : ℕ = value_in scene count in
+        let word : (w : Word) → CanComputeIn scene w → value_in scene w < 2 ^ 64 =
+          λ w can_w. value_is_word {rights = scene.rights} {bytes = scene.bytes} scene.fits w can_w in
+        let same : compared vc vl vr s.store.memory.bytes ≡ compared vc vl vr scene.bytes =
+          same_compared vc vl vr s.store.memory.bytes scene.bytes
+            (λ i below. shows.has_bytes (vl + i) (can.3 (vl + i) (omega only) (omega only below)))
+            (λ i below. shows.has_bytes (vr + i) (can.4 (vr + i) (omega only) (omega only below))) in
+        leads_then h m {a = xl} (subst (λ o. IfSome o (Runs left)) el rl can.0 vs)
+          (leads_then h m {a = xr} (subst (λ o. IfSome o (Runs right)) er rr can.1 (i64_of vl ∷ vs))
+            (leads_then h m {a = xc} (subst (λ o. IfSome o (Runs count)) ec rc can.2 (i64_of vr ∷ i64_of vl ∷ vs))
+              (leads_as h m refl (ap (λ n. i64_of n ∷ vs) same)
+                (helps.compares s vl vr vc vs (word left can.0) (word right can.1) (word count can.2) shows.small
+                  (λ i below. shows.readable (vl + i) (can.3 (vl + i) (omega only) (omega only below)))
+                  (λ i below. shows.readable (vr + i) (can.4 (vr + i) (omega only) (omega only below)))))))
+      compares none _ _ _ _ _ _ _ _ = tt
+      compares (some _) none _ _ _ _ _ _ _ = tt
+      compares (some _) (some _) none _ _ _ _ _ _ = tt

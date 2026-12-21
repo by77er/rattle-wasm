@@ -11,12 +11,13 @@ from RattleLanguage.Options use ◌>>=◌
 from RattleMini.Item use Item, Places
 from RattleMini.Words use ◌⨾◌ as seq
 from RattleMini.Words use
-    Binary, Command, Unary, Word, above, add, address_of, and, below, binary, branch, choose,
+    Binary, Command, Half, Unary, Word, above, add, high, low, address_of, and, below, binary, branch, choose,
     compare_bytes, copy, count_ones, divide, fill_bytes, is_below, is_equal, is_less,
     leading_zeros, load, long_quotient, long_remainder, move_bytes, multiply, multiply_high,
     number, or, remainder, shift_left, shift_right, shift_right_signed, sign_extend_from, skip,
     spread, store, store_long, subtract, thread_pointer, trailing_zeros, unary, xor, zero_extend
 use Wasm.Syntax as W
+from WasmBackend.Helpers use compare_bytes_function, long_division_function, multiply_high_function
 from Wasm.Syntax use Code, FunctionType, Instr, done, i32_of, i64_of, int, ◌then◌, ◌⨾◌
 from std.List use [], ◌∷◌
 from std.Option use Option, none, some
@@ -67,7 +68,7 @@ unary_code count_ones = one (W.unary W.i64 W.popcnt)
 abbrev pub test_code : W.Comparison → Code
 test_code c = W.compare W.i64 c ⨾ W.change (W.extend_i32 W.unsigned) ⨾ done
 
--- With both operands on the stack. `none` for what has no instruction yet.
+-- With both operands on the stack.
 abbrev pub binary_code : Binary → Option Code
 binary_code add = some (one (W.binary W.i64 W.add))
 binary_code subtract = some (one (W.binary W.i64 W.sub))
@@ -83,7 +84,12 @@ binary_code shift_right_signed = some (one (W.binary W.i64 (W.shr W.signed)))
 binary_code is_equal = some (test_code W.eq)
 binary_code is_below = some (test_code (W.lt W.unsigned))
 binary_code is_less = some (test_code (W.lt W.signed))
-binary_code multiply_high = none
+binary_code multiply_high = some (one (W.call multiply_high_function))
+
+-- Which half the helper for long division gives.
+abbrev pub half_kind : Half → ℕ
+half_kind low = 0
+half_kind high = 1
 
 abbrev pub ◌>>◌ : Option Code → Option Code → Option Code
 some a >> some b = some (a then b)
@@ -126,9 +132,14 @@ mod _ (frame : Frame) where
     a' ← word_code a
     b' ← word_code b
     some (test' then W.eqz W.i64 ⨾ W.if gives b' a' ⨾ done)
-  word_code (long_quotient _ _ _ _ _) = none
-  word_code (long_remainder _ _ _ _ _) = none
-  word_code (compare_bytes _ _ _) = none
+  word_code (long_quotient half a b c d) =
+      word_code a >> word_code b >> word_code c >> word_code d
+      >> some (number_code (half_kind half) then one (W.call long_division_function))
+  word_code (long_remainder half a b c d) =
+      word_code a >> word_code b >> word_code c >> word_code d
+      >> some (number_code (2 + half_kind half) then one (W.call long_division_function))
+  word_code (compare_bytes left right count) =
+      word_code left >> word_code right >> word_code count >> some (one (W.call compare_bytes_function))
 
   abbrev pub address_code : Word → Option Code
   address_code a = word_code a >> some as_address
