@@ -21,3 +21,5 @@ The model follows the structure of the [WebAssembly specification](https://githu
 | [WebAssembly/wabt](https://github.com/WebAssembly/wabt) | 1.0.42 | Apache-2.0 |
 | [bytecodealliance/wasmtime](https://github.com/bytecodealliance/wasmtime) | 52.0.0 | Apache-2.0 |
 | [wasmerio/wasmer](https://github.com/wasmerio/wasmer) | 7.6.0 | MIT |
+
+`tools/listing/` is a copy of Rattle's `compiler/cli/listing` (Apache-2.0, Anthropic PBC) with one added step, `ids`. `tools/listing/build.sh` links it, unproved, against the crates of the checkout's last bootstrap stage. `tools/mir.sh` and `tools/terms.sh` then give a program's whole MIR as AnTT terms, for the backend.
