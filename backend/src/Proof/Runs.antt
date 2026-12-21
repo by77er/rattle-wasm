@@ -264,6 +264,17 @@ mod _ (h : Host) (m : Module) where
             (sym (then-then a b rest))
             (go rest _ (first.goes (b then rest) fuel))
 
+  pub exits_before : {s s' : State} {vs vs' : Stack} {a b : Code} {depth : ℕ}
+      → Exits s vs a depth s' vs' → Exits s vs (a then b) depth s' vs'
+  exits_before {s} {s'} {vs} {vs'} {a} {b} {depth} it = record { goes = by_fuel }
+    where
+      by_fuel : (rest : Code) (fuel : ℕ)
+          → (run h m fuel s vs ((a then b) then rest) ≡ out_of_fuel)
+            ⊎ (run h m fuel s vs ((a then b) then rest) ≡ branching depth s' vs')
+      by_fuel rest fuel =
+          subst (λ code. (run h m fuel s vs code ≡ out_of_fuel) ⊎ (run h m fuel s vs code ≡ branching depth s' vs'))
+            (sym (then-then a b rest)) (it.goes (b then rest) fuel)
+
   -- ---- Loops
 
   -- How a body that exits ends, run by itself.
