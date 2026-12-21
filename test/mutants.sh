@@ -2,14 +2,16 @@
 # mutants.sh: plants one error at a time in a copy of the model, and checks that the comparison
 # with the engine notices. Needs about a second for each.
 cd "$(dirname "$0")/.." || exit 1
+only=" $* "  # the names to try; all of them if none is given
 mutant() { # NAME FILE FROM TO
-  local d=$PWD/out/mutant-$1
+  [[ $only =~ ^\ *$ || $only == *" $1 "* ]] || return
+  local d; d=$PWD/out/mutant-$1
   rm -rf "$d" && mkdir -p "$d" && cp -r model "$d/model"
   # The proof is about the model as it was; a mutant only runs.
   sed -i '/pub mod Sound/d' "$d/model/src/Lib.antt" && rm "$d/model/src/Sound.antt"
   grep -qF -- "$3" "$d/model/src/$2" || { echo "$1: no such text"; return; }
   FROM=$3 TO=$4 perl -0pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/' "$d/model/src/$2"
-  MODEL=$d/model OUT=$d nice -n 15 node test/differential.mjs 1000 150 >"$d/log" 2>&1
+  MODEL=$d/model OUT=$d nice -n 15 node test/differential.mjs 1000 "${COUNT:-150}" >"$d/log" 2>&1
   if tail -1 "$d/log" | grep -q '"failures":0,'; then echo "$1: MISSED"
   elif tail -1 "$d/log" | grep -q '"failures":'; then echo "$1: caught ($(tail -1 "$d/log" | grep -o '"failures":[0-9]*'))"
   else echo "$1: broken: $(head -c 300 "$d/log")"; fi
@@ -30,6 +32,7 @@ mutant grow-result Interpreter.antt '(i32_of s.store.memory.pages ∷ vs))
         (finished' '(i32_of (s.store.memory.pages + more) ∷ vs))
         (finished' &
 mutant select-order Interpreter.antt '(cond (eqb c 0) b a ∷ vs)' '(cond (eqb c 0) a b ∷ vs)' &
-mutant table-default Interpreter.antt 'get_or depths c last' 'get_or depths c (last + 1)' &
+# A wrong jump can make a program run for very long, so this one gets few programs.
+COUNT=12 mutant table-default Interpreter.antt 'get_or depths c last' 'get_or depths c (last + 1)' &
 mutant indirect-type Interpreter.antt 'cond (same_type f.type type) (perform m fuel s vs (call x)) trapping' 'perform m fuel s vs (call x)' &
 wait
