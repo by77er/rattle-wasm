@@ -1,0 +1,21 @@
+#![dialect(Rust)]
+// Integers of every width, signed and not, wrapping and checked.
+
+fn main() {
+    let a: u128 = 0xffff_ffff_ffff_ffff_ffff;
+    let b: u128 = 12345678901234567890;
+    println!("{} {} {}", a.wrapping_mul(b), a / 7, b % 1000003);
+    let c: i64 = -9_000_000_000;
+    println!("{} {} {} {}", c / 7, c % 7, c >> 3, (c as u64) >> 60);
+    let d: i8 = -128;
+    println!("{:?} {:?} {}", d.checked_neg(), d.checked_abs(), d.wrapping_abs());
+    let e: u16 = 65535;
+    println!("{} {} {}", e.wrapping_add(2), e.leading_zeros(), (e as u32).count_ones());
+    let f: i128 = -170141183460469231731687303715884105728;
+    println!("{} {}", f.wrapping_sub(1), f / -3);
+    let mut x: u32 = 1;
+    for i in 1..20u32 {
+        x = x.rotate_left(i) ^ i.pow(3);
+    }
+    println!("{x} {}", u64::MAX.trailing_zeros());
+}

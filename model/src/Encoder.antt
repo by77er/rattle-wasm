@@ -18,7 +18,7 @@ from Wasm.Syntax use
     unreachable, unsigned, wrap_i64, xor, ◌⨾◌
 from native.Bool use leb, ltb
 from native.List use length
-from std.Bool use cond
+from std.Bool use Bool, cond, false
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 
@@ -337,18 +337,24 @@ joined : List Bytes → Bytes
 joined [] = []
 joined (first ∷ rest) = first ++ joined rest
 
-pub encoded : Module → Bytes
-encoded m =
+-- `imports_memory` takes the memory from the host as `host` `m`, with the same limits, in place of its own.
+pub encoded_as : (imports_memory : Bool) → Module → Bytes
+encoded_as imports_memory m =
     let count = length m.functions in
     let first = length m.imports in
     let types = m.imports ++ own_types m.functions ++ body_names m.functions in
     let segments = elements 0 m.table in
     [ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00 ]
     ++ section 1 (vector (length types) (function_types types))
-    ++ section 2 (vector first (import_entries 0 m.imports))
+    ++ section 2 (
+      cond imports_memory
+        (vector (first + 1) (
+          import_entries 0 m.imports
+          ++ 0x04 ∷ 104 ∷ 111 ∷ 115 ∷ 116 ∷ 0x01 ∷ 109 ∷ 0x02 ∷ 0x01 ∷ number m.pages ++ number m.max_pages))
+        (vector first (import_entries 0 m.imports)))
     ++ section 3 (vector count (indices first m.functions))
     ++ section 4 (0x01 ∷ 0x70 ∷ 0x00 ∷ number (length m.table))
-    ++ section 5 (0x01 ∷ 0x01 ∷ number m.pages ++ number m.max_pages)
+    ++ cond imports_memory [] (section 5 (0x01 ∷ 0x01 ∷ number m.pages ++ number m.max_pages))
     ++ section 6 (vector (length m.globals) (global_entries m.globals))
     ++ section 7 (
       vector (count + length m.globals + 1) (
@@ -358,3 +364,7 @@ encoded m =
     ++ section 9 (vector (length segments) (joined segments))
     ++ section 10 (vector count (bodies (type_index 0 types) m.functions))
     ++ section 11 (vector (length m.data_segments) (data_entries m.data_segments))
+
+
+pub encoded : Module → Bytes
+encoded = encoded_as false

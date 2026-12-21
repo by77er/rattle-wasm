@@ -18,10 +18,13 @@ from RattleDenotation.Denotation use context_of
 from RattleDenotation.Tables use late_method
 from RattleLanguage.Options use all, bind, is_some, only_if, traverse, ◌>>=◌
 from RattleLanguage.Syntax use
-    AbortKind, Arms, Body, Function, FunctionId, FunctionRef, Operand, Rvalue, Statement, Ty, abort,
-    arm, assign, block, call, exit, intrinsic, label, loop, map_pages, otherwise, remap_pages,
+    AbortKind, Arms, Body, Function, FunctionId, FunctionRef, IntTy, Intrinsic, Operand, Rvalue,
+    Statement, Ty, abort, arm, assign, atomic_load, atomic_store, block, call, compare_exchange,
+    exit, fence, fetch, intrinsic, label, loop, map_pages, otherwise, remap_pages, wrapping,
     return, skip, switch, system_call, unmap_pages, unreachable, user_abort, with_storage,
     with_witness, ◌⨾◌ as then_body
+from RattleLanguage.Syntax use add as Rvalue_add
+from RattleLanguage.Syntax use sub as Rvalue_sub
 from RattleLanguage.Types use Concrete, Declarations
 from RattleLanguage.Value use Callee
 from RattleMini.Control use bits_of, is_one_of, plan_for, storage_at
@@ -33,7 +36,13 @@ use RattleMini.Operands
 use RattleMini.Simple
 from RattleMini.Statements.Calls use
     Laid, Passed, a_number, address_at, as_word, is_word, lay, receive_all, word_at
-from RattleMini.Words use Command, Word, address_of, below, load, store
+from RattleMini.Words use
+    Binary, Command, Word, address_of, below, binary, branch, is_equal, load, store, subtract
+from RattleMini.Words use add as Words_add
+from RattleMini.Words use ◌⨾◌ as ◌⨾ᶜ◌
+from RattleMini.Operands use unless_among
+from RattleMini.Numbers use of_word
+from RattleMini.Objects use as_integer, get, load_integer, set, store_integer
 from RattleLemmas.Text use codes
 from Prim.Native.String use String
 use Wasm.Syntax as W
@@ -236,6 +245,61 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       target ← Operands.callee_code context plan frame.places name
       function_call target arguments home top
 
+    -- ---- Atomics. There is one thread, so each is a load and a store.
+
+    abbrev pub atomic_type : Ty → Option IntTy
+    atomic_type ty = concrete context ty >>= as_integer
+
+    abbrev pub at : Operand → Option Word
+    at pointer = Operands.read_word context plan frame.places pointer
+
+    unfoldable pub fetch_with : Binary → Ty → (pointer amount : Operand) → (to : ℕ) → Option Command
+    fetch_with op ty pointer amount to = do
+      own ← atomic_type ty
+      address ← at pointer
+      value ← Operands.read context plan frame.places amount
+      home ← Operands.local context plan frame.places to
+      old ← set home (load_integer own address)
+      now ← get home
+      some (old ⨾ᶜ store_integer own address (of_word (binary op now.low value.low)))
+
+
+    -- The old value goes to `to` first, so nothing may read `to` after that.
+    unfoldable pub atomic : Intrinsic → List Operand → (to : ℕ) → Option Command
+    atomic (atomic_load _ ty) [ pointer ] to = do
+      own ← atomic_type ty
+      address ← at pointer
+      home ← Operands.local context plan frame.places to
+      set home (load_integer own address)
+    atomic (atomic_store _ ty) [ pointer, new ] _ = do
+      own ← atomic_type ty
+      address ← at pointer
+      value ← Operands.read context plan frame.places new
+      some (store_integer own address value)
+    atomic (Intrinsic.swap _ ty) [ pointer, new ] to = unless_among to [ pointer, new ] do
+      own ← atomic_type ty
+      address ← at pointer
+      value ← Operands.read context plan frame.places new
+      home ← Operands.local context plan frame.places to
+      old ← set home (load_integer own address)
+      some (old ⨾ᶜ store_integer own address value)
+    atomic (compare_exchange _ ty) [ pointer, expected, new ] to =
+        unless_among to [ pointer, expected, new ] do
+          own ← atomic_type ty
+          address ← at pointer
+          wanted ← Operands.read context plan frame.places expected
+          value ← Operands.read context plan frame.places new
+          home ← Operands.local context plan frame.places to
+          old ← set home (load_integer own address)
+          now ← get home
+          some (old ⨾ᶜ branch (binary is_equal now.low wanted.low) (store_integer own address value) Command.skip)
+    atomic (fetch (Rvalue_add wrapping) _ ty) [ pointer, amount ] to =
+        unless_among to [ pointer, amount ] (fetch_with Words_add ty pointer amount to)
+    atomic (fetch (Rvalue_sub wrapping) _ ty) [ pointer, amount ] to =
+        unless_among to [ pointer, amount ] (fetch_with subtract ty pointer amount to)
+    atomic fence [] _ = some Command.skip
+    atomic _ _ _ = none
+
     abbrev pub special : (to : ℕ) → Rvalue → Option Code
     special to (intrinsic map_pages [ a ]) =
         bind (plan.home to) λ home. host_call maps [ a ] home
@@ -249,6 +313,15 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
           some (number_code (name_number name)
               then all_passed passed then all_passed (replicate (6 - length passed) (a_number 0))
               then W.call (host_index calls_system) ⨾ keep temporary home)
+    -- There is one thread. A wait may end at once, as MIR lets it; a wake finds no one; and a new
+    -- thread can't start.
+    special to (intrinsic Intrinsic.wait _) = bind (plan.home to) λ home. some (number_code 0 then keep temporary home)
+    special to (intrinsic Intrinsic.wake _) = bind (plan.home to) λ home. some (number_code 0 then keep temporary home)
+    special to (intrinsic Intrinsic.spawn _) = bind (plan.home to) λ home. some (number_code 0 then keep temporary home)
+    special to (intrinsic name operands) = elim (atomic name operands to) [
+      | some command ↦ command_code frame temporary command
+      | none ↦ none
+    ]
     special _ _ = none
 
     abbrev pub either : Option Code → (Unit {0} → Option Code) → Option Code

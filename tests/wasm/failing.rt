@@ -1,0 +1,12 @@
+#![dialect(Rust)]
+// A panic, after some output.
+
+fn find(items: &[u32], wanted: u32) -> usize {
+    items.iter().position(|&x| x == wanted).expect("not there")
+}
+
+fn main() {
+    let items = [4, 8, 15, 16, 23, 42];
+    println!("{}", find(&items, 16));
+    println!("{}", find(&items, 99));
+}

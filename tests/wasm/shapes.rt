@@ -1,0 +1,27 @@
+#![dialect(Rust)]
+// Structs, enums, matching and printing.
+
+enum Shape {
+    Square(u32),
+    Rectangle { width: u32, height: u32 },
+    Triangle(u32, u32),
+}
+
+fn area(shape: &Shape) -> u32 {
+    match shape {
+        Shape::Square(side) => side * side,
+        Shape::Rectangle { width, height } => width * height,
+        Shape::Triangle(base, height) => base * height / 2,
+    }
+}
+
+fn main() {
+    let shapes = [Shape::Square(3), Shape::Rectangle { width: 4, height: 5 }, Shape::Triangle(6, 7)];
+    let mut total = 0;
+    for shape in &shapes {
+        let a = area(shape);
+        println!("area {a}");
+        total += a;
+    }
+    println!("total {total}");
+}

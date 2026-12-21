@@ -1,0 +1,115 @@
+#!/bin/bash
+# wasm.sh NAME FILE: compiles a one-file Rattle program, with the standard library, to
+# out/wasm/NAME/NAME.wasm with this repository's backend.
+#
+# Its steps: the program's whole MIR, by our copy of `listing`; the items that `main` reaches, as
+# modules (by Rattle's bootstrap/recheck/quote.awk, read from the checkout); a check of those; a
+# survey of what is needed, as Rattle's bootstrap/assemble.sh does it (Apache-2.0, Anthropic PBC), by
+# its modules.sh; and then the module, by WasmBackend.Program. Set JOBS and JOB_MEMORY (GiB a job) to
+# fit the memory that `heavy` gave.
+set -euo pipefail
+shopt -s inherit_errexit
+here=$(cd "$(dirname "$(realpath "$0")")/.." && pwd)
+R=${RATTLE:-$HOME/Code/ext/rattle/rattle}
+name=$1 file=$(realpath "$2")
+out=$here/out/wasm/$name
+export JOBS=${JOBS:-2} JOB_MEMORY=${JOB_MEMORY:-3} ANTT=${ANTT:-$R/build/cargo/release/antt}
+mkdir -p "$out" && cd "$out"
+step() { echo "$name: $* ($SECONDS s)" >&2; }
+
+step "MIR"
+"$here/tools/mir.sh" "$name" "$file" "$out/whole.mir" > mir.log 2>&1 || { cat mir.log >&2; exit 1; }
+"$here/tools/terms.sh" whole.mir listing
+main=$(od -An -tu8 -j4 -N8 --endian=little whole.mir | tr -d ' ')
+depth=$(od -An -tu4 -N4 --endian=little whole.mir | tr -d ' ')
+python3 "$here/tools/prune.py" "$main" listing cut
+
+step "modules"
+rm -rf src cache Survey* Step* _* items stubs seen new calls errors again Bytes Bytes.log Laid callees callees_all datums own_stubs
+mkdir src
+cp "$R/bootstrap/recheck/Terms.antt" src/
+printf 'pub mod Terms\npub mod Whole\n' > src/Lib.antt
+awk -v crates="$(grep -oE '^"Quoted-[0-9]+.code' cut | tr -d '"' | paste -sd' ')" \
+  -v terms=RattleGenerated.Terms -f "$R/bootstrap/recheck/quote.awk" cut
+grep -q 'pub mod Indices' src/Lib.antt || echo 'pub mod Indices' >> src/Lib.antt
+cat > src/Whole.antt << END
+from Build.Indices use value as indices
+from Prim.Native.Nat use ℕ
+from RattleLanguage.Limits use CompilationConfig
+from RattleMini.Index use source_of
+from RattleMini.Source use Source
+
+abbrev pub limits : CompilationConfig
+limits = record { max_type_depth = $depth }
+
+abbrev pub main : ℕ
+main = $main
+
+abbrev pub value : Source
+value = source_of limits indices main
+END
+python3 - "$here" "$R" << 'END'
+import json, os, sys
+here, rattle = sys.argv[1], sys.argv[2]
+backend = os.path.join(here, 'backend')
+mounts = {k: os.path.normpath(os.path.join(backend, v))
+          for k, v in json.load(open(os.path.join(backend, 'antt-project.json')))['mounts'].items()}
+mounts['WasmBackend'] = os.path.join(here, 'backend')
+mounts['RattleGenerated'] = os.path.join(rattle, 'logic/generated')
+json.dump({'name': 'Build', 'mounts': dict(sorted(mounts.items())),
+           'native-extensions': ['nat', 'char', 'string']}, open('antt-project.json', 'w'), indent=2)
+END
+export ANTT_CACHE_DIR=$out/cache
+nice -n 15 "$ANTT" check -j "$JOBS" --memory-limit "${JOB_MEMORY}GiB" src/Whole.antt > check.log 2>&1 ||
+  { tail -40 check.log >&2; exit 1; }
+
+step "survey"
+{ cat "$R/bootstrap/imports"; echo 'from WasmBackend.Program use Layout, bytes_of'; } > imports
+export imports=$out/imports
+source "$R/bootstrap/modules.sh"
+survey() {
+  echo "$2" | evaluate "$1" 'List String' "${@:3}"
+  tr ';' '\n' < "$1" | grep -oE '(needs|code|stub|missing|constant|data|zeros|local) [^"]*[^" ]' > "$1.lines" || [ $? = 1 ]
+}
+survey_batch() { survey "Survey$1" "survey Whole [ $(paste -sd, "$1") ]" Whole; }
+export -f survey survey_batch
+survey SurveyMain "first_need Whole" Whole
+[ ! -s statics ] || sed 's/^/needs static_item /' statics > SurveyStatics.lines
+: > seen
+for ((round = 1000; ; round++)); do
+  sed -n 's/^needs //p' Survey*.lines | sort -u | comm -23 - seen > new
+  [ -s new ] || break
+  count=$(wc -l < new)
+  step "survey of $count items"
+  sort -o seen seen new
+  lines=$(((count + JOBS - 1) / JOBS))
+  split --lines=$((lines < 40 ? 40 : lines > 300 ? 300 : lines)) new "_${round}_"
+  printf '%s\n' "_${round}_"* | each survey_batch
+done
+cat Survey*.lines | grep -v '^needs' | sort -u | sort -s -k2,2n > items
+if grep '^missing' items | cut -d' ' -f6- | sed 's/^/error: the program needs, and has no MIR or layout for, /' | grep . >&2; then exit 1; fi
+if cut -d' ' -f2 items | uniq -d | sed 's/^/error: two items have the hash /' | grep . >&2; then exit 1; fi
+grep '^stub' items | cut -d' ' -f6- > stubs || :
+
+step "module"
+first="function_item (callee $main C.no_args)"
+grep -E '^(code|stub) ' items | cut -d' ' -f6- | grep -vxF "$first" | sed 's/^function_item //' > callees || :
+grep -E '^(data|constant|zeros|local) ' items | cut -d' ' -f6- > datums || :
+term() {
+  printf 'record { callees = (callee %s C.no_args) ∷ ' "$main"
+  while read -r it; do printf '(%s) ∷ ' "$it"; done < callees
+  printf '[]; datums = '
+  while read -r it; do printf '(%s) ∷ ' "$it"; done < datums
+  printf '[]; statics = '
+  while read -r it; do printf '%s ∷ ' "$it"; done < statics
+  printf '[] }'
+}
+{ echo "(callee $main C.no_args)"; sed 's/^/(/; s/$/)/' callees; } > callees_all
+term | define Laid Layout
+echo 'bytes_of Whole Laid' | evaluate Bytes 'List ℕ' Whole Laid
+python3 "$here/tools/bytes.py" Bytes "$name.wasm"
+# A function that this backend can't compile only overflows: its body calls the host's first function.
+"$here/ext/wabt/wabt-1.0.42/bin/wasm2wat" "$name.wasm" |
+  awk '/^  \(func \(;/ { f = $2; next } /^  \(/ { f = ""; next } f != "" { gsub(/ /, ""); body[f] = body[f] $0 } END { for (f in body) if (body[f] == "call0unreachable)") print f }' |
+  tr -d '(;)' | sort -n | while read -r f; do sed -n "$((f - 6))p" callees_all; done > own_stubs
+step "$(wc -c < "$name.wasm") bytes in $out/$name.wasm; $(wc -l < own_stubs) functions are stubs, listed in $out/own_stubs"
