@@ -1,8 +1,8 @@
 {
   "name": "Wasm",
   "mounts": {
-    "native": "../../ext/rattle/antt/lib/native",
-    "std": "../../ext/rattle/antt/lib"
+    "native": "../../ext/rattle/rattle/antt/lib/native",
+    "std": "../../ext/rattle/rattle/antt/lib"
   },
   "native-extensions": ["nat"]
 }

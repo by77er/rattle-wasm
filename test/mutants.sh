@@ -30,6 +30,6 @@ mutant grow-result Interpreter.antt '(i32_of s.store.memory.pages ∷ vs))
         (finished' '(i32_of (s.store.memory.pages + more) ∷ vs))
         (finished' &
 mutant select-order Interpreter.antt '(cond (eqb c 0) b a ∷ vs)' '(cond (eqb c 0) a b ∷ vs)' &
-mutant table-default Interpreter.antt 'get_or depths c last' 'get_or depths c 0' &
+mutant table-default Interpreter.antt 'get_or depths c last' 'get_or depths c (last + 1)' &
 mutant indirect-type Interpreter.antt 'cond (same_type f.type type) (perform m fuel s vs (call x)) trapping' 'perform m fuel s vs (call x)' &
 wait
