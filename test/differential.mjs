@@ -222,7 +222,7 @@ function generate(seed) {
         () => asked(null, d, labels),
         () => { // a block that takes an argument and leaves two values
           const [a, b] = [pick(INTS), pick(TY)];
-          return [...v(a), op(`block (record { parameters = [ ${anttTy(a)} ]; results = [ ${anttTy(a)}, ${anttTy(b)} ] }) ${code([...v(b)])}`), 'drop', 'drop'];
+          return [...v(a), op(`block (record { parameters = [ ${anttTy(a)} ]; results = [ ${anttTy(a)}, ${anttTy(b)} ] }) ${code([...value(b, Math.min(d, 2) - 1, ['pair', ...labels])])}`), 'drop', 'drop'];
         },
         () => (d > 0 ? [op(`block plain ${code(body(d - 1, [null, ...labels]))}`)] : []),
         () => (d > 0 ? [...v('i32'), op(`if plain ${code(body(d - 1, [null, ...labels]))} ${code(body(d - 1, [null, ...labels]))}`)] : []),
@@ -360,7 +360,7 @@ const project = { name: 'WasmTest', mounts: { native: `${homedir()}/Code/ext/rat
   std: `${homedir()}/Code/ext/rattle/rattle/antt/lib`, Wasm: process.env.MODEL ?? `${root}model` }, 'native-extensions': ['nat'] };
 writeFileSync(`${directory}/antt-project.json`, JSON.stringify(project));
 writeFileSync(`${directory}/src/Lib.antt`, text(cases));
-const printed = execFileSync(antt, ['nf', '--whole', '--memory-limit', '3GiB', 'src/Lib.antt', 'results'], {
+const printed = execFileSync(antt, ['nf', '--whole', '--memory-limit', '3GiB', '--step-limit', '4000000000', 'src/Lib.antt', 'results'], {
   cwd: directory, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'inherit'],
   env: { ...process.env, ANTT_CACHE_DIR: `${root}.cache` } });
 writeFileSync(`${directory}/printed`, printed);

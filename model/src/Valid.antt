@@ -5,7 +5,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌^◌
 from Wasm.Floats use int_like
 from Wasm.Memory use page_size
-from Wasm.Step use all_fit, same_ty, same_types, ty_of
+from Wasm.Step use all_fit, same_ty, ty_of
 from Wasm.Syntax use
     Code, Conversion, Function, FunctionType, Instr, Module, Segment, Ty, Value, ValueTy, Width,
     binary, bits16, bits32, bits64, bits8, block, br, br_if, br_table, call, call_indirect, change, compare, const,
@@ -14,7 +14,7 @@ from Wasm.Syntax use
     label, load, load_float, local_get, local_set, local_tee, loop, memory_copy, memory_fill,
     memory_grow, memory_size, nop, promote, return, select, store, store_float, to_float, to_int,
     truncate, truncate_saturating, type_of, unary, unreachable, wrap_i64, ◌⨾◌
-from native.Bool use leb, ltb
+from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, length
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], map, reverse, ◌++◌, ◌∷◌
@@ -121,11 +121,15 @@ ends_as type (some t) = leaves type.results t
 ends_as _ none = false
 
 mod _ (m : Module) where
-  abbrev all_reach : Context → List ValueTy → List ℕ → Bool
-  all_reach _ _ [] = true
-  all_reach c tys (depth ∷ rest) =
-      elim (get_elem? c.labels depth) [ some others ↦ same_types tys others | none ↦ false ]
-      && all_reach c tys rest
+  -- After a jump the stack may fit labels of different types, so each is asked by itself.
+  abbrev all_reach : Context → (arity : ℕ) → Typing → List ℕ → Bool
+  all_reach _ _ _ [] = true
+  all_reach c arity t (depth ∷ rest) =
+      elim (get_elem? c.labels depth) [
+        | some tys ↦ eqb (length tys) arity && elim (takes_all (reverse tys) t) [ some _ ↦ true | none ↦ false ]
+        | none ↦ false
+      ]
+      && all_reach c arity t rest
 
   mutual
     instr_type : Context → Instr → Typing → Option Typing
@@ -180,7 +184,7 @@ mod _ (m : Module) where
         takes (int i32) t then? λ t. get_elem? c.labels depth then? λ tys. passes tys tys t
     instr_type c (br_table depths last) t =
         takes (int i32) t then? λ t. get_elem? c.labels last then? λ tys.
-        only_if (all_reach c tys depths) tt then? λ _.
+        only_if (all_reach c (length tys) t depths) tt then? λ _.
         takes_all (reverse tys) t then? λ _. some jumped
     instr_type _ (call x) t =
         function_in m x then? λ f. passes (type_of f).parameters (type_of f).results t

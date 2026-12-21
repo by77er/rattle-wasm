@@ -15,7 +15,7 @@ from std.Bool use cond, ◌&&◌
 from std.List use List, [], reverse, ◌++◌, ◌∷◌
 from std.Option use none, some
 
-bits_in : Value → ℕ
+pub bits_in : Value → ℕ
 bits_in (i32_of n) = n
 bits_in (i64_of n) = n
 bits_in (float_of _ n) = n
