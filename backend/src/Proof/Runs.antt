@@ -4,7 +4,8 @@
 
 from Prim.Native.Nat use suc, zero, ℕ
 from Wasm.Interpreter use
-    Host, Outcome, after_label, branching, finished, out_of_fuel, perform, returning, run, stuck, trapping
+    Host, Outcome, after_label, branching, compute, finished, out_of_fuel, perform, returning, run, stuck,
+    trapping
 from Wasm.Step use Stack, State, split
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, FunctionType, Instr, Module, ValueTy, done, i32_of, ◌then◌, ◌⨾◌
@@ -12,7 +13,7 @@ from WasmCompiler.Correct use then-done, then-then
 from WasmCompiler.Straight use Goes, execute, straight
 from native.Bool use eqb
 from native.List use length
-from std.Bool use cond
+from std.Bool use cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, some
@@ -193,3 +194,173 @@ mod _ (h : Host) (m : Module) where
       → Leads s (i32_of c ∷ vs) (W.if (giving results) yes no ⨾ done) s' (inner ++ vs)
   unfolding run perform after_label
   leads_if {s} {s'} {vs} {inner} {c} {results} {yes} {no} it = record { goes = if_goes it }
+
+  -- ---- Code that ends in a branch
+
+  -- From `s` and `vs`, the code branches out of `depth` labels with `s'` and `vs'`, whatever comes
+  -- after it, unless the fuel runs out first.
+  pub record Exits (s : State) (vs : Stack) (code : Code) (depth : ℕ) (s' : State) (vs' : Stack) : Type 0 where
+    pub goes : (rest : Code) (fuel : ℕ)
+        → (run h m fuel s vs (code then rest) ≡ out_of_fuel)
+          ⊎ (run h m fuel s vs (code then rest) ≡ branching depth s' vs')
+
+  pub exits_br : {s : State} {vs : Stack} (depth : ℕ) → Exits s vs (W.br depth ⨾ done) depth s vs
+  unfolding compute perform run
+  exits_br {s} {vs} depth = record { goes = by_fuel }
+    where
+      by_fuel : (rest : Code) (fuel : ℕ)
+          → (run h m fuel s vs (W.br depth ⨾ rest) ≡ out_of_fuel)
+            ⊎ (run h m fuel s vs (W.br depth ⨾ rest) ≡ branching depth s vs)
+      by_fuel rest zero = inl refl
+      by_fuel rest (suc zero) = inl refl
+      by_fuel rest (suc (suc fuel)) = inr refl
+
+  -- A `br_if` whose test is not 0 branches.
+  pub exits_br_if : {s : State} {vs : Stack} {c : ℕ} (depth : ℕ) → eqb c 0 ≡ false
+      → Exits s (i32_of c ∷ vs) (W.br_if depth ⨾ done) depth s vs
+  unfolding compute perform run
+  exits_br_if {s} {vs} {c} depth taken = record { goes = by_fuel }
+    where
+      by_fuel : (rest : Code) (fuel : ℕ)
+          → (run h m fuel s (i32_of c ∷ vs) (W.br_if depth ⨾ rest) ≡ out_of_fuel)
+            ⊎ (run h m fuel s (i32_of c ∷ vs) (W.br_if depth ⨾ rest) ≡ branching depth s vs)
+      by_fuel rest zero = inl refl
+      by_fuel rest (suc zero) = inl refl
+      by_fuel rest (suc (suc fuel)) = inr (rw taken refl)
+
+  -- A `br_if` whose test is 0 goes on.
+  pub leads_br_if : {s : State} {vs : Stack} {c : ℕ} (depth : ℕ) → eqb c 0 ≡ true
+      → Leads s (i32_of c ∷ vs) (W.br_if depth ⨾ done) s vs
+  unfolding compute perform run
+  leads_br_if {s} {vs} {c} depth kept = record { goes = by_fuel }
+    where
+      by_fuel : (rest : Code) (fuel : ℕ) → Goes h m (run h m fuel s (i32_of c ∷ vs) (W.br_if depth ⨾ rest)) s vs rest
+      by_fuel rest zero = inl refl
+      by_fuel rest (suc zero) = inl refl
+      by_fuel rest (suc (suc fuel)) = inr (suc fuel, rw kept refl)
+
+  pub exits_after : {s s₁ s' : State} {vs vs₁ vs' : Stack} {a b : Code} {depth : ℕ}
+      → Leads s vs a s₁ vs₁
+      → Exits s₁ vs₁ b depth s' vs'
+      → Exits s vs (a then b) depth s' vs'
+  exits_after {s} {s₁} {s'} {vs} {vs₁} {vs'} {a} {b} {depth} first second = record { goes = joined }
+    where
+      go : (rest : Code) (o : Outcome) → Goes h m o s₁ vs₁ (b then rest)
+          → (o ≡ out_of_fuel) ⊎ (o ≡ branching depth s' vs')
+      go rest o (inl spent) = inl spent
+      go rest o (inr (more, is)) = by_end (second.goes rest more)
+        where
+          by_end : (run h m more s₁ vs₁ (b then rest) ≡ out_of_fuel)
+                ⊎ (run h m more s₁ vs₁ (b then rest) ≡ branching depth s' vs')
+              → (o ≡ out_of_fuel) ⊎ (o ≡ branching depth s' vs')
+          by_end (inl spent) = inl (is ∙ spent)
+          by_end (inr out) = inr (is ∙ out)
+
+      joined : (rest : Code) (fuel : ℕ)
+          → (run h m fuel s vs ((a then b) then rest) ≡ out_of_fuel)
+            ⊎ (run h m fuel s vs ((a then b) then rest) ≡ branching depth s' vs')
+      joined rest fuel =
+          subst (λ code. (run h m fuel s vs code ≡ out_of_fuel) ⊎ (run h m fuel s vs code ≡ branching depth s' vs'))
+            (sym (then-then a b rest))
+            (go rest _ (first.goes (b then rest) fuel))
+
+  -- ---- Loops
+
+  -- How a body that exits ends, run by itself.
+  exits_alone : {s s' : State} {body : Code} {depth : ℕ}
+      → Exits s [] body depth s' [] → (fuel : ℕ)
+      → (run h m fuel s [] body ≡ out_of_fuel) ⊎ (run h m fuel s [] body ≡ branching depth s' [])
+  exits_alone {s} {s'} {body} {depth} it fuel = by_end (it.goes done fuel)
+    where
+      by_end : (run h m fuel s [] (body then done) ≡ out_of_fuel)
+            ⊎ (run h m fuel s [] (body then done) ≡ branching depth s' [])
+          → (run h m fuel s [] body ≡ out_of_fuel) ⊎ (run h m fuel s [] body ≡ branching depth s' [])
+      by_end (inl spent) = inl (ap (run h m fuel s []) (sym (then-done body)) ∙ spent)
+      by_end (inr out) = inr (ap (run h m fuel s []) (sym (then-done body)) ∙ out)
+
+  -- A loop whose body keeps `Inv`, with one less each time it branches back, until it branches out of
+  -- the label around the loop at 0.
+  mod _ (body : Code) (Inv : ℕ → State → Type 0) (Final : State → Type 0)
+      (again : (k : ℕ) (s : State) → Inv (suc k) s → (s₁ : State) × Exits s [] body 0 s₁ [] × Inv k s₁)
+      (out : (s : State) → Inv 0 s → (s' : State) × Exits s [] body 1 s' [] × Final s') where
+    abbrev pub Ends : State → State → Type 0
+    Ends s s' = (fuel : ℕ)
+        → (perform h m fuel s [] (W.loop W.plain body) ≡ out_of_fuel)
+          ⊎ (perform h m fuel s [] (W.loop W.plain body) ≡ branching 0 s' [])
+
+    pub record Looped (s : State) : Type 0 where
+      pub state : State
+      pub final : Final state
+      pub ends : Ends s state
+
+    loop_out : (s s' : State) → Exits s [] body 1 s' [] → Ends s s'
+    unfolding perform after_label
+    loop_out _ _ _ zero = inl refl
+    loop_out s s' it (suc fuel) = by_end (exits_alone it fuel)
+      where
+        by_end : (run h m fuel s [] body ≡ out_of_fuel) ⊎ (run h m fuel s [] body ≡ branching 1 s' [])
+            → (perform h m (suc fuel) s [] (W.loop W.plain body) ≡ out_of_fuel)
+              ⊎ (perform h m (suc fuel) s [] (W.loop W.plain body) ≡ branching 0 s' [])
+        by_end (inl spent) = inl (rw spent refl)
+        by_end (inr is) = inr (rw is refl)
+
+    loop_again : (s s₁ s' : State) → Exits s [] body 0 s₁ [] → Ends s₁ s' → Ends s s'
+    unfolding perform after_label
+    loop_again _ _ _ _ _ zero = inl refl
+    loop_again s s₁ s' it later (suc fuel) = by_end (exits_alone it fuel) (later fuel)
+      where
+        by_end : (run h m fuel s [] body ≡ out_of_fuel) ⊎ (run h m fuel s [] body ≡ branching 0 s₁ [])
+            → (perform h m fuel s₁ [] (W.loop W.plain body) ≡ out_of_fuel)
+              ⊎ (perform h m fuel s₁ [] (W.loop W.plain body) ≡ branching 0 s' [])
+            → (perform h m (suc fuel) s [] (W.loop W.plain body) ≡ out_of_fuel)
+              ⊎ (perform h m (suc fuel) s [] (W.loop W.plain body) ≡ branching 0 s' [])
+        by_end (inl spent) _ = inl (rw spent refl)
+        by_end (inr is) (inl spent) = inl (rw is spent)
+        by_end (inr is) (inr ends) = inr (rw is ends)
+
+    pub loops : (n : ℕ) (s : State) → Inv n s → Looped s
+    loops zero s inv =
+        let o = out s inv in record { state = o.0; final = o.2; ends = loop_out s o.0 o.1 }
+    loops (suc k) s inv =
+        let step = again k s inv in
+        let later = loops k step.0 step.2 in
+        record { state = later.state; final = later.final; ends = loop_again s step.0 later.state step.1 later.ends }
+
+    -- The loop in a block of its own: what the backend's loops look like.
+    pub leads_loop : (n : ℕ) (s : State) (inv : Inv n s) {vs : Stack}
+        → Leads s vs (W.block W.plain (W.loop W.plain body ⨾ done) ⨾ done) (loops n s inv).state vs
+    unfolding run perform after_label
+    leads_loop n s inv {vs} = record { goes = by_fuel }
+      where
+        s' : State
+        s' = (loops n s inv).state
+
+        inner : (fuel : ℕ)
+            → (run h m fuel s [] (W.loop W.plain body ⨾ done) ≡ out_of_fuel)
+              ⊎ (run h m fuel s [] (W.loop W.plain body ⨾ done) ≡ branching 0 s' [])
+        inner zero = inl refl
+        inner (suc fuel) = by_end ((loops n s inv).ends fuel)
+          where
+            by_end : (perform h m fuel s [] (W.loop W.plain body) ≡ out_of_fuel)
+                  ⊎ (perform h m fuel s [] (W.loop W.plain body) ≡ branching 0 s' [])
+                → (run h m (suc fuel) s [] (W.loop W.plain body ⨾ done) ≡ out_of_fuel)
+                  ⊎ (run h m (suc fuel) s [] (W.loop W.plain body ⨾ done) ≡ branching 0 s' [])
+            by_end (inl spent) = inl (rw spent refl)
+            by_end (inr is) = inr (rw is refl)
+
+        by_fuel : (rest : Code) (fuel : ℕ)
+            → Goes h m (run h m fuel s vs (W.block W.plain (W.loop W.plain body ⨾ done) ⨾ rest)) s' vs rest
+        by_fuel rest zero = inl refl
+        by_fuel rest (suc zero) = inl refl
+        by_fuel rest (suc (suc fuel)) =
+            subst (λ o. Goes h m o s' vs rest)
+              (sym (begins (suc fuel) s vs (W.block W.plain (W.loop W.plain body ⨾ done)) rest
+                ∙ ap (after_it (suc fuel) rest) (block_performs fuel s vs [] (W.loop W.plain body ⨾ done))))
+              (by_end (inner fuel))
+          where
+            by_end : (run h m fuel s [] (W.loop W.plain body ⨾ done) ≡ out_of_fuel)
+                  ⊎ (run h m fuel s [] (W.loop W.plain body ⨾ done) ≡ branching 0 s' [])
+                → Goes h m (after_it (suc fuel) rest (label_end [] vs (run h m fuel s [] (W.loop W.plain body ⨾ done))))
+                    s' vs rest
+            by_end (inl spent) = inl (rw spent refl)
+            by_end (inr is) = inr (suc fuel, rw is refl)
