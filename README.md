@@ -10,6 +10,8 @@ it is not affiliated with or endorsed by Anthropic or the Rattle project. Rattle
 preview. Much of this was written with an AI assistant, and it has had no outside review. Don't rely on
 it for anything that matters.
 
+**Documentation:** [`Wasm`](https://by77er.github.io/rattle-doc/rattle_wasm/0.1.0/Wasm/) · [`WasmCompiler`](https://by77er.github.io/rattle-doc/rattle_wasm/0.1.0/WasmCompiler/) · [`WasmProcessor`](https://by77er.github.io/rattle-doc/rattle_wasm/0.1.0/WasmProcessor/) · [`WasmBackend`](https://by77er.github.io/rattle-doc/rattle_wasm/0.1.0/WasmBackend/), made by [rattle-doc](https://github.com/by77er/rattle-doc): its AnTT specs, read from the sources.
+
 ## What is here
 
 | Folder | What it holds |
