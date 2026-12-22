@@ -6,7 +6,7 @@
 -- function at once, here MIR may still free the storage that the `return` is inside: so what is
 -- handed back is told with the scope's blocks (`Returned`), which `with_storage` takes off.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Lemmas.Bytes use load-lt
 from Rattle.x64_refinement.specs.Convention use Holds, bytes_from, word_bytes
 from RattleDenotation.Context use has_type
@@ -34,8 +34,12 @@ from WasmBackend.Bodies use passed_code, return_code, run_statement
 from WasmBackend.Proof.Control use After, hands_back, may_fault, spent
 from WasmBackend.Proof.Convention use HoldsIn, Shown
 from WasmBackend.Proof.Exposed use ExposedAreReal
+from Wasm.Memory use page_size
+from RattleFunction.Proofs.Blocks use by_test
+from WasmBackend.Proof.Areas use Ready, ready_private
 from WasmBackend.Proof.Frame use
-    Activation, Described, Scope, Stands, encoding_in, frame_pointer, rights_in, scene_of, the_frame
+    Activation, Described, Scope, Stands, encoding_in, frame_pointer, is_readable_in, rights_in,
+    scene_of, the_frame
 from WasmBackend.Proof.Passing use IsInside, pushes_passed, word_for, word_found
 from WasmBackend.Proof.Reaches use Answers, ends, faults
 from WasmBackend.Proof.Structure use Proves, cframe
@@ -65,7 +69,7 @@ from WasmBackend.Proof.Statements use from_some
 from WasmBackend.Proof.Control use strays
 from WasmBackend.Words use command_code, number_code, one
 from WasmBackend.Proof.WordCode use code_frame
-from std.Bool use Bool, false, true
+from std.Bool use Bool, false, true, ◌||◌
 from std.List use List, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
@@ -85,6 +89,7 @@ mod _ (this : Activation) (result : Concrete) where
     pub in_frame : InFrame this.start (Described this) scope.blocks later bytes
     pub shown : Shown this.setting this.image this.places later bytes s.store
     pub exposed_are_real : ExposedAreReal later
+    pub locals_ready : Ready this.setting this.image this.places later bytes
     pub has_result : elim (is_word result) [
       | true ↦ HoldsIn this.setting this.image this.places later value (word_bytes word)
       | false ↦ HoldsIn this.setting this.image this.places later value (bytes_from this.result bytes)
@@ -100,11 +105,29 @@ pub shown_of : {this : Activation} {memory : Memory} {touched : List History.Acc
     {are : (address : ℕ) → bytes address < 256} {s : State}
     → Shows (scene_of this (record { memory = memory; touched = touched }) bytes are) s
     → Shown this.setting this.image this.places memory bytes s.store
-shown_of shows = record {
+shown_of {this} {memory} {touched} {bytes} {are} shows = record {
   small = shows.small;
-  readable = shows.readable;
-  has_bytes = shows.has_bytes;
+  readable = λ a r. shows.readable a (grind_qf only r);
+  has_bytes = λ a r. shows.has_bytes a (grind_qf only r);
+  locals_shown = λ a it.
+      let may :
+          (scene_of this (record { memory = memory; touched = touched }) bytes are).rights.may_read a
+          ≡ true =
+        grind_qf only (this.has_tables.locals_in a it) in
+      (shows.readable a may, shows.has_bytes a may);
 }
+
+-- What the code may read, the store holds: MIR's readable bytes and the thread locals' areas.
+pub reach_of_shown : {this : Activation} {memory : Memory} {bytes : ℕ → ℕ} {s : State}
+    → Shown this.setting this.image this.places memory bytes s.store
+    → (a : ℕ) → (is_readable_in this.setting memory a || this.has_tables.in_locals a) ≡ true
+    → (a < s.store.memory.pages * page_size) × (s.store.memory.bytes a ≡ bytes a)
+reach_of_shown {this} {memory} shown a may =
+    by_test (this.has_tables.in_locals a)
+      (λ local. shown.locals_shown a (this.has_tables.locals_are a local))
+      λ not_local.
+        let readable : is_readable_in this.setting memory a ≡ true = grind_qf only (may, not_local) in
+        (shown.readable a readable, shown.has_bytes a readable)
 
 -- What a return's code may write: its own frame's private bytes, and what the caller lends.
 frame_after_writes :
@@ -194,6 +217,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
         in_frame = st.frame.is_laid_out.in_frame;
         exposed_are_real = st.frame.is_laid_out.exposed_are_real;
         shown = shown_of {this = this} {touched = touched} st.shows;
+        locals_ready = st.frame.is_laid_out.locals_ready;
         has_result = rw is (subst (λ own. Holds own (encoding_in this before) value (word_bytes word))
             this.same_declarations holds);
       } in
@@ -309,6 +333,9 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
         in_frame = frame_after_writes st.frame.is_laid_out.in_frame new changed;
         exposed_are_real = st.frame.is_laid_out.exposed_are_real;
         shown = shown_of {this = this} {touched = touched} did.shows;
+        locals_ready =
+            ready_private this.setting this.image this.places st.frame.is_laid_out.locals_ready λ address.
+              elim (changed address) [ | inl kept ↦ inl kept | inr hidden ↦ inr hidden.0 ];
         has_result = rw is (subst (λ own. Holds own (encoding_in this before) value (bytes_from this.result new))
             this.same_declarations done.holds);
       } in

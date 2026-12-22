@@ -237,7 +237,8 @@ mod _ (h : Host) (wasm : Module) (stops : Stops h wasm) (target : Target) (setti
 mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (target : Target)
     (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ)
     (stack_limit : ℕ) (low_limit : setting.stack.start ≤ stack_limit) (small_limit : stack_limit < 2 ^ 32)
-    (small_thread : thread < 2 ^ 64) (stack_low : RattleLanguage.Bytes.end_of setting.stack < 2 ^ 32)
+    (small_thread : thread < 2 ^ 64) (no_thread : thread ≡ 0)
+    (stack_low : RattleLanguage.Bytes.end_of setting.stack < 2 ^ 32)
     (image_not_null : 0 < image) (static_address : (id : RattleLanguage.Syntax.StaticId) (address : ℕ) → RattleMiniProof.Host.IsAt image places (RattleMini.Item.static_item id) address → setting.image.static_address id ≡ address)
     (has_tables : WasmBackend.Proof.Image.HasTables setting.program.declarations setting.image image places)
     (places_fit : (item : RattleMini.Item.Item) (offset : ℕ) → places item ≡ some offset
@@ -441,6 +442,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
             is_planned = plan_is_right context mf c.plan c.has_plan;
             has_result_type = c.has_result ∙ ap some same_result;
             small_thread = small_thread;
+            no_thread = no_thread;
             stack_low = stack_low;
             image_not_null = image_not_null;
             has_tables = has_tables;
@@ -476,6 +478,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
             agree = ret.in_frame.agree;
             shown = ret.shown;
             exposed_are_real = ret.exposed_are_real;
+            locals_ready = ret.locals_ready;
             small = ret.small;
             has_result = rw (← same_result) ret.has_result;
           }

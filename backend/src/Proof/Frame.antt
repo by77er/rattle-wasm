@@ -36,6 +36,7 @@ from RattleMiniProof.Machine.Scene use Fits, Scene
 use RattleMachine.History
 from Wasm.Step use State
 from WasmBackend.Proof.Exposed use ExposedAreReal
+from WasmBackend.Proof.Areas use Ready
 from WasmBackend.Proof.Commands use Room
 from WasmBackend.Proof.WordCode use Shows
 from native.List use get_elem?
@@ -102,6 +103,10 @@ pub record Activation : Type 1 where
             → (is_private setting start.memory a ≡ true) × (start.is_lent a ≡ true))
   -- Every exposed block of MIR's memory at the start is reachable.
   pub start_real : ExposedAreReal start.memory
+  -- What holds of the thread locals' areas at the start (`Areas.Ready`). The thread pointer is 0,
+  -- as the module has it, so the areas are the thread locals' places in the image.
+  pub start_ready : Ready setting image places start.memory start.bytes
+  pub no_thread : thread ≡ 0
 
 mod _ (this : Activation) where
   abbrev pub frame_pointer : ℕ
@@ -128,12 +133,14 @@ mod _ (this : Activation) where
   HoldsAt memory bytes address value =
       Holds this.context.declarations (encoding_in memory) value (bytes_from address bytes)
 
-  -- What a command may touch: what MIR may, but not where the frame keeps the image's address.
+  -- What a command may touch: what MIR may, and the thread locals' areas, which MIR may as soon as
+  -- it has made a copy (`Areas`), but not where the frame keeps the image's address.
   abbrev pub rights_in : Heap → Rights
   rights_in h = record {
-    may_read = λ address. is_readable_in this.setting h.memory address;
+    may_read = λ address.
+        is_readable_in this.setting h.memory address || this.has_tables.in_locals address;
     may_write = λ address.
-        is_writable_in this.setting h.memory address
+        (is_writable_in this.setting h.memory address || this.has_tables.in_locals address)
         && not (in_range (range (frame_pointer - image_depth) 8) address);
   }
 
@@ -153,6 +160,7 @@ mod _ (this : Activation) where
     pub in_frame : InFrame this.start Described scope.blocks memory bytes
     pub has_result_address : load 8 (frame_pointer - result_depth) bytes ≡ this.result
     pub exposed_are_real : ExposedAreReal memory
+    pub locals_ready : Ready this.setting this.image this.places memory bytes
 
   pub record HasValue (memory : Memory) (bytes : ℕ → ℕ) (local : Local) (value : Value)
       : Type 0 where

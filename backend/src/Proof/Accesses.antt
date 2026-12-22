@@ -32,6 +32,7 @@ from RattleTrees.Node use op
 from RattleTrees.Proofs.Tree use root-node
 from RattleTrees.Tree use node
 from WasmBackend.Proof.Exposed use ExposedAreReal, set_keeps_real
+from WasmBackend.Proof.Areas use Ready, ready_set
 from WasmBackend.Proof.Frame use Activation, Described, IsFrame, IsLaidOut, PublicIn, Scope, encoding_in, frame_pointer, rights_in
 from WasmBackend.Proof.Assigning use SameRights, stays_well_formed
 from WasmBackend.Proof.Homes use IsOwn, IsScratch, is_ordered, is_unreachable, with_others_changes, with_scratch
@@ -513,6 +514,12 @@ mod _ {this : Activation} (h : Heap) (bytes : ℕ → ℕ) {scope : Scope this}
                 (set_keeps_real h.memory id block new_block points.1
                   (λ is_exposed. frame.is_laid_out.exposed_are_real id block points.1 is_exposed)
                   frame.is_laid_out.exposed_are_real))
+              (subst (λ m. Ready this.setting this.image this.places m new) is_set
+                (ready_set this.setting this.image this.places id block new_block
+                  scratched.is_laid_out.locals_ready points.1 refl refl (λ _ has. has) λ a.
+                    by_test (in_range part a)
+                      (λ inside. inr (grind_qf only (has_bytes a (grind_qf only inside))))
+                      λ outside. inl (ap (λ c. cond c (bytes a) (new a)) (sym outside))))
               λ a is_own. grind_qf only (is_not_mirs old are_mirs a (inl is_own));
       }
 
