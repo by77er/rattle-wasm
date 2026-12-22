@@ -210,16 +210,27 @@ mod _ {this : Activation} where
         along target (ap rest (sym (some-injective _ _ same)))
           (next changed (is_owed now local it command value changed is_home written writes))
 
+-- What MIR's own step may change of the heap: its contents, not which bytes may be read or written.
+abbrev pub SameRights : Activation → Heap → Heap → Type 0
+SameRights this h later =
+    ((address : ℕ) → (rights_in this later).may_read address ≡ (rights_in this h).may_read address)
+    × ((address : ℕ) → (rights_in this later).may_write address ≡ (rights_in this h).may_write address)
+
+pub same_rights : (this : Activation) (h : Heap) → SameRights this h h
+same_rights _ _ = (λ _. refl, λ _. refl)
+
 mod _ (target : Target) (this : Activation) (scope : Scope this) where
-  -- MIR computes a value, and then the command puts it in this home.
+  -- MIR computes a value, and then the command puts it in this home. MIR's step may change its heap,
+  -- as a load or an exposure does, but not its rights.
   abbrev pub Yields : (Locals → Tree (Op ⊕ Call) Value) → Command → Home → Type 1
   Yields tree command it =
       (Goal : Memory → Computation → Type 0) (locals : Locals) (h : Heap) (bytes : ℕ → ℕ)
       (next : Value → Computation)
       → Poised this scope locals h bytes
-      → ((value : Value) (now : Poised this scope locals h bytes)
+      → ((value : Value) (later : Heap) → SameRights this h later
+          → (now : Poised this scope locals later bytes)
           → WritesHome now command it value
-          → At target Goal h.memory (next value))
+          → At target Goal later.memory (next value))
       → At target Goal h.memory (tree locals >>= next)
 
   -- The claim about a statement that compiles to a command. It mentions no instruction.
@@ -228,9 +239,9 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) where
       (Goal : Memory → Computation → Type 0) (locals : Locals) (h : Heap) (bytes : ℕ → ℕ)
       (rest : Flow → Computation)
       → Poised this scope locals h bytes
-      → ((changed : Locals)
-          → IsOwed this scope command changed h bytes
-          → At target Goal h.memory (rest (normally changed)))
+      → ((changed : Locals) (later : Heap) → SameRights this h later
+          → IsOwed this scope command changed later bytes
+          → At target Goal later.memory (rest (normally changed)))
       → At target Goal h.memory (tree locals >>= rest)
 
   pub assigns :
@@ -241,5 +252,6 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) where
           command
   assigns tree command local it is_home yields Goal locals h bytes rest now next =
       regrouped target _ _ rest (
-        yields Goal locals h bytes _ now λ value still writes.
-          finishes {target = target} still local it command value rest is_home writes next)
+        yields Goal locals h bytes _ now λ value later same still writes.
+          finishes {target = target} still local it command value rest is_home writes
+            λ changed owed. next changed later same owed)

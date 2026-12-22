@@ -36,10 +36,13 @@ from Wasm.Interpreter use Host, Outcome, compute, run
 from Wasm.Step use Stack, State
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, done, i32_of, i64_of, ◌then◌, ◌⨾◌
+from WasmBackend.Proof.Assigning use SameRights
 from WasmBackend.Proof.Assigning use IsDoneBy, IsOwed, Poised, view_of
 from WasmBackend.Proof.Commands use Does, Pushes, command_runs, reshow, words_run
 from WasmBackend.Proof.Control use After, Follows, Here, choose_here, goes_on, may_fault, prefixed, returns, spent
-from WasmBackend.Proof.Frame use Activation, Scope, Stands, rights_in, the_frame
+from WasmBackend.Proof.Frame use Activation, Scope, Stands, rights_in, scene_of, the_frame
+from WasmBackend.Proof.WordCode use Shows
+from Prim.Native.Nat use ◌<◌
 from WasmBackend.Proof.Moves use At, Computation, arrives, reached
 from WasmBackend.Proof.Reaches use Answers, faults, faults-bind
 from WasmBackend.Proof.WordCode use Helps, code_frame
@@ -67,22 +70,39 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
   abbrev pub Then : (labels : ℕ → ℕ) → Memory → Computation → Stack → Code → Outcome → Type 0
   Then = After h wasm target answers Fits Gives limit
 
-  -- What the code does once MIR has run the statement and owes the command.
+  -- With the same rights, a state shows the later heap's scene as it showed the earlier one's.
+  pub shows_later : {hp later : RattleMiniProof.Invariant.Heap} {bytes : ℕ → ℕ}
+      {are are' : (address : ℕ) → bytes address < 256} {s : State}
+      → SameRights this hp later
+      → Shows (scene_of this hp bytes are) s → Shows (scene_of this later bytes are') s
+  shows_later same it = record {
+    pointer = it.pointer;
+    small = it.small;
+    readable = λ a r. it.readable a (rw (same.0 a) at r);
+    writable = λ a w. it.writable a (rw (same.1 a) at w);
+    has_bytes = λ a r. it.has_bytes a (rw (same.0 a) at r);
+  }
+
+  -- What the code does once MIR has run the statement and owes the command, at its later heap.
   owed_runs : {labels : ℕ → ℕ} {c : Command} {code : Code}
       → command_code (code_frame (the_frame this)) t c ≡ some code
       → (rest : Code) (fuel : ℕ) (before : Memory) (locals : Locals) (s : State) (vs : Stack)
       → (st : Stands this scope touched t before locals s)
       → fuel ≤ limit
-      → (changed : Locals)
-      → IsOwed this scope c changed (heap_of before) st.bytes
-      → Then labels before (pure (normally changed)) vs rest (run h wasm fuel s vs (code then rest))
-  owed_runs {labels} {c} {code} found rest fuel before locals s vs st within changed owed =
-      let rights = rights_in this (heap_of before) in
+      → (changed : Locals) (later : RattleMiniProof.Invariant.Heap)
+      → SameRights this (record { memory = before; touched = st.seen }) later
+      → IsOwed this scope c changed later st.bytes
+      → Then labels later.memory (pure (normally changed)) vs rest (run h wasm fuel s vs (code then rest))
+  owed_runs {labels} {c} {code} found rest fuel before locals s vs st within changed later same owed =
+      let rights = rights_in this later in
       let does =
         from_some {P = Does h wasm (the_frame this) this.fits rights helps c t}
           (command_code (code_frame (the_frame this)) t c) found
           (command_runs h wasm (the_frame this) this.fits rights helps t c) in
-      let did = does st.bytes st.well_formed.has_bytes owed.can_run s st.shows st.room vs in
+      let did =
+        does st.bytes st.well_formed.has_bytes owed.can_run s
+          (shows_later {hp = record { memory = before; touched = st.seen }} {later = later} same st.shows)
+          st.room vs in
       elim (did.leads.goes rest fuel) [
         | inl ran_out ↦ spent ran_out
         | inr (more, more_le, is) ↦
@@ -91,7 +111,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
                 bytes = after (the_frame this) c st.bytes;
                 well_formed = owed.well_formed;
                 frame = owed.gives;
-                seen = touched;
+                seen = later.touched;
                 shows = reshow h wasm (the_frame this) this.fits rights helps did.shows;
                 room = did.room;
               })
@@ -105,23 +125,24 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
       → command_code (code_frame (the_frame this)) t c ≡ some code
       → Follows h wasm target answers Fits Gives limit labels tree code
   done_by {labels} {tree} {c} {code} is_done found rest fuel before locals s vs st within =
-      let hp = heap_of before in
+      let hp : RattleMiniProof.Invariant.Heap = record { memory = before; touched = st.seen } in
       let now : Poised this scope locals hp st.bytes =
         record { frame = st.frame; well_formed = st.well_formed } in
       let Goal : Memory → Computation → Type 0 = λ m' t'.
-        (m' ≡ before) × (changed : Locals) × (t' ≡ pure (normally changed))
-        × IsOwed this scope c changed hp st.bytes in
+        (later : RattleMiniProof.Invariant.Heap) × (m' ≡ later.memory) × SameRights this hp later
+        × (changed : Locals) × (t' ≡ pure (normally changed))
+        × IsOwed this scope c changed later st.bytes in
       let at : At target Goal before (tree locals >>= λ flow. pure flow) =
         is_done Goal locals hp st.bytes (λ flow. pure flow) now
-          λ changed owed. arrives (refl, changed, refl, owed) in
+          λ changed later same owed. arrives (later, refl, same, changed, refl, owed) in
       subst (λ tr. Then labels before tr vs rest (run h wasm fuel s vs (code then rest)))
         (bind-pure (tree locals))
         (reached h wasm target answers Fits Gives limit at λ m' t' goal.
-          let (same, changed, is_tree, owed) = goal in
-          subst (λ m. Then labels m t' vs rest (run h wasm fuel s vs (code then rest))) (sym same)
-            (subst (λ tr. Then labels before tr vs rest (run h wasm fuel s vs (code then rest)))
+          let (later, is_m, same, changed, is_tree, owed) = goal in
+          subst (λ m. Then labels m t' vs rest (run h wasm fuel s vs (code then rest))) (sym is_m)
+            (subst (λ tr. Then labels later.memory tr vs rest (run h wasm fuel s vs (code then rest)))
               (sym is_tree)
-              (owed_runs found rest fuel before locals s vs st within changed owed)))
+              (owed_runs found rest fuel before locals s vs st within changed later same owed)))
 
   -- ---- Tests
 

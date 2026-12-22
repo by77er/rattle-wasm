@@ -34,6 +34,7 @@ from RattleMiniProof.Scalars use scalar_size
 from RattleMiniProof.Simple.Computed use computed_gives
 
 from RattleTrees.Tree use ◌>>=◌
+from WasmBackend.Proof.Assigning use same_rights
 from WasmBackend.Proof.Assigning use
     IsDoneBy, Poised, WritesHome, Yields, assigns, can_write_home, home_is, object_of, scene_at, view_of
 from WasmBackend.Proof.Frame use Activation, Described, PublicIn, Scope, encoding_in, rights_in
@@ -146,6 +147,6 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) where
               result action (is_for_x86 {this = this}) (reads (view_of now)) is_computed is_action in
           along target (ap (λ a. run_action (some a) >>= next) it.is_value) (
             giving target next it.value (
-              rest it.value now (
+              rest it.value h (same_rights this h) now (
                 sets_home now local home result command it.value it.n is_home is_set it.is_number
                   it.is_public it.gives)))
