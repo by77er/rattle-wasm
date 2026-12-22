@@ -4,7 +4,7 @@
 # of AnTT. Writes ext/tools/listing. It reads the Rattle checkout and writes only under this repository.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-R=${RATTLE:-$HOME/Code/ext/rattle/rattle} S=ext/stage4 L=out/listing
+R=${RATTLE:-$(cd .. && pwd)/ext/rattle/rattle} S=ext/stage4 L=out/listing
 mkdir -p $S ext/exports ext/tools $L
 # The stage's files under the names that the steps expect, and the exports that a link needs.
 for c in $(ls $R/build/stage4 | grep '\.interface$' | sed 's/\.interface$//'); do

@@ -3,11 +3,11 @@
 // Both run the same bytes: the model's own encoder makes them.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 
 const [first, count] = process.argv.slice(2).map(Number);
-const antt = process.env.ANTT ?? `${homedir()}/Code/ext/rattle/rattle/build/cargo/release/antt`;
 const root = new URL('..', import.meta.url).pathname;
+const rattle = process.env.RATTLE ?? `${root}../ext/rattle/rattle`;
+const antt = process.env.ANTT ?? `${rattle}/build/cargo/release/antt`;
 const CALLS = 6;
 const IMPORTS = 2; // functions of the host's, which come first
 
@@ -356,8 +356,8 @@ function plainModel(seen, c, { x }) {
 const cases = Array.from({ length: count }, (_, i) => generate(first + i));
 const directory = `${process.env.OUT ?? `${root}out`}/random${first}`;
 mkdirSync(`${directory}/src`, { recursive: true });
-const project = { name: 'WasmTest', mounts: { native: `${homedir()}/Code/ext/rattle/rattle/antt/lib/native`,
-  std: `${homedir()}/Code/ext/rattle/rattle/antt/lib`, Wasm: process.env.MODEL ?? `${root}model` }, 'native-extensions': ['nat'] };
+const project = { name: 'WasmTest', mounts: { native: `${rattle}/antt/lib/native`,
+  std: `${rattle}/antt/lib`, Wasm: process.env.MODEL ?? `${root}model` }, 'native-extensions': ['nat'] };
 writeFileSync(`${directory}/antt-project.json`, JSON.stringify(project));
 writeFileSync(`${directory}/src/Lib.antt`, text(cases));
 const printed = execFileSync(antt, ['nf', '--whole', '--memory-limit', '3GiB', '--step-limit', '4000000000', 'src/Lib.antt', 'results'], {

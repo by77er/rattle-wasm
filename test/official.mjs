@@ -5,11 +5,11 @@
 // counted under its reason, never dropped silently.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 
 const root = new URL('..', import.meta.url).pathname;
-const antt = process.env.ANTT ?? `${homedir()}/Code/ext/rattle/rattle/build/cargo/release/antt`;
-const lib = `${homedir()}/Code/ext/rattle/rattle/antt/lib`;
+const rattle = process.env.RATTLE ?? `${root}../ext/rattle/rattle`;
+const antt = process.env.ANTT ?? `${rattle}/build/cargo/release/antt`;
+const lib = `${rattle}/antt/lib`;
 const wast2json = `${root}ext/wabt/wabt-1.0.42/bin/wast2json`;
 
 const CUT = 'a module that wabt cannot read';

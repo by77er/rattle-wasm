@@ -2,7 +2,7 @@
 # check-cold.sh: checks both libraries and everything they use without the cache, and says how long
 # it takes and how much memory. No axioms are allowed, since none is named.
 cd "$(dirname "$0")" && mkdir -p out
-antt=${ANTT:-$HOME/Code/ext/rattle/rattle/build/cargo/release/antt}
+antt=${ANTT:-${RATTLE:-$(cd .. && pwd)/ext/rattle/rattle}/build/cargo/release/antt}
 for library in model compiler processor; do
   start=$(date +%s.%N)
   (cd $library && nice -n 15 timeout 300 python3 -c '

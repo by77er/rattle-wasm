@@ -1,12 +1,13 @@
 #!/bin/bash
 # tools/plant-words.sh: plants one error at a time in a copy of the backend's word code and checks
 # the word theorem (backend/src/Proof/WordCode.antt) against it. The unchanged copy must pass first.
-# Run it through `heavy mid 4`.
-cd ~/Code/rattle-wasm; base=out/planted
+# It needs about 4 GiB.
+cd "$(dirname "$(realpath "$0")")/.."; base=out/planted
+R=${RATTLE:-$(cd .. && pwd)/ext/rattle/rattle}
 rm -rf $base; mkdir -p $base; cp -r backend $base/backend
 python3 - <<'X'
-import json; p='out/planted/backend/antt-project.json'; d=json.load(open(p))
-d['mounts']['Wasm']='./model'; d['mounts']['WasmCompiler']='./compiler'
+import json, os; p='out/planted/backend/antt-project.json'; d=json.load(open(p))
+d['mounts']={k: os.path.normpath(os.path.join(os.path.abspath('backend'), v)) for k, v in d['mounts'].items()}
 open(p,'w').write(json.dumps(d,indent=2,ensure_ascii=False)+'\n')
 X
 plant() {  # name, old text, new text
@@ -14,7 +15,7 @@ plant() {  # name, old text, new text
   python3 -c "
 import sys; p='$base/backend/src/Words.antt'; s=open(p).read(); old=sys.argv[1]; new=sys.argv[2]
 assert s.count(old)==1, old; open(p,'w').write(s.replace(old,new))" "$2" "$3" || { echo "$1: not planted"; return; }
-  if (cd $base/backend && ANTT_CACHE_DIR=$PWD/../cache timeout 300 nice -n 15 ~/Code/ext/rattle/rattle/build/cargo/release/antt check -j 4 --memory-limit 2GiB src/Proof/WordCode.antt > ../$1.log 2>&1); then
+  if (cd $base/backend && ANTT_CACHE_DIR=$PWD/../cache timeout 300 nice -n 15 "${ANTT:-$R/build/cargo/release/antt}" check -j 4 --memory-limit 2GiB src/Proof/WordCode.antt > ../$1.log 2>&1); then
     if [ "$1" = baseline ]; then echo "baseline: passes"; else echo "$1: MISSED"; fi
   else [ "$1" = baseline ] && { echo "baseline: FAILS, see $base/baseline.log"; exit 1; }; echo "$1: caught ($(grep -m1 -o 'in `[a-z_]*`' $base/$1.log))"; fi
 }

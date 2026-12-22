@@ -4,7 +4,7 @@
 # each one's output and ending (`x86.*` and `interpret.*`).
 set -euo pipefail
 here=$(cd "$(dirname "$(realpath "$0")")/.." && pwd)
-R=${RATTLE:-$HOME/Code/ext/rattle/rattle}
+R=${RATTLE:-$(cd "$here/.." && pwd)/ext/rattle/rattle}
 name=$1 file=$(realpath "$2") out=$here/out/reference/$1
 crates=core,os,access,heap,global,alloc,std
 mkdir -p "$out"
