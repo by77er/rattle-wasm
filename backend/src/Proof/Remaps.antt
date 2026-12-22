@@ -26,6 +26,11 @@ from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from RattleLanguage.Options use is_some
+from RattleLanguage.Value use ptr
+from Rattle.x64_refinement.specs.Convention use word_bytes
+from Rattle.x64_refinement.specs.Lemmas.Values use holds_of_represents
+from WasmBackend.Proof.Convention use HoldsIn
 from RattleFunction.Agreement use Encodes, IsPublic
 from RattleLanguage.Value use Provenance, to_c_function, to_function, to_table
 from RattleMemory.Memory use is_stack
@@ -565,3 +570,178 @@ mod _ (this : Activation) {memory : Memory} {bytes : ℕ → ℕ} {store : Store
             rw (same_contents, bytes_old a (byte_low k b0 a was has_byte0))
               (encodes_later _ _ (agree k b0 a was has_byte0))
       ]
+
+  -- ---- The store after
+
+  received_end : old_end ≤ received.pages * page_size
+  received_end = omega only (fresh.past, fresh.inside)
+
+  pub shown_later : (store' : Store) → store'.memory ≡ received
+      → Shown this.setting this.image this.places later bytes' store'
+  shown_later store' is = rw (is) (record {
+    small = fresh.small;
+    readable = λ a r. elim (readable_later a r) [
+      | inl before ↦ omega only (shown.readable a before, received_end)
+      | inr inside ↦
+          let high : a < moved + ns = grind_qf only inside in
+          omega only (high, fresh.inside)
+    ];
+    has_bytes = λ a r. elim (readable_later a r) [
+      | inl before ↦
+          let low = shown.readable a before in
+          fresh.keeps a low ∙ shown.has_bytes a before ∙ sym (bytes_old a low)
+      | inr inside ↦ sym (rw (inside) refl)
+    ];
+    locals_shown = λ a it.
+        let (low, same) = shown.locals_shown a it in
+        (omega only (low, received_end), fresh.keeps a low ∙ same ∙ sym (bytes_old a low));
+  })
+
+  -- ---- Blocks that are exposed, placed, or copies of thread locals
+
+  nb_real : is_real nb ≡ true
+  nb_real = grind_qf only (fresh.not_null, fresh.inside, fresh.small)
+
+  appended : Changes (set memory id freed) (length (set memory id freed)) nb later
+  appended =
+      subst (λ x. Changes (set memory id freed) (length x) nb (x ++ [ nb ])) (append_nil (set memory id freed))
+        (append_changes (set memory id freed) 0 nb).1
+
+  pub real_later : ExposedAreReal later
+  real_later =
+      let (old_exposed, old_placed) = real id old points.1 in
+      let freed_real : ExposedAreReal (set memory id freed) =
+        set_keeps_real memory id old freed points.1 old_exposed
+          (λ live. old_placed (grind_qf only live)) real in
+      fresh_keeps_real appended refl (λ _. nb_real) freed_real
+
+  pub ready_later : Ready this.setting this.image this.places later bytes'
+  ready_later =
+      let set_ready : Ready this.setting this.image this.places (set memory id freed) bytes =
+        ready_set this.setting this.image this.places id old freed ready points.1 refl refl
+          (λ a has. grind_qf only has) (λ _. inl refl) in
+      let added : Ready this.setting this.image this.places later bytes =
+        ready_added this.setting this.image this.places set_ready appended
+          (get_past (set memory id freed) (length (set memory id freed)) omega)
+          (λ _ _ never. absurd (cc only never))
+          (λ a it. by_test (has_address nb a)
+            (λ has. absurd (omega only ((shown.locals_shown a it).0, new_high a (grind_qf only has))))
+            λ no. no) in
+      ready_bytes this.setting this.image this.places added
+        (λ a it. bytes_old a (shown.locals_shown a it).0)
+
+  -- ---- MIR's memory is still well formed
+
+  -- An address of the new block is past the old memory, so neither on the stack nor in the image.
+  new_apart : (a : ℕ) → in_range (range moved ns) a ≡ true
+      → (in_range this.setting.stack a ≡ false) × (is_some (this.setting.image.bytes a) ≡ false)
+  new_apart a inside =
+      let high = new_high a inside in
+      let not_stack : in_range this.setting.stack a ≡ false =
+        by_test (in_range this.setting.stack a)
+          (λ on_stack.
+            let r : is_readable_in this.setting memory a ≡ true =
+              by_test (any (has_byte a) memory) (λ had. grind_qf only had)
+                λ none_had. grind_qf only (on_stack, none_had) in
+            absurd (omega only (shown.readable a r, high)))
+          λ off. off in
+      let not_image : is_some (this.setting.image.bytes a) ≡ false =
+        by_test (is_some (this.setting.image.bytes a))
+          (λ some_byte. absurd (omega only (shown.readable a (grind_qf only some_byte), high)))
+          λ off. off in
+      (not_stack, not_image)
+
+  byte_later : (k : BlockId) (b : Block) (a : ℕ) → get_elem? later k ≡ some b → has_byte a b ≡ true
+      → ((k ≡ length memory) × (in_range (range moved ns) a ≡ true))
+        ⊎ ((b0 : Block) × (get_elem? memory k ≡ some b0) × (has_byte a b0 ≡ true)
+          × (b.writable ≡ b0.writable) × (b.kind ≡ b0.kind) × (b.addresses ≡ b0.addresses))
+  byte_later k b a found has =
+      elim (later_address k b a found (grind_qf only has)) [
+        | inl (is, _, inside) ↦ inl (is, inside)
+        | inr (b0, was, has0, _, same_writable, same_addresses, same_kind, _) ↦
+            let real0 : is_real b0 ≡ is_real b =
+              ap (λ (r : Range). ltb 0 r.start && ltb r.start (2 ^ 63)) (sym same_addresses) in
+            inr (b0, was, grind_qf only (has, has0, real0), same_writable, same_kind, same_addresses)
+      ]
+
+  pub formed_later : IsWellFormed this.setting later bytes'
+  formed_later = record {
+    has_bytes = bytes'_small;
+    has_image = λ a n img.
+        let low = shown.readable a (grind_qf only img) in
+        bytes_old a low ∙ formed.has_image a n img;
+    is_mapped = λ a holds.
+        by_test (any (has_byte a) later)
+          (λ hit.
+            let (k, b, found, has) = any_found (has_byte a) later hit in
+            elim (byte_later k b a found has) [
+              | inl (_, inside) ↦
+                  let low : moved ≤ a = grind_qf only inside in
+                  let high : a < moved + ns = grind_qf only inside in
+                  (omega only (fresh.not_null, fresh.at_page, low),
+                    omega only (high, fresh.inside, fresh.small))
+              | inr (b0, was, has0, _, _, _) ↦
+                  formed.is_mapped a (grind_qf only (any_at (has_byte a) memory k b0 was has0))
+            ])
+          λ no. formed.is_mapped a (grind_qf only (holds, no));
+    image_is_apart = λ a out.
+        let before = formed.image_is_apart a out in
+        by_test (any (λ (b : Block). has_byte a b && b.writable) later)
+          (λ hit.
+            let (k, b, found, passes) = any_found (λ (b : Block). has_byte a b && b.writable) later hit in
+            let has : has_byte a b ≡ true = grind_qf only passes in
+            elim (byte_later k b a found has) [
+              | inl (_, inside) ↦
+                  let (_, not_image) = new_apart a inside in
+                  absurd (grind_qf only (out, not_image, no_cache a))
+              | inr (b0, was, has0, same_writable, _, _) ↦
+                  absurd (grind_qf only (before, passes, same_writable,
+                    any_at (λ (x : Block). has_byte a x && x.writable) memory k b0 was
+                      (grind_qf only (has0, passes, same_writable))))
+            ])
+          λ no. grind_qf only (before, no);
+    cache_is_apart = λ a cached. absurd (grind_qf only (cached, no_cache a));
+    has_statics = λ k b item found holds.
+        elim (later_found k b found) [
+          | inl (_, is_nb) ↦ absurd (grind_qf only (rw is_nb at holds))
+          | inr (inl (is, is_freed)) ↦
+              let was : get_elem? memory k ≡ some old = ap (get_elem? memory) is ∙ points.1 in
+              rw (is_freed) (formed.has_statics k old item was (grind_qf only (rw is_freed at holds)))
+          | inr (inr was) ↦ formed.has_statics k b item was holds
+        ];
+    are_disjoint = λ x y a both.
+        let (bx, getx, hx) = block_found (has_byte a) later x (grind_qf only both) in
+        let (by, gety, hy) = block_found (has_byte a) later y (grind_qf only both) in
+        elim (byte_later x bx a getx hx) [
+          | inl (x_is, x_in) ↦ elim (byte_later y by a gety hy) [
+              | inl (y_is, _) ↦ x_is ∙ sym y_is
+              | inr (b0, was, has0, _, _, _) ↦ absurd (omega only (byte_low y b0 a was has0, new_high a x_in))
+            ]
+          | inr (bx0, x_was, hx0, _, _, _) ↦ elim (byte_later y by a gety hy) [
+              | inl (_, y_in) ↦ absurd (omega only (byte_low x bx0 a x_was hx0, new_high a y_in))
+              | inr (by0, y_was, hy0, _, _, _) ↦
+                  formed.are_disjoint x y a
+                    (grind_qf only (ap (λ o. elim o [ some b ↦ has_byte a b | none ↦ false ]) x_was ∙ hx0,
+                      ap (λ o. elim o [ some b ↦ has_byte a b | none ↦ false ]) y_was ∙ hy0))
+            ]
+        ];
+    owns_stack = λ k b a found has inside.
+        elim (later_address k b a found has) [
+          | inl (_, _, in_new) ↦
+              let (not_stack, _) = new_apart a in_new in
+              let high : a < moved + ns = grind_qf only in_new in
+              absurd (grind_qf only (inside, not_stack, high, fresh.inside, fresh.small))
+          | inr (b0, was, has0, _, _, same_addresses, same_kind, _) ↦
+              let own0 = formed.owns_stack k b0 a was has0 inside in
+              grind_qf only (own0, same_addresses, same_kind)
+        ];
+  }
+
+  -- The word that the code keeps holds MIR's pointer to the new block.
+  pub holds_later :
+      HoldsIn this.setting this.image this.places later (ptr (pointer_into (length memory) moved))
+        (word_bytes moved)
+  holds_later =
+      holds_of_represents this.setting.program.declarations this.is_for_x86 (Described this) later moved
+        (ptr (pointer_into (length memory) moved))
+        (omega only (fresh.inside, fresh.small), refl, rw (nb_later) nb_real)
