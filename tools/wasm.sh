@@ -2,7 +2,7 @@
 # wasm.sh NAME FILE: compiles a one-file Rattle program, with the standard library, to
 # out/wasm/NAME/NAME.wasm with this repository's backend.
 #
-# Its steps: the program's whole MIR, by our copy of `listing`; the items that `main` reaches, as
+# Its steps: the program's whole MIR, by our copy of `listing`; its items, as
 # modules (by Rattle's bootstrap/recheck/quote.awk, read from the checkout); a check of those; a
 # survey of what is needed, as Rattle's bootstrap/assemble.sh does it (Apache-2.0, Anthropic PBC), by
 # its modules.sh; and then the module, by WasmBackend.Program. Set JOBS and JOB_MEMORY (GiB a job) to
@@ -22,7 +22,10 @@ step "MIR"
 "$here/tools/terms.sh" whole.mir listing
 main=$(od -An -tu8 -j4 -N8 --endian=little whole.mir | tr -d ' ')
 depth=$(od -An -tu4 -N4 --endian=little whole.mir | tr -d ' ')
-if [ "${PRUNE:-1}" = 0 ]; then cp listing cut; else python3 "$here/tools/prune.py" "$main" listing cut; fi
+# Every crate's items, so that the program is the one that Rattle's `link` gives of them. PRUNE=1 keeps
+# only what `main` reaches, for a quicker build and a smaller module, but the backend's theorem is then
+# about the pruned crates, which nothing verifies.
+if [ "${PRUNE:-0}" = 1 ]; then python3 "$here/tools/prune.py" "$main" listing cut; else cp listing cut; fi
 
 step "modules"
 rm -rf src cache Survey* Step* _* items stubs seen new calls errors again Bytes Bytes.log Laid callees callees_all datums own_stubs
