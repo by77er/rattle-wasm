@@ -24,7 +24,7 @@ from RattleTrees.Tree use ◌>>=◌
 from RattleFunction.Proofs.Blocks use when_done
 from RattleFunction.Proofs.Moves use from_done
 from RattleLanguage.Bytes use read_number
-from RattleTrees.Proofs.Tree use node-bind, root-node
+from RattleTrees.Proofs.Tree use node-bind, pure-bind, root-node
 from WasmBackend.Proof.Alone use atomic_alone
 from WasmBackend.Proof.Moves use At, Computation, along, faulting, stepping
 from WasmBackend.Proof.Reaches use atomic_misuses, atomic_step
@@ -50,7 +50,7 @@ from std.Logic use inl, inr, ◌⊎◌
 from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
 from Rattle.assembler.specs.Machine use byte_count, load, wrap
 from RattleDenotation.Context use Context, concrete
-from RattleDenotation.Denotation use Flow, finish_with
+from RattleDenotation.Denotation use Flow, finish_with, write
 from RattleMiniProof.Objects.Scalars use HasPublicProvenance
 use RattleDenotation.Denotation as Den
 use RattleDenotation.Expressions as Meaning
@@ -62,7 +62,7 @@ from RattleLanguage.Options use bind, traverse
 from RattleLanguage.Proofs.Options use bind_found, only_if_found
 use RattleLanguage.Syntax as Syn
 from RattleLanguage.Syntax use
-    IntTy, Intrinsic, Local, Operand, Ty, atomic_load, i128, i16, i32, i64, i8, local_types, u128,
+    IntTy, Intrinsic, Local, Operand, Ty, atomic_load, atomic_store, compare_exchange, fetch, swap, i128, i16, i32, i64, i8, local_types, u128,
     u16, u32, u64, u8
 from RattleLanguage.Target use x86_64
 from RattleLanguage.Types use Concrete, scalar
@@ -92,6 +92,20 @@ from RattleMiniProof.Objects.Typing use is_of_encoded
 from RattleMiniProof.Scalars use bits_of, scalar_size
 from WasmBackend.Proof.Accesses use by_size, stored_rights
 from WasmBackend.Proof.Stores use caught_up
+from RattleMiniProof.Control.Atomics.Spelling use encodes
+from RattleMiniProof.Objects.Scalars use low_is
+from WasmBackend.Proof.Reading use reads
+from WasmBackend.Proof.Homes use with_value
+from WasmBackend.Proof.Frame use HasValue, IsFrame
+from RattleFunction.Agreement use IsWellFormed
+from RattleLanguage.Options use only_if
+from Rattle.x64_refinement.specs.Lemmas.Values use holds_unit
+from RattleDenotation.Context use has_type
+from RattleDenotation.Expressions use update
+from RattleLanguage.Value use unit
+from native.List use get_elem?
+from std.Logic use inl
+use RattleMini.Operands as Operands
 from RattleMiniProof.Control.Atomics.Spelling use Spells
 from WasmBackend.Proof.Accesses use HasLoaded, has_loaded, is_hidden, mirs_are_low, mirs_are_readable
 from WasmBackend.Proof.Assigning use
@@ -637,6 +651,82 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap} {byt
             well_formed = caught.1;
           }))
 
+-- ## The value an operand gives
+
+mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap} {bytes : ℕ → ℕ}
+    (now : Poised this scope locals h bytes) where
+  pub record Given (number : Number) (v : Value) : Type 0 where
+    pub n : ℤ
+    pub is_number : number_of v ≡ some n
+    pub small : IsSmall v
+    pub can : CanComputeIn (scene_at now) number.low
+    pub is_low : value_in (scene_at now) number.low ≡ modulo n (2 ^ 64)
+    pub usable : IsUsable (PublicIn this h.memory) v
+    pub holds :
+        Holds this.context.declarations (encoding_in this h.memory) v
+          (word_bytes (value_in (scene_at now) number.low))
+
+  pub given : (operand : Operand) (number : Number) (v : Value)
+      → Operands.read this.context this.plan this.places operand ≡ some number
+      → Meaning.read this.context locals operand ≡ some v
+      → IsSmall v
+      → Given number v
+  given operand number v is_read is_value small =
+      let (n, is_number) = small_number v small in
+      let (denotes, usable) =
+        (reads (view_of now)).number operand number v n is_read is_value is_number in
+      let is_at = low_is (scene_at now) number n denotes in
+      record {
+        n = n;
+        is_number = is_number;
+        small = small;
+        can = is_at.can_compute;
+        is_low = is_at.has_value;
+        usable = usable;
+        holds =
+            subst⁻¹
+              (λ word. Holds this.context.declarations (encoding_in this h.memory) v (word_bytes word))
+              is_at.has_value
+              (holds_of_represents this.context.declarations (on_x86 this) (Described this) h.memory
+                (modulo n (2 ^ 64)) v (represents_number v n is_number usable small));
+      }
+
+  -- What MIR stores, from the operand that the command stores.
+  pub spells_given : (ty : Ty) (own : IntTy) (layout : Layout) (plain : Plain this.context ty own layout)
+      (number : Number) (v : Value) (encoded : Bytes)
+      → Given number v
+      → layout.encode 0 v ≡ some encoded
+      → Spells (encoding_in this h.memory) (byte_count plain.w) encoded
+          (value_in (scene_at now) number.low)
+  spells_given ty own layout plain number v encoded it is_encoded =
+      encodes (on_x86 this) (Described this) h.memory plain.facts
+        (value_in (scene_at now) number.low) v encoded it.holds is_encoded
+
+-- The target gets `()`, and its home keeps its bytes.
+mod _ {this : Activation} {scope : Scope this} {locals : Locals} {memory : Memory}
+    {new : ℕ → ℕ} where
+  pub with_unit : (to : Local) (ty : Ty) (home : Home) (changed : Locals)
+      → IsFrame this scope locals memory new
+      → IsWellFormed this.setting memory new
+      → get_elem? (local_types this.f) to ≡ some ty
+      → this.plan.home to ≡ some home
+      → only_if (has_type this.context unit ty) (update locals to unit) ≡ some changed
+      → IsFrame this scope changed memory new
+  with_unit to ty home changed frame well_formed listed is_home kept =
+      let (is_typed, is_update) =
+        only_if_found (has_type this.context unit ty) (update locals to unit) kept in
+      subst (λ it. IsFrame this scope it memory new) is_update
+        (with_value frame well_formed to unit new
+          (record {
+            type = ty;
+            home = home;
+            has_type_listed = listed;
+            is_home = is_home;
+            is_typed = is_typed;
+            holds = holds_unit this.context.declarations (on_x86 this) (Described this) memory _;
+          })
+          λ _. inl refl)
+
 -- ## Each atomic
 
 mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t : ℕ) where
@@ -711,3 +801,69 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
               (subst (λ o. set o (load_integer own address) ≡ some command) is_object sets)
               Goal locals h bytes rest now next values
               (are_read (Meaning.read this.context locals) [ p ] values found_values))
+
+  store_values : (to : Local) (order : Ordering) (ty : Ty) (p n : Operand) (own : IntTy)
+      (address : Word) (number : Number)
+      → bind (concrete this.context ty) as_integer ≡ some own
+      → read_word this.context this.plan this.places p ≡ some address
+      → Operands.read this.context this.plan this.places n ≡ some number
+      → (Goal : Memory → Computation → Type 0) (locals : Locals) (h : Heap) (bytes : ℕ → ℕ)
+        (rest : Flow → Computation)
+      → Poised this scope locals h bytes
+      → Then Goal h bytes (store_integer own address number) rest
+      → (values : List Value)
+      → AreRead (Meaning.read this.context locals) [ p, n ] values
+      → At target Goal h.memory
+          (run_action (intrinsic_action this.context (atomic_store order ty) values)
+            >>= Next locals to rest)
+  store_values to order ty p n own address number is_own is_word is_number Goal locals h bytes rest
+        now next [ ptr pointer, v ] are =
+      if_found target (Next locals to rest) (atomic_layout this.context ty) _ λ layout has_layout.
+        let plain = plain_found this.context (on_x86 this) ty layout own has_layout is_own in
+        if_found target (Next locals to rest) (layout.encode 0 v) _ λ encoded is_encoded.
+          atomically_at target h.memory order (AtomicOp.atomic_store encoded) pointer layout.size
+            (λ _. some unit) (Next locals to rest)
+            λ answer m' alone.
+              let it =
+                given now n number v is_number are.1.0 (plain.encodes_small v encoded is_encoded) in
+              let (same, owed) =
+                stores_owed now ty own layout plain p address pointer number encoded m' is_word are.0
+                  it.can (spells_given now ty own layout plain number v encoded it is_encoded)
+                  alone.writes in
+              let later : Heap = record { memory = m'; touched = h.touched } in
+              along target (pure-bind unit (Next locals to rest)) (
+                unless_fault target _ λ flow found.
+                  let (changed, written, same_flow) =
+                    bind_found (write this.context (local_types this.f) locals to unit) _ found in
+                  let (listed_ty, listed, kept) =
+                    bind_found (get_elem? (local_types this.f) to) _ written in
+                  let (home, is_home) = this.is_planned.has_home to listed_ty listed in
+                  along target (ap rest (sym (some-injective _ _ same_flow)))
+                    (next changed later same (record {
+                      can_run = owed.can_run;
+                      gives =
+                          with_unit to listed_ty home changed owed.gives owed.well_formed listed
+                            is_home kept;
+                      well_formed = owed.well_formed;
+                    })))
+  store_values to _ _ _ _ _ _ _ _ _ _ _ locals _ _ rest _ _ _ _ = no_action target (Next locals to rest)
+
+  pub stores_done : (to : Local) (order : Ordering) (ty : Ty) (p n : Operand) (command : Command)
+      → B.atomic cf stack_limit this.context this.plan t (atomic_store order ty) [ p, n ] to
+        ≡ some command
+      → IsDoneBy target this scope (Statement to (atomic_store order ty) [ p, n ]) command
+  unfolding WasmBackend.Bodies.atomic
+  stores_done to order ty p n command found Goal locals h bytes rest now next =
+      let (own, is_own, more) = bind_found (bind (concrete this.context ty) as_integer) _ found in
+      let (address, is_word, more2) =
+        bind_found (read_word this.context this.plan this.places p) _ more in
+      let (number, is_number, is_command) =
+        bind_found (Operands.read this.context this.plan this.places n) _ more2 in
+      regrouped target _ _ rest (
+        if_found target (Next locals to rest)
+          (traverse (Meaning.read this.context locals) [ p, n ]) _
+          λ values found_values.
+            store_values to order ty p n own address number is_own is_word is_number Goal locals h
+              bytes rest now
+              (subst (λ c. Then Goal h bytes c rest) (sym (some-injective _ _ is_command)) next)
+              values (are_read (Meaning.read this.context locals) [ p, n ] values found_values))
