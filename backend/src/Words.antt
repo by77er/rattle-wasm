@@ -9,7 +9,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
 from Rattle.assembler.specs.Machine use byte_count
 from native.Bool use eqb, leb
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from RattleLanguage.Options use ◌>>=◌
 from RattleMini.Item use Item, Places
 from RattleMini.Words use ◌⨾◌ as seq
@@ -147,6 +147,17 @@ home_access [] _ _ = in_memory
 home_access (p ∷ rest) depth w =
     cond (eqb p.depth depth && same_width p.width w) (in_local p.index)
       (cond (misses p depth (byte_count w)) (home_access rest depth w) refused)
+
+-- Each home after `p` has another local and other bytes.
+unfoldable pub apart_all : Promoted → List Promoted → Bool
+apart_all _ [] = true
+apart_all p (q ∷ rest) =
+    not (eqb p.index q.index) && misses q p.depth (byte_count p.width) && apart_all p rest
+
+-- No home is in local 0, the frame pointer's, and no two share a local or a byte.
+unfoldable pub valid : List Promoted → Bool
+valid [] = true
+valid (p ∷ rest) = not (eqb p.index 0) && apart_all p rest && valid rest
 
 -- Only an address `below` the frame pointer is known apart from the promoted homes.
 abbrev pub access : List Promoted → Word → Width → Access

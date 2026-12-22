@@ -339,7 +339,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
       → (vs : Stack)
       → Leads h m s (i32_of to ∷ vs) code (stored_state s to (byte_count w) (value frame bytes a)) vs
 
-  stores : (w : Width) (s : State) (to word : ℕ) (vs : Stack)
+  pub stores : (w : Width) (s : State) (to word : ℕ) (vs : Stack)
       → is_inside s.store.memory to (byte_count w) ≡ true
       → execute (W.store W.i64 (width_of w) 0 ⨾ done) s (i64_of word ∷ i32_of to ∷ vs)
         ≡ some (stored_state s to (byte_count w) word, vs)
@@ -349,7 +349,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
       rw (plus_zero, sizes w, inside) refl
 
   -- Every byte of the part is inside the memory.
-  inside_of : (s : State) (start count : ℕ) → 0 < count
+  pub inside_of : (s : State) (start count : ℕ) → 0 < count
       → AllIn (λ address. leb (address + 1) (s.store.memory.pages * page_size)) start count
       → is_inside s.store.memory start count ≡ true
   inside_of s start count some_bytes all =
