@@ -44,7 +44,7 @@ from RattleLanguage.Proofs.Value use fits_iff
 from RattleLanguage.Proofs.Options use only_if_found
 from RattleIntegers.Integer use pos
 from Rattle.x64_refinement.specs.Internal.Frame use an_int
-from Rattle.x64_refinement.specs.Lemmas.Values use represents_of_holds, value_size
+from Rattle.x64_refinement.specs.Lemmas.Values use represents_of_holds, scalar_size, value_size
 from RattleMini.Frames use Home
 from RattleMini.Statements.Calls use Passed, as_word
 use RattleMachine.History
@@ -897,6 +897,14 @@ mod _ (this : Activation) where
       let n_small : n < 2 ^ 64 = omega only ((fits_iff IntTy.u64 (pos n)).0 fits).1 in
       grind_qf only (is, small, n_small)
 
+mod _ (this : Activation) where
+  -- A pointer takes a word.
+  pointer_small : (memory : Memory) (q : Pointer) → value_size this.context.declarations (ptr q) ≤ 8
+  pointer_small memory q =
+      let is = scalar_size this.context.declarations (context_is_for_x86 this) (Described this) memory (ptr q)
+        (an_int IntTy.u64) refl in
+      omega only is
+
 -- ---- The code
 
 mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation)
@@ -1013,3 +1021,150 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                       (normally changed))
                     st'' (omega only (more_le, within)) is
             ])
+
+  -- What MIR does once the world answers, as the code does once the host answers.
+  mod _ {labels : ℕ → ℕ} {before : Memory} {locals : Locals} {s : State} {vs : Stack} {rest : Code}
+      {fuel : ℕ} (st : Stands this scope touched t before locals s) (within : fuel ≤ limit)
+      (to : Syn.Local) (home : Home) (is_home : this.plan.home to ≡ some home)
+      (pa pb pc : Passed) (inside : IsInside this pa × IsInside this pb × IsInside this pc)
+      (pointer : Pointer) (size ns : ℕ)
+      (is_wa : word_for this st.bytes pa ≡ pointer.address)
+      (is_wb : word_for this st.bytes pb ≡ size)
+      (is_wc : word_for this st.bytes pc ≡ ns)
+      (f : Option Pointer → Option Value)
+      (f_none : f none ≡ some (ptr null)) (f_some : (q : Pointer) → f (some q) ≡ some (ptr q)) where
+    abbrev wa : ℕ
+    wa = word_for this st.bytes pa
+
+    abbrev wb : ℕ
+    wb = word_for this st.bytes pb
+
+    abbrev wc : ℕ
+    wc = word_for this st.bytes pc
+
+    abbrev arguments : Stack
+    arguments = i64_of wc ∷ i64_of wb ∷ i64_of wa ∷ []
+
+    abbrev pushed : Code
+    pushed = all_passed cf stack_limit [ pa, pb, pc ]
+
+    abbrev Out : Outcome
+    Out = run h wasm fuel s vs ((pushed then (W.call 5 ⨾ keep cf stack_limit t home)) then rest)
+
+    abbrev next : Option Pointer → Computation
+    next answer = or_fault (f answer) >>=ᵗ k_of locals to
+
+    pushes : Leads h wasm s vs pushed s (i64_of wc ∷ i64_of wb ∷ i64_of wa ∷ vs)
+    pushes = pushes_all h wasm this helps st stack_limit [ pa, pb, pc ] (inside.0, (inside.1, (inside.2, tt))) vs
+
+    -- The host changes nothing and gives 0; MIR's world refuses, and `to` is null.
+    refused : (trace : List Event)
+        → h s.store.history 5 arguments s.store.memory
+          ≡ some (record { results = [ i64_of 0 ]; received = s.store.memory })
+        → Then labels (now_of before trace)
+            (run_action (performs (on_world (Ops.remap_pages pointer size ns)) f) >>=ᵗ k_of locals to)
+            vs rest Out
+    unfolding native.List.replicate
+    refused trace replied =
+        let reply : Reply = record { results = [ i64_of 0 ]; received = s.store.memory } in
+        let accepts : is_reply wasm (host_type remaps) s.store.memory [ i64_of 0 ] s.store.memory ≡ true =
+          grind_qf only (max_pages, st.shows.small) in
+        let s1 = answered s 5 arguments [ i64_of 0 ] s.store.memory in
+        let calls = leads_host h wasm 5 (host_type remaps) arguments vs reply is_remaps refl replied accepts in
+        let shown = shown_of {this = this} {memory = before} {touched = st.seen} st.shows in
+        let exit : HostExit this before st.bytes before s1.store 0 (ptr null) = record {
+          bytes' = st.bytes;
+          becomes = record {
+            same_addresses = λ other block found _. (block, found, refl, refl);
+            same_stack_blocks = λ _. refl;
+            same_private_bytes = λ _ _ _. refl;
+          };
+          well_formed = st.well_formed;
+          agree = st.frame.is_laid_out.in_frame.agree;
+          shown = record {
+            small = shown.small;
+            readable = shown.readable;
+            has_bytes = shown.has_bytes;
+            locals_shown = shown.locals_shown;
+          };
+          exposed_are_real = st.frame.is_laid_out.exposed_are_real;
+          locals_ready = st.frame.is_laid_out.locals_ready;
+          small = omega;
+          holds = holds_of_represents this.setting.program.declarations this.is_for_x86 (Described this)
+            before 0 (ptr null) (omega, refl, tt);
+        } in
+        remapped h wasm platform answers (Stands this scope touched t) Gives limit
+          {middle = before} {choice = none} {next = next} {answer = none}
+          (request_root pointer size ns f (k_of locals to)) refl
+          (subst (λ v. Then labels (now_of before trace) (or_fault v >>=ᵗ k_of locals to) vs rest Out)
+            (sym f_none)
+            (subst (λ tr. Then labels (now_of before trace) tr vs rest Out)
+              (sym (pure-bind (ptr null) (k_of locals to)))
+              (answering st to home is_home pushed exit (pointer_small this before null) pushes calls within)))
+
+    -- The host moves the bytes; MIR's world gives the same address, or MIR faults.
+    moves : (trace : List Event) (moved : ℕ) (received : WM.Memory)
+        → h s.store.history 5 arguments s.store.memory
+          ≡ some (record { results = [ i64_of moved ]; received = received })
+        → Fresh s.store.memory received moved wc
+        → ((i : ℕ) → i < wb → i < wc → received.bytes (moved + i) ≡ s.store.memory.bytes (wa + i))
+        → ((i : ℕ) → wb ≤ i → i < wc → received.bytes (moved + i) ≡ 0)
+        → Then labels (now_of before trace)
+            (run_action (performs (on_world (Ops.remap_pages pointer size ns)) f) >>=ᵗ k_of locals to)
+            vs rest Out
+    unfolding native.List.replicate
+    moves trace moved received replied fresh_w copied_w zeros_w =
+        let fresh : Fresh s.store.memory received moved ns =
+          subst (λ n. Fresh s.store.memory received moved n) is_wc fresh_w in
+        let copied : (i : ℕ) → i < size → i < ns
+            → received.bytes (moved + i) ≡ s.store.memory.bytes (pointer.address + i) =
+          λ i l1 l2.
+            subst (λ x. received.bytes (moved + i) ≡ s.store.memory.bytes (x + i)) is_wa
+              (copied_w i (omega only (l1, is_wb)) (omega only (l2, is_wc))) in
+        let zeros : (i : ℕ) → size ≤ i → i < ns → received.bytes (moved + i) ≡ 0 =
+          λ i l1 l2. zeros_w i (omega only (l1, is_wb)) (omega only (l2, is_wc)) in
+        let shown = shown_of {this = this} {memory = before} {touched = st.seen} st.shows in
+        let real = st.frame.is_laid_out.exposed_are_real in
+        let clear : (k : BlockId) (b : Block) (a : ℕ) → get_elem? before k ≡ some b → moved ≤ a
+            → a < moved + ns → has_address b a ≡ false =
+          λ k b a found low _.
+            by_bool (has_address b a) λ has.
+              absurd (omega only (address_in_store shown real k b a found has, fresh.past, low)) in
+        let grows : s.store.memory.pages ≤ received.pages = omega only (fresh.past, fresh.inside) in
+        let fits : moved < 2 ^ 32 = omega only (fresh.inside, fresh.small) in
+        let capped : received.pages < 65536 = omega only (fresh.small) in
+        let accepts : is_reply wasm (host_type remaps) s.store.memory [ i64_of moved ] received ≡ true =
+          grind_qf only (max_pages, grows, fits, capped) in
+        let reply : Reply = record { results = [ i64_of moved ]; received = received } in
+        let s1 = answered s 5 arguments [ i64_of moved ] received in
+        let calls = leads_host h wasm 5 (host_type remaps) arguments vs reply is_remaps refl replied accepts in
+        let lands =
+          remap_lands before pointer size ns moved fresh.not_null (omega only (fresh.at_page))
+            (omega only (fresh.inside, fresh.small)) clear in
+        elim lands [
+          | inl bad ↦
+              may_fault (R.remap_misuses {choice = some moved} (request_root pointer size ns f (k_of locals to))
+                (rw (is_x86) bad))
+          | inr (r, does, (id, old, points, old_pages, c, r0, r1, c_is)) ↦
+              let q = pointer_into (length before) moved in
+              let L : Memory =
+                later this shown real pointer size ns moved id old c points received fresh st.well_formed
+                  st.frame.is_laid_out.in_frame.agree st.frame.is_laid_out.locals_ready no_cache old_pages
+                  c_is copied zeros in
+              let exit =
+                exit_of this shown real pointer size ns moved id old c points received fresh st.well_formed
+                  st.frame.is_laid_out.in_frame.agree st.frame.is_laid_out.locals_ready no_cache old_pages
+                  c_is copied zeros s1.store refl in
+              remapped h wasm platform answers (Stands this scope touched t) Gives limit
+                {middle = r.1} {choice = some moved} {next = next} {answer = r.0}
+                (request_root pointer size ns f (k_of locals to)) (rw (is_x86) does)
+                (subst (λ m. Then labels (now_of m trace) (next r.0) vs rest Out) (sym r1)
+                  (subst (λ answer. Then labels (now_of L trace)
+                      (next answer) vs rest Out)
+                    (sym r0)
+                    (subst (λ v. Then labels (now_of L trace) (or_fault v >>=ᵗ k_of locals to) vs rest Out)
+                      (sym (f_some q))
+                      (subst (λ tr. Then labels (now_of L trace) tr vs rest Out)
+                        (sym (pure-bind (ptr q) (k_of locals to)))
+                        (answering st to home is_home pushed exit (pointer_small this before q) pushes calls within)))))
+        ]
