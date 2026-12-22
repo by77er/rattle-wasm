@@ -56,7 +56,7 @@ use Wasm.Syntax as W
 from Wasm.Syntax use Code, FloatTy, FunctionType, Instr, ValueTy, done, i64_of, int, ◌then◌, ◌⨾◌
 from WasmBackend.Words use
     Frame, Promoted, apart_all, around, as_address, command_code, fill_code, flush_code, frame_pointer, guarded, home_access,
-    in_local, in_memory, refused,
+    in_local, in_memory, refused, low_part,
     indexed_below, inside_homes, load_code, number_code, one, temporaries, valid, width_for, word_code
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_elem?, length, replicate, take
@@ -471,16 +471,26 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
           then keep temporary home)
     special _ _ = none
 
-    -- Where the word on the stack goes, for `to`'s home: as `keep` has it, but in the home's local
-    -- if it is promoted. Otherwise no promoted home may have a byte of it, and the temporary is not
-    -- one of theirs.
+    -- Where the word on the stack goes, for `to`'s home: in the home's local if it is promoted, its
+    -- low bytes as the home's width keeps them; else as `keep` has it, when no promoted home has a
+    -- byte of the 8 that it writes, and the temporary is not one of theirs.
+    abbrev pub keep_mem : Home → Option Code
+    keep_mem home = elim (home_access frame.promoted home.depth Bits64) [
+      | in_local _ ↦ none
+      | in_memory ↦ cond (indexed_below temporary frame.promoted) (some (keep temporary home)) none
+      | refused ↦ none
+    ]
+
     abbrev pub keep_in : Home → Option Code
     keep_in home = elim home.size [
       | zero ↦ some (one W.drop)
-      | suc _ ↦ elim (home_access frame.promoted home.depth Bits64) [
-          | in_local index ↦ some (one (W.local_set index))
-          | in_memory ↦ cond (indexed_below temporary frame.promoted) (some (keep temporary home)) none
-          | refused ↦ none
+      | suc m ↦ elim (width_for (suc m)) [
+          | some w ↦ elim (home_access frame.promoted home.depth w) [
+              | in_local index ↦ some (low_part w then one (W.local_set index))
+              | in_memory ↦ keep_mem home
+              | refused ↦ keep_mem home
+            ]
+          | none ↦ keep_mem home
         ]
     ]
 
@@ -639,8 +649,8 @@ is_direct frame stack_limit context plan temporary (assign to rvalue) =
 is_direct frame _ context plan temporary statement =
     is_some (Simple.simple context plan frame.places statement >>= command_code frame temporary)
 
--- Whether a body has, in a loop, a statement that is not direct and not on its way to a trap
--- (`inside` says whether the body is in a loop).
+-- Whether a body has, in an innermost loop, a statement that is not direct and not on its way to a
+-- trap (`inside` says whether the body is in an innermost loop).
 unfoldable mutual
   pub costly_body : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (inside : Bool) → Body → Bool
   costly_body _ _ _ _ _ _ skip = false
@@ -660,7 +670,7 @@ unfoldable mutual
   costly_statement frame stack_limit context plan temporary inside (block body) _ =
       costly_body frame stack_limit context plan temporary inside body
   costly_statement frame stack_limit context plan temporary _ (loop body) _ =
-      costly_body frame stack_limit context plan temporary true body
+      costly_body frame stack_limit context plan temporary (not (loops_body body)) body
   costly_statement frame stack_limit context plan temporary inside statement rest =
       inside && not (is_cold rest) && not (is_direct frame stack_limit context plan temporary statement)
 
@@ -673,7 +683,8 @@ unfoldable mutual
 
 -- Each statement that is not direct costs a store and a load of every promoted home, and the homes
 -- pay for themselves in loops: so the homes stay in the frame unless the body has loops and every
--- statement in them is direct or on its way to a trap. (A choice of the compiler: the code is
+-- statement in its innermost loops is direct or on its way to a trap. Outer loops run their
+-- statements once for many runs of an inner loop, so they may go around. (A choice of the compiler: the code is
 -- proved whichever it makes.)
 abbrev pub is_hot : Frame → (stack_limit : ℕ) → Context → Plan → (count locals : ℕ) → Body → Bool
 is_hot frame stack_limit context plan count locals body =
