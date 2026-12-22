@@ -34,6 +34,7 @@
     "RattleSep": "../../ext/rattle/rattle/logic/sep",
     "RattleTables": "../../ext/rattle/rattle/compiler/backend/abi/tables/model",
     "RattleThreads": "../../ext/rattle/rattle/compiler/backend/refinement/threads",
+    "RattleTriples": "../../ext/rattle/rattle/logic/triples",
     "RattleTrees": "../../ext/rattle/rattle/logic/semantics/trees",
     "Wasm": "../model",
     "WasmCompiler": "../compiler",

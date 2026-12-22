@@ -134,7 +134,7 @@ pub record EndsAsClaimed {κ μ} (program : Program) (main : FunctionId) (claim 
 
 -- ---- From `IsCorrect`
 
-among_calls : (table : String → Option SystemCall) (Allowed : Builtin → Type 0) (trace : List Event)
+pub among_calls : (table : String → Option SystemCall) (Allowed : Builtin → Type 0) (trace : List Event)
     → RequestsOnly table Allowed trace
     → RequestsOnly table Allowed (calls_in trace)
 among_calls _ _ [] _ = tt

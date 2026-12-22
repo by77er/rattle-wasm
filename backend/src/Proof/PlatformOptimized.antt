@@ -10,10 +10,13 @@
 -- (`carried`). A chain of the optimizer's runs carries it along (`carried_along`).
 --
 -- Rattle's x86-64 build composes the same theorem with its backend's (`Rattle.inlined.specs.
--- Lemmas.Theorem.optimized_build`); there the executable's runs are fair already. What a run of
--- the copy shows before it ends isn't carried: such a prefix is a fair run only once it is
--- extended, which can't be done constructively in general (`RattleSep.Proofs.FairRuns` finds one
--- under `¬ ¬`).
+-- Lemmas.Theorem.optimized_build`); there the executable's runs are fair already. A run of the
+-- copy that hasn't halted is a behaviour only once it is extended: to a run that halts, or else to
+-- a fair, endless one (`PlatformFairRuns.halts_or_goes_on`). Which of the two can't be decided, so
+-- what the original's run has done so far (`prefix_back`), and so `always` and the limit of a
+-- prefix (`KeepsSoFar`), hold under `¬ ¬`. Classical logic beyond that would be needed only to
+-- drop the `¬ ¬` from `¬ ¬ ∥ claim.always shown ∥₁`, where `always` is stable, as `NoIo` and
+-- `AnyIo` are.
 --
 -- `IsRewritten` is the first two fields of `Rattle.inlined.specs.Optimized.AreOptimized`, with
 -- `RattleGuarantees.Crates.link` in place of `Rattle.codegen.specs.Program.program_of` (which is
@@ -22,6 +25,7 @@
 -- which `mir_optimizer::rewrite_by` and `apply::apply` ensure of what `listing optimize` writes.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌%◌
+from Prim.Native.String use String
 from RattleBehavior.Behavior use
     Behavior, Explanation, HangingCalls, IsSafe, Shows, Source, StartsIn, Status, as_loaded,
     at_most, exited, has_aborted, has_exited, has_returned, panicked, refusals_in, status_for,
@@ -31,10 +35,12 @@ from RattleBehavior.Budget use RuntimeConfig, Usage, usage
 from RattleBehavior.Proofs.Behavior use steps_to
 from RattleBehavior.Proofs.Statics use same_steps
 from RattleDenotation.Operations use Builtin, Invocation
-from RattleDenotation.Platform use Event, calls_in, map_refused, replied, requested, spawn_refused
+from RattleDenotation.Platform use
+    Event, SystemCall, calls_in, map_refused, replied, requested, spawn_refused
 from RattleDenotation.Program use Program
 from RattleGuarantees.Crates use CrateCode, link
-from RattleGuarantees.Guarantee use Claim, main_call
+from RattleGuarantees.Guarantee use Claim, IsCorrect, main_call
+from RattleGuarantees.Limit use KeepsWithin, RequestsOnly
 from RattleGuarantees.Verified use IsVerified
 from RattleIntegers.Integer use pos
 from RattleLanguage.Limits use CompilationConfig
@@ -48,8 +54,11 @@ from RattleLinuxInputs.Inputs use Inputs, linux_loader
 from RattleMachine.Fairness use IsFair, MayHang, Run, access_count, in_calls, is_runnable, missed_writes
 from RattleMachine.History use Message
 from RattleMachine.Machine use
-    MayEnd, Outcome, Starts, State, Step, Steps, aborted, first_step, halted, no_steps,
-    pauses, returned, running, schedules, stopped, trace_of, wakes_up
+    MayEnd, MayHaveTrace, Outcome, Starts, State, Step, Steps, aborted, first_step, halted,
+    no_steps, pauses, returned, running, schedules, stopped, trace_of, wakes_up
+from RattleMachine.Proofs.Fairness use EndlessRun, as_run
+from RattleMachine.Thread use Thread
+from RattleMachine.World use World
 from RattleMirOptimizer.BlockIds use CallsIgnoreIds
 from RattleMirOptimizer.Inlined use Functions, with_functions
 from RattleMirOptimizer.Optimized use AreDerived
@@ -57,23 +66,28 @@ from RattleMirOptimizer.Proofs.BlockIds.Linux use linux_ignores_ids
 from RattleMirOptimizer.Proofs.Optimized use optimizing_composes
 from RattleMini.Index use Indices
 use RattleMini.Index as Ix
+use RattleMini.Source as MS
 from Wasm.Interpreter use Host
+use Wasm.Interpreter as I
 from Wasm.Syntax use Module
 from WasmBackend.Loading use AreIndices, no_inputs
 from WasmBackend.Program use Layout, module_of
 from WasmBackend.Proof.Host use HostContract
 from WasmBackend.Proof.PlatformEnds use
-    EndsAs, EndsAsClaimed, EndsWithin, can_show, from_correct
+    EndsAs, EndsAsClaimed, EndsWithin, among_calls, can_show, from_correct
+from WasmBackend.Proof.PlatformClaim use KeepsClaim
 use WasmBackend.Proof.PlatformClaim as C
+from WasmBackend.Proof.PlatformFairRuns use halts_or_goes_on
 use WasmBackend.Proof.PlatformLoader as L
 use WasmBackend.Proof.PlatformSafety as S
 from WasmBackend.Proof.PlatformSafety use same_parts
 from native.Bool use leb
 from std.Bool use Bool, cond, false, false≢true, true
 from std.List use List, [], ◌++◌, ◌∷◌
-from std.Logic use Lift, ∥∥₁_elim, ∥∥₁_map, ∥∥₁_prop
+from std.HLevel use ⊥_prop
+from std.Logic use Lift, inl, inr, ∥∥₁_elim, ∥∥₁_map, ∥∥₁_prop, ◌⊎◌
 from std.Option use Option, none, some
-from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- The setting
 
@@ -137,6 +151,15 @@ mod _ {program : Program} where
   quiet_after (no_steps _) (suc _) _ = refl
   quiet_after (first_step _ _) zero never = absurd (omega only never)
   quiet_after (first_step _ more) (suc time) late = quiet_after more time (omega only late)
+
+  abbrev pub joined : {a b c : State} → Steps program a b → Steps program b c → Steps program a c
+  joined (no_steps _) rest = rest
+  joined (first_step step more) rest = first_step step (joined more rest)
+
+  pub at_joint : {a b c : State} (so_far : Steps program a b) (rest : Steps program b c)
+      → at (joined so_far rest) (length_of so_far) ≡ b
+  at_joint (no_steps _) _ = refl
+  at_joint (first_step _ more) rest = at_joint more rest
 
   -- A program that has halted stays so.
   pub stays : {a b : State} → Steps program a b → HasHalted a → a ≡ b
@@ -234,6 +257,39 @@ mod _ (config : RuntimeConfig) {program : Program} {a : State} {outcome : Outcom
         λ most. omega only (fewer (at_most most) (takes_at_most config most) (trace_of (at steps time))));
   }
 
+-- ---- A run that goes on
+
+mod _ (config : RuntimeConfig) {program : Program} (it : EndlessRun program) where
+  -- What the run shows: it runs, with the requests and replies so far.
+  abbrev pub going : Behavior
+  going time = record {
+    status = B.running;
+    trace = calls_in (it.world time).trace;
+    ledger = record {
+      asked = usage config (as_run it) time;
+      refused_maps = λ has_size. refusals_in has_size (λ _. true) (it.world time).trace;
+      refused_threads = 0;
+    };
+  }
+
+  pub explained_going : (main : Invocation) (may_hang : HangingCalls)
+      → StartsIn (given program main config) (running (it.threads 0) (it.world 0))
+      → IsFair (in_calls may_hang) (as_run it)
+      → Explanation (given program main config) may_hang going
+  explained_going main may_hang starts fair = record {
+    run = as_run it;
+    starts = starts;
+    is_fair = fair;
+    clock = λ time. time;
+    never_goes_back = λ time. omega;
+    never_stops = λ target. (target, omega);
+    explains = λ time. (
+        Shows.is_running,
+        asks_self config (running (it.threads time) (it.world time)) (usage config (as_run it) time),
+        λ has_size. fewer has_size (λ _. false) (it.world time).trace,
+        λ most. omega only (fewer (at_most most) (takes_at_most config most) (it.world time).trace));
+  }
+
 -- ---- Statuses
 
 abbrev IsDone : Status → Type 0
@@ -260,6 +316,23 @@ halted_of (Shows.is_deadlocked _) never = absurd never
 halted_of (has_aborted {kind} {trace}) _ = (aborted kind, trace, refl)
 halted_of (has_returned {code} {trace}) _ = (returned (int u8 (pos code)), trace, refl)
 halted_of (has_exited trace id last _) _ = (stopped, trace ++ [ requested id last ], refl)
+
+not_running : (kind : AbortKind) → status_for kind ≡ B.running → ⊥
+not_running user_abort never = absurd (cc only never)
+not_running stack_overflow never = absurd (cc only never)
+not_running heap_overflow never = absurd (cc only never)
+not_running type_overflow never = absurd (cc only never)
+not_running table_overflow never = absurd (cc only never)
+
+-- What shows that it runs is a running state, with its requests and replies.
+running_of : {state : State} {status : Status} {shown : List Event}
+    → Shows state status shown → status ≡ B.running
+    → (threads : List Thread) × (w : World) × (state ≡ running threads w) × (shown ≡ calls_in w.trace)
+running_of (Shows.is_running {threads} {world}) _ = (threads, world, refl, refl)
+running_of (Shows.is_deadlocked _) never = absurd (cc only never)
+running_of (has_aborted {kind}) never = absurd (not_running kind never)
+running_of has_returned never = absurd (cc only never)
+running_of (has_exited _ _ _ _) never = absurd (cc only never)
 
 only_user : (kind : AbortKind) → status_for kind ≡ panicked → kind ≡ user_abort
 only_user user_abort _ = refl
@@ -340,6 +413,12 @@ from_verdict _ (Shows.is_deadlocked never) _ = absurd never
 
 -- ---- One run of the optimizer
 
+-- A run of the loaded program gets here.
+abbrev pub Reaches : Program → FunctionId → State → Type 0
+Reaches program main last =
+    (first : State) × Starts (as_loaded launched program) (main_call main) first
+    × Steps (as_loaded launched program) first last
+
 mod _ {κ μ} (old : Program) (functions : Functions) (main : FunctionId) {claim : Claim {κ, μ}}
     (passes : AreDerived old functions) (ignores : CallsIgnoreIds old.system_calls)
     (before : EndsAsClaimed (as_loaded launched old) main claim) where
@@ -379,6 +458,47 @@ mod _ {κ μ} (old : Program) (functions : Functions) (main : FunctionId) {claim
           (was.run.state 0, was.starts,
             subst (Steps (as_loaded launched old) (was.run.state 0)) is_halted
               (same_steps old (as_loaded launched old).statics (steps_to was.run (was.clock k)))))
+
+  -- What a run of the copy has done so far, without halting, a run of the original may have done
+  -- too. The copy's run halts from there, or goes on fairly; either is a behaviour that the
+  -- original allows. Since which one can't be decided, this holds under `¬ ¬`.
+  pub prefix_back : {threads : List Thread} {w : World}
+      → Reaches new main (running threads w)
+      → ¬ (¬ ∥ ((threads' : List Thread) × (w' : World) × Reaches old main (running threads' w')
+          × (calls_in w'.trace ≡ calls_in w.trace)) ∥₁)
+  prefix_back {threads} {w} (first, starts, steps) refuted =
+      let unloaded : Steps new first (running threads w) =
+        same_steps (as_loaded launched new) new.statics steps in
+      let composes =
+        optimizing_composes launched old functions (main_call main) passes (λ _. refl) ignores
+          safe_before in
+      let found = λ (b : Behavior) (k : ℕ) (is_running : (b k).status ≡ B.running)
+          (is_shown : (b k).trace ≡ calls_in w.trace)
+          (why : Explanation (given new (main_call main) launched) (λ _ _. true) b).
+        ∥∥₁_elim (composes.1 (λ _ _. true) b ∣ why ∣₁) ⊥_prop λ was.
+          let (threads', w', is_state, shown) = running_of (was.explains k).0 is_running in
+          refuted ∣ (threads', w',
+            (was.run.state 0, was.starts,
+              subst (Steps (as_loaded launched old) (was.run.state 0)) is_state
+                (same_steps old (as_loaded launched old).statics (steps_to was.run (was.clock k)))),
+            sym shown ∙ is_shown) ∣₁ in
+      halts_or_goes_on new unloaded λ either. elim either [
+        | inl halts ↦
+            let (how, events, rest) = halts in
+            let whole = joined unloaded rest in
+            ∥∥₁_elim (composes.0 how events (first, starts, whole)) ⊥_prop λ (status, shown, last).
+              let joint = at_joint unloaded rest in
+              found (behavior launched whole status shown) (length_of unloaded)
+                (ap (status_at launched whole status shown) joint)
+                (ap (shown_at launched whole status shown) joint)
+                (explained launched whole status shown (main_call main) (λ _ _. true) starts last)
+        | inr goes ↦
+            found (going launched goes.run) goes.time refl
+              (ap (λ (s : State). calls_in (trace_of s)) goes.there)
+              (explained_going launched goes.run (main_call main) (λ _ _. true)
+                (subst (Starts (as_loaded launched new) (main_call main)) goes.starts starts)
+                goes.fair)
+      ]
 
   limit : (limit : Option (Builtin → Type 0))
       → EndsWithin (as_loaded launched old) (main_call main) limit
@@ -449,13 +569,137 @@ starts_back (as_written _) it = it
 starts_back {main = main} {first = first} (rewritten {old = old} {middle = middle} one rest) it =
     subst (λ p. Starts (as_loaded launched p) main first) one.same_rest (starts_back rest it)
 
+-- What the copy's run has done so far, the original's may have done.
+pub prefix_along {κ μ} : {old new : Program} {main : FunctionId} {claim : Claim {κ, μ}}
+    {threads : List Thread} {w : World}
+    → AreRewritten old new
+    → CallsIgnoreIds old.system_calls
+    → EndsAsClaimed (as_loaded launched old) main claim
+    → Reaches new main (running threads w)
+    → ¬ (¬ ∥ ((threads' : List Thread) × (w' : World) × Reaches old main (running threads' w')
+        × (calls_in w'.trace ≡ calls_in w.trace)) ∥₁)
+prefix_along {threads = threads} {w = w} (as_written _) _ _ reach refuted =
+    refuted ∣ (threads, w, reach, refl) ∣₁
+prefix_along {old} {main = main} {claim = claim} (rewritten {middle = middle} one rest) ignores it reach
+      refuted =
+    let here =
+      subst (λ p. EndsAsClaimed (as_loaded launched p) main claim) (sym one.same_rest)
+        (carried old middle.functions main one.passes ignores it) in
+    prefix_along rest (subst (λ (p : Program). CallsIgnoreIds p.system_calls) (sym one.same_rest) ignores)
+      here reach λ found. ∥∥₁_elim found ⊥_prop λ (threads', w', reach', same).
+        prefix_back old middle.functions main one.passes ignores it
+          (subst (λ p. Reaches p main (running threads' w')) one.same_rest reach')
+          λ found'. ∥∥₁_elim found' ⊥_prop λ (threads'', w'', reach'', same').
+            refuted ∣ (threads'', w'', reach'', same' ∙ same) ∣₁
+
+-- The optimizer leaves the table of system calls as it is.
+same_calls : {old new : Program} → AreRewritten old new → new.system_calls ≡ old.system_calls
+same_calls (as_written _) = refl
+same_calls (rewritten one rest) = same_calls rest ∙ ap (λ (p : Program). p.system_calls) one.same_rest
+
+-- ---- What runs so far keep
+
+-- The requests that a limit allows.
+abbrev pub KeepsLimit :
+    (table : String → Option SystemCall) → Option (Builtin → Type 0) → List Event → Type 0
+KeepsLimit _ none _ = Unit {0}
+KeepsLimit table (some Allowed) shown =
+    (may : Builtin → Bool)
+    → ((operation : Builtin) → Allowed operation → may operation ≡ true)
+    → ∥ RequestsOnly table (λ operation. may operation ≡ true) shown ∥₁
+
+-- What a run has shown so far keeps `always` and the limit: of a run that has halted, for what it
+-- shows, and of one that hasn't, under `¬ ¬`.
+abbrev pub KeepsSoFar {κ μ} : (table : String → Option SystemCall) → Claim {κ, μ} → State → Type κ
+KeepsSoFar table claim (running _ w) =
+    ¬ (¬ (∥ claim.always (calls_in w.trace) ∥₁ × KeepsLimit table claim.limit (calls_in w.trace)))
+KeepsSoFar table claim (halted outcome trace) =
+    (status : Status) (shown : List Event) → Shows (halted outcome trace) status shown
+    → ∥ claim.always shown ∥₁ × KeepsLimit table claim.limit shown
+
+limit_had : (program : Program) (main : Invocation) (limit : Option (Builtin → Type 0))
+    (trace : List Event)
+    → KeepsWithin program main limit → MayHaveTrace program main trace
+    → KeepsLimit program.system_calls limit (calls_in trace)
+limit_had _ _ none _ _ _ = tt
+limit_had program _ (some _) trace within had = λ may passes.
+    ∥∥₁_map ((within may passes).requests trace had) (among_calls program.system_calls _ trace)
+
+limit_ended : (program : Program) (main : Invocation) (limit : Option (Builtin → Type 0))
+    {outcome : Outcome} {trace : List Event} {status : Status} {shown : List Event}
+    → EndsWithin program main limit → MayEnd program main outcome trace
+    → Shows (halted outcome trace) status shown
+    → KeepsLimit program.system_calls limit shown
+limit_ended _ _ none _ _ _ = tt
+limit_ended _ _ (some _) within ends shows = λ may passes. (within may passes).requests ends shows
+
+-- Of a run that has halted, `EndsAsClaimed` says it.
+ended_keeps {κ μ} : {program : Program} {main : FunctionId} {claim : Claim {κ, μ}} {first : State}
+    {outcome : Outcome} {trace : List Event}
+    → EndsAsClaimed program main claim → Starts program (main_call main) first
+    → Steps program first (halted outcome trace)
+    → KeepsSoFar program.system_calls claim (halted outcome trace)
+ended_keeps {program} {main} {claim} {first} correct starts steps _ _ shows =
+    (correct.always (first, starts, steps) shows,
+      limit_ended program (main_call main) claim.limit correct.keeps_limit (first, starts, steps) shows)
+
+-- Of a run of the copy that hasn't halted, what `IsCorrect` says of the original's.
+running_keeps {κ μ} : {old new : Program} {main : FunctionId} {claim : Claim {κ, μ}}
+    {threads : List Thread} {w : World}
+    → IsCorrect (as_loaded launched old) main claim
+    → AreRewritten old new → CallsIgnoreIds old.system_calls
+    → Reaches new main (running threads w)
+    → KeepsSoFar old.system_calls claim (running threads w)
+running_keeps {old} {main = main} {claim = claim} correct runs ignores reach refuted =
+    prefix_along runs ignores (from_correct correct) reach λ found.
+      ∥∥₁_elim found ⊥_prop λ (threads', w', (first, starts, steps), same).
+        let had : MayHaveTrace (as_loaded launched old) (main_call main) w'.trace =
+          (first, running threads' w', starts, steps, refl) in
+        refuted (
+          subst (λ shown. ∥ claim.always shown ∥₁) same (correct.always w'.trace had),
+          subst (KeepsLimit old.system_calls claim.limit) same
+            (limit_had (as_loaded launched old) (main_call main) claim.limit w'.trace
+              correct.keeps_limit had))
+
+-- Whatever a run of the copy has done so far keeps the original's claim.
+pub keeps_so_far {κ μ} : {old new : Program} {main : FunctionId} {claim : Claim {κ, μ}}
+    → IsCorrect (as_loaded launched old) main claim
+    → AreRewritten old new → CallsIgnoreIds old.system_calls
+    → (first last : State) → Starts (as_loaded launched new) (main_call main) first
+    → Steps (as_loaded launched new) first last
+    → KeepsSoFar new.system_calls claim last
+keeps_so_far {claim = claim} correct runs ignores first (running threads w) starts steps =
+    subst (λ table. KeepsSoFar table claim (running threads w)) (sym (same_calls runs))
+      (running_keeps correct runs ignores (first, starts, steps))
+keeps_so_far correct runs ignores _ (halted _ _) starts steps =
+    ended_keeps (carried_along runs ignores (from_correct correct)) starts steps
+
 -- ---- The claim
+
+mod _ (source : MS.Source) (layout : Layout) (m : Module) (is_module : module_of source layout ≡ some m)
+    (h : Host) (is_for_x86 : source.declarations.target ≡ x86_64)
+    where
+  -- Where MIR's run had got to when the fuel ran out.
+  abbrev pub ran_to : {o : I.Outcome} → S.RunsOut source layout m is_module h is_for_x86 o → State
+  ran_to out = out.3.1
+
+  -- What `C.WasmKeeps` says, and of a run that runs out of fuel, that what MIR's run had done so
+  -- far keeps the claim.
+  abbrev pub WasmKeepsSoFar {κ μ} : Claim {κ, μ} → I.Outcome → Type (κ ⊔ μ)
+  WasmKeepsSoFar claim o =
+      ((out : S.RunsOut source layout m is_module h is_for_x86 o)
+        × KeepsSoFar (C.program source layout m is_module h is_for_x86).system_calls claim (ran_to out))
+      ⊎ ∥ ((status : Status) × (shown : List Event)
+          × C.WasmShows source layout m is_module h is_for_x86 o status shown
+          × KeepsClaim (C.program source layout m is_module h is_for_x86).system_calls claim status shown) ∥₁
 
 -- A module that the backend builds from optimized crates keeps the claim that is verified of the
 -- crates as written, for no inputs, with any host that keeps the contract: each run of its entry
--- ends showing a status and a trace that keep the claim, or runs out of fuel. The optimized
--- crates link to the program that runs of Rattle's MIR optimizer make of the original's
--- (`AreRewritten`), and the build's indices are theirs (`AreIndices`, which the build checks).
+-- ends showing a status and a trace that keep the claim, or runs out of fuel, and then what MIR's
+-- run had done so far keeps `always` and the limit (`KeepsSoFar`; under `¬ ¬` if it hadn't
+-- halted). The optimized crates link to the program that runs of Rattle's MIR optimizer make of
+-- the original's (`AreRewritten`), and the build's indices are theirs (`AreIndices`, which the
+-- build checks).
 pub module_meets_claim_optimized {κ μ} :
     {limits : CompilationConfig} {old new : List CrateCode} {it : Indices} {main : FunctionId}
     {claim : Inputs → Claim {κ, μ}}
@@ -465,10 +709,10 @@ pub module_meets_claim_optimized {κ μ} :
     → AreIndices limits new it main layout.statics
     → (h : Host) → HostContract h (S.setting (Ix.source_of limits it main) layout m is_module h refl)
     → (fuel : ℕ)
-    → C.WasmKeeps (Ix.source_of limits it main) layout m is_module h refl (claim no_inputs)
+    → WasmKeepsSoFar (Ix.source_of limits it main) layout m is_module h refl (claim no_inputs)
         (S.runs (Ix.source_of limits it main) layout m is_module h refl fuel)
 module_meets_claim_optimized {limits = limits} {old = old} {new = new} {it = it} {main = main}
-      {claim = claim} verified runs layout m is_module are h =
+      {claim = claim} verified runs layout m is_module are h contract fuel =
     let (first, starts) = (L.starts_here limits new it main layout m is_module h are).starts in
     let correct =
       verified.correct.given no_inputs (record {
@@ -477,7 +721,18 @@ module_meets_claim_optimized {limits = limits} {old = old} {new = new} {it = it}
       }) in
     let carried_here =
       carried_along runs linux_ignores_ids (from_correct correct) in
-    C.wasm_keeps_claim (Ix.source_of limits it main) layout m is_module h refl
-      (subst (λ (p : Program). EndsAsClaimed p main (claim no_inputs))
-        (sym (L.setting_is_linked limits new it main layout m is_module h are))
-        carried_here)
+    let linked = L.setting_is_linked limits new it main layout m is_module h are in
+    let so_far =
+      subst
+        (λ (p : Program).
+          (first last : State) → Starts p (main_call main) first → Steps p first last
+          → KeepsSoFar p.system_calls (claim no_inputs) last)
+        (sym linked) (keeps_so_far correct runs linux_ignores_ids) in
+    elim (C.wasm_keeps_claim (Ix.source_of limits it main) layout m is_module h refl
+        (subst (λ (p : Program). EndsAsClaimed p main (claim no_inputs)) (sym linked) carried_here)
+        contract fuel) [
+      | inl out ↦
+          let (_, _, _, (first', last, starts', steps', _), _) = out in
+          inl (out, so_far first' last starts' steps')
+      | inr shown ↦ inr shown
+    ]
