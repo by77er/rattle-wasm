@@ -67,6 +67,7 @@ pub mod Vectors
 pub mod FloatOps
 pub mod Atomics
 pub mod Remaps
+pub mod Maps
 pub mod Specials
 pub mod Whole
 pub mod Theorem
