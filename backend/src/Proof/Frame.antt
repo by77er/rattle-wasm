@@ -13,7 +13,7 @@ from Rattle.x64_refinement.specs.Convention use Holds, bytes_from
 from RattleDenotation.Context use Context, has_type
 from RattleDenotation.Denotation use can_start
 from RattleDenotation.Expressions use Locals
-from RattleFunction.Agreement use Encodes, IsPublic
+from RattleFunction.Agreement use Encodes, IsPublic, IsWellFormed
 use RattleFunction.Frames as Stack
 from RattleFunction.Operations use is_readable, is_writable
 from RattleFunction.Processor use Encoding, Setting
@@ -59,6 +59,7 @@ pub record Activation : Type 1 where
   -- The frame is below the caller's, and above the stack's start.
   pub has_room : setting.stack.start + plan.size ≤ pointer
   pub is_below : pointer + 16 ≤ start.top
+  pub is_inside : start.top ≤ end_of setting.stack
 
 mod _ (this : Activation) where
   abbrev pub frame_pointer : ℕ
@@ -85,14 +86,13 @@ mod _ (this : Activation) where
   HoldsAt memory bytes address value =
       Holds this.context.declarations (encoding_in memory) value (bytes_from address bytes)
 
-  -- What a command may touch: what MIR may, but not the frame's own words.
+  -- What a command may touch: what MIR may, but not where the frame keeps the image's address.
   abbrev pub rights_in : Heap → Rights
   rights_in h = record {
     may_read = λ address. is_readable this.setting h.memory h.touched address;
     may_write = λ address.
         is_writable this.setting h.memory h.touched address
-        && not (in_range (range (frame_pointer - image_depth) 8) address)
-        && not (in_range (range (frame_pointer - result_depth) 8) address);
+        && not (in_range (range (frame_pointer - image_depth) 8) address);
   }
 
   -- What the enclosing statements have taken: MIR's blocks, between the homes and `top`.
@@ -139,11 +139,13 @@ mod _ (this : Activation) where
   }
 
   -- A WebAssembly state stands for MIR's memory and locals: some bytes hold the frame, and the state
-  -- shows them, with room for the temporaries from `t` on. `touched` is MIR's history of accesses.
+  -- shows them, with room for the temporaries from `t` on. Its memory and bytes are well formed, as
+  -- Rattle's machine has it. `touched` is MIR's history of accesses.
   pub record Stands (scope : Scope) (touched : List History.Access) (t : ℕ)
       (memory : Memory) (locals : Locals) (s : State) : Type 0 where
     pub bytes : ℕ → ℕ
-    pub are_bytes : (address : ℕ) → bytes address < 256
+    pub well_formed : IsWellFormed this.setting memory bytes
     pub frame : IsFrame scope locals memory bytes
-    pub shows : Shows (scene_of (record { memory = memory; touched = touched }) bytes are_bytes) s
+    pub shows :
+        Shows (scene_of (record { memory = memory; touched = touched }) bytes well_formed.has_bytes) s
     pub room : Room t s
