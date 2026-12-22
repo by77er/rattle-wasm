@@ -4,18 +4,18 @@
 -- puts the callees' code after the six imports and the three helpers. So the callee that the frame
 -- places at `index` has its code at `first_own + index`, which is what `Functions` takes as `placed`.
 
-from Prim.Native.Nat use max, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
 from RattleMini.Chunks use total
 from RattleMini.Control use round_up
 from RattleFunction.Proofs.Blocks use by_test
-from RattleLanguage.Options use bind, only_if
+from RattleLanguage.Options use all, bind, only_if
 from RattleLanguage.Proofs.Options use bind_found, only_if_found
 from WasmBackend.Proof.Storage use rounds_up
 from RattleLanguage.Syntax use StaticId
 from RattleLanguage.Value use Callee
-from RattleMini.Item use Item, function_item
+from RattleMini.Item use Item, function_item, static_item
 from RattleMini.Linker.Directory use hash, same_item
-from RattleMini.Program use anywhere
+from RattleMini.Program use anywhere, are_distinct
 from RattleMini.Source use Source
 from RattleMiniProof.Link.Directory use same_item-eq
 use Wasm.Syntax as W
@@ -29,7 +29,7 @@ from std.List use ◌++◌
 from WasmBackend.Words use Frame
 from WasmBackend.Program use
     Layout, Tree, datum_of, find, frame_for, functions_of, insert, laid, leaf, module_of, node,
-    numbered, places_in, stack_bottom, data_bytes, image
+    numbered, page, places_in, stack_bottom, data_bytes, has_static, image
 from native.Bool use eqb, ltb
 from native.List use get_elem?, length
 from std.Bool use Bool, false, true, ◌&&◌
@@ -37,6 +37,10 @@ from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Listed : Source → Layout → Tree → Bool
+Listed source layout tree =
+    all (has_static source (places_in tree)) layout.statics && are_distinct layout.statics
 
 pub both_true : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
 both_true true true _ = (refl, refl)
@@ -154,8 +158,10 @@ placed source layout m is_module =
       bind_found (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf)) _ is_module in
     let (_, _, r1) =
       bind_found (only_if (ltb (image + found.1 + length layout.callees + 8) (2 ^ 31)) tt) _ r1 in
+    let (_, _, r1) = bind_found (only_if (Listed source layout found.0) tt) _ r1 in
     let (bytes, _, r2) =
       bind_found (data_bytes source layout.statics (places_in found.0) 0 layout.datums) _ r1 in
+    let (_, _, r2) = bind_found (only_if (ltb (image + length bytes + 8) (2 ^ 31)) tt) _ r2 in
     let is_m = some-injective _ _ r2 in
     (found.0, found.1, is_laid, λ c index at.
       let (j, is_index, is_j) = from_numbered c index
@@ -189,8 +195,10 @@ module_helps h source layout m is_module =
       bind_found (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf)) _ is_module in
     let (_, _, r1) =
       bind_found (only_if (ltb (image + found.1 + length layout.callees + 8) (2 ^ 31)) tt) _ r1 in
+    let (_, _, r1) = bind_found (only_if (Listed source layout found.0) tt) _ r1 in
     let (bytes, _, r2) =
       bind_found (data_bytes source layout.statics (places_in found.0) 0 layout.datums) _ r1 in
+    let (_, _, r2) = bind_found (only_if (ltb (image + length bytes + 8) (2 ^ 31)) tt) _ r2 in
     subst (Helps h) (some-injective _ _ r2) (helps_of h _ refl refl refl)
 
 -- ---- Where the places are
@@ -288,8 +296,10 @@ at_index source layout m is_module =
       bind_found (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf)) _ is_module in
     let (_, _, r1) =
       bind_found (only_if (ltb (image + found.1 + length layout.callees + 8) (2 ^ 31)) tt) _ r1 in
+    let (_, _, r1) = bind_found (only_if (Listed source layout found.0) tt) _ r1 in
     let (bytes, _, r2) =
       bind_found (data_bytes source layout.statics (places_in found.0) 0 layout.datums) _ r1 in
+    let (_, _, r2) = bind_found (only_if (ltb (image + length bytes + 8) (2 ^ 31)) tt) _ r2 in
     let is_m = some-injective _ _ r2 in
     (found.0, found.1, is_laid, λ j c is_j.
       let nine : first_own + j ≡ suc (suc (suc (suc (suc (suc (suc (suc (suc j)))))))) =
@@ -312,3 +322,112 @@ pub one_tree : {source : Source} {layout : Layout} {tree tree' : Tree} {end end'
 one_tree first second =
     let same = some-injective _ _ (sym first ∙ second) in
     (ap (λ (pair : Tree × ℕ). pair.0) same, ap (λ (pair : Tree × ℕ). pair.1) same)
+
+-- The statics that MIR makes blocks for are the listed ones, each placed once.
+pub listing : (source : Source) (layout : Layout) (m : Module) → module_of source layout ≡ some m
+    → (tree : Tree) × (end : ℕ)
+      × (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf) ≡ some (tree, end))
+      × (Listed source layout tree ≡ true)
+unfolding module_of
+listing source layout m is_module =
+    let (found, is_laid, r1) =
+      bind_found (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf)) _ is_module in
+    let (_, _, r1) =
+      bind_found (only_if (ltb (image + found.1 + length layout.callees + 8) (2 ^ 31)) tt) _ r1 in
+    let (_, passes, _) = bind_found (only_if (Listed source layout found.0) tt) _ r1 in
+    (found.0, found.1, is_laid, (only_if_found _ tt passes).0)
+
+-- An item that the data puts somewhere is among the datums.
+pub laid_from : (source : Source) (statics : List StaticId) (offset : ℕ) (items : List Item)
+    (t t' : Tree) (end : ℕ)
+    → laid source statics offset items t ≡ some (t', end)
+    → (i : Item) (q : ℕ) → find t' (hash i) i ≡ some q
+    → ((j : ℕ) × (get_elem? items j ≡ some i)) ⊎ (find t (hash i) i ≡ some q)
+unfolding laid
+laid_from _ _ _ [] t t' _ is i q found =
+    let same : t ≡ t' = ap (λ (pair : Tree × ℕ). pair.0) (some-injective _ _ is) in
+    inr (subst (λ x. find x (hash i) i ≡ some q) (sym same) found)
+laid_from source statics offset (item ∷ rest) t t' end is i q found =
+    let (it, _, rest_is) = bind_found (datum_of source statics anywhere item) _ is in
+    elim (laid_from source statics (round_up offset (max it.align 1) + total it.chunks) rest _ t' end
+        rest_is i q found) [
+      | inl (j, at) ↦ inl (suc j, at)
+      | inr earlier ↦ elim (find_insert _ item _ t _ i q earlier) [
+          | inl (same, _) ↦ inl (0, ap some same)
+          | inr before ↦ inr before
+        ]
+    ]
+
+abbrev pub is_function : Item → Bool
+is_function (function_item _) = true
+is_function _ = false
+
+-- Numbering puts only functions.
+pub numbered_only : (start : ℕ) (callees : List Callee) (t : Tree) (i : Item) (q : ℕ)
+    → find (numbered start callees t) (hash i) i ≡ some q
+    → (is_function i ≡ true) ⊎ (find t (hash i) i ≡ some q)
+unfolding numbered
+numbered_only _ [] _ _ _ found = inr found
+numbered_only start (first ∷ rest) t i q found =
+    elim (numbered_only (suc start) rest _ i q found) [
+      | inl is ↦ inl is
+      | inr earlier ↦ elim (find_insert _ (function_item first) start t _ i q earlier) [
+          | inl (same, _) ↦ inl (ap is_function (sym same))
+          | inr before ↦ inr before
+        ]
+    ]
+
+-- A placed static is among the datums.
+pub static_from : (source : Source) (layout : Layout) (tree : Tree) (end : ℕ)
+    → laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf) ≡ some (tree, end)
+    → (id : StaticId) (offset : ℕ) → places_in tree (static_item id) ≡ some offset
+    → (j : ℕ) × (get_elem? layout.datums j ≡ some (static_item id))
+unfolding find
+static_from source layout tree end is_laid id offset found =
+    elim (laid_from source layout.statics 0 layout.datums _ tree end is_laid (static_item id) offset
+        found) [
+      | inl it ↦ it
+      | inr earlier ↦ elim (numbered_only 0 layout.callees leaf (static_item id) offset earlier) [
+          | inl never ↦ absurd (cc only never)
+          | inr nothing ↦ absurd (none-ne-some offset nothing)
+        ]
+    ]
+
+-- Any placed item but a function is among the datums.
+pub item_from : (source : Source) (layout : Layout) (tree : Tree) (end : ℕ)
+    → laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf) ≡ some (tree, end)
+    → (item : Item) (offset : ℕ) → is_function item ≡ false → places_in tree item ≡ some offset
+    → (j : ℕ) × (get_elem? layout.datums j ≡ some item)
+unfolding find
+item_from source layout tree end is_laid item offset not_function found =
+    elim (laid_from source layout.statics 0 layout.datums _ tree end is_laid item offset found) [
+      | inl it ↦ it
+      | inr earlier ↦ elim (numbered_only 0 layout.callees leaf item offset earlier) [
+          | inl is ↦ absurd (grind_qf only (is, not_function))
+          | inr nothing ↦ absurd (none-ne-some offset nothing)
+        ]
+    ]
+
+-- The data segment, and the pages that hold it.
+pub segment_of : (source : Source) (layout : Layout) (m : Module) → module_of source layout ≡ some m
+    → (tree : Tree) × (end : ℕ)
+      × (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf) ≡ some (tree, end))
+      × (bytes : List ℕ)
+      × (data_bytes source layout.statics (places_in tree) 0 layout.datums ≡ some bytes)
+      × (image + length bytes + 8 < 2 ^ 31)
+      × (m.data_segments ≡ [ record { start = image; contents = bytes } ])
+      × (m.pages ≡ (image + length bytes) / page + 2)
+unfolding module_of
+segment_of source layout m is_module =
+    let (found, is_laid, r1) =
+      bind_found (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf)) _ is_module in
+    let (_, _, r1) =
+      bind_found (only_if (ltb (image + found.1 + length layout.callees + 8) (2 ^ 31)) tt) _ r1 in
+    let (_, _, r1) = bind_found (only_if (Listed source layout found.0) tt) _ r1 in
+    let (bytes, has_bytes, r2) =
+      bind_found (data_bytes source layout.statics (places_in found.0) 0 layout.datums) _ r1 in
+    let (_, passes, r2) = bind_found (only_if (ltb (image + length bytes + 8) (2 ^ 31)) tt) _ r2 in
+    let is_m = some-injective _ _ r2 in
+    (found.0, found.1, is_laid, bytes, has_bytes, grind_qf only (only_if_found _ tt passes).0,
+      ap (λ (it : Module). it.data_segments) (sym is_m),
+      ap (λ (it : Module). it.pages) (sym is_m))

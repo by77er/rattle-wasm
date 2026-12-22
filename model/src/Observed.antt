@@ -14,6 +14,7 @@ from native.Bool use leb, ltb
 from std.Bool use cond, ◌&&◌
 from std.List use List, [], reverse, ◌++◌, ◌∷◌
 from std.Option use none, some
+from std.Path use ap, refl, ◌≡◌
 
 pub bits_in : Value → ℕ
 bits_in (i32_of n) = n
@@ -52,6 +53,19 @@ initial m = record {
   globals = m.globals;
   history = [];
 }
+
+-- A module with one data segment starts with its bytes there, and zeros elsewhere.
+pub initial_bytes : (m : Module) (start : ℕ) (contents : List ℕ)
+    → m.data_segments ≡ [ record { start = start; contents = contents } ]
+    → (a : ℕ)
+    → (initial m).memory.bytes a
+      ≡ cond (leb start a && ltb a (start + length contents)) (get_or contents (a - start) 0) 0
+unfolding initial with_segments
+initial_bytes m start contents one a = ap (λ segments. with_segments (λ _. 0) segments a) one
+
+pub initial_pages : (m : Module) → (initial m).memory.pages ≡ m.pages
+unfolding initial
+initial_pages _ = refl
 
 -- A host for tests. It answers with numbers made from how often it was asked and from what it was
 -- given, and writes a byte. The test does the same in JavaScript.

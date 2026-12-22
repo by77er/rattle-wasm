@@ -48,4 +48,10 @@ pub mod Accesses
 pub mod Callees
 pub mod Tables
 pub mod Linking
+pub mod Segment
+pub mod Starting
+pub mod Emitted
+pub mod Launching
+pub mod Held
 pub mod Whole
+pub mod Theorem
