@@ -2,19 +2,21 @@
 --
 -- After the first-stage compiler's `WasmCompiler.Reaches` (this repository), with the rules that the
 -- backend needs besides: a reservation goes on, or aborts as Rattle's machine says
--- (`RattleMachine.Machine.runs_out`, Apache-2.0, Anthropic PBC). Calls come with their own proof.
+-- (`RattleMachine.Machine.runs_out`, Apache-2.0, Anthropic PBC). A call runs as `answers` says: the
+-- proof of calls ties `answers` to the callee's own tree, one level of calls deeper each time.
 
 from RattleDenotation.Operations use
-    Call, Op, Room, abort, end_of_scope, for_frame, for_scope, for_tables, on_memory, reserve
+    Call, Invocation, Op, Room, abort, end_of_scope, for_frame, for_scope, for_tables, on_memory, reserve
 from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp
 from RattleLanguage.Syntax use AbortKind, stack_overflow, table_overflow
 from RattleLanguage.Target use Target
+from RattleLanguage.Value use Value
 from RattleMemory.Memory use Memory, MemoryChoice, perform_memory
 from RattleMemory.Result use done, undefined
 from RattleTrees.Node use Arity, Choice, Node, choose, fault, graft, op, ret, ◌⊕◌
 from RattleTrees.Proofs.Tree use root-bind, root_injective
 from RattleTrees.Tree use Tree, root, ◌>>=◌
-from std.Logic use inl
+from std.Logic use inl, inr
 from std.Option use Option, none, some
 from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
 
@@ -30,43 +32,63 @@ shortage (for_scope _) = some stack_overflow
 shortage for_tables = some table_overflow
 shortage end_of_scope = none
 
-pub data Reaches (target : Target) {A : Type 0} : Memory → Tree (Op ⊕ Call) A → Memory → End A → Type 0 where
+-- How a call may end, from the memory it starts with.
+abbrev pub Answers : Type 1
+Answers = Memory → Invocation → Memory → End Value → Type 0
+
+pub data Reaches (target : Target) (answers : Answers) {A : Type 0}
+    : Memory → Tree (Op ⊕ Call) A → Memory → End A → Type 0 where
   ends : {m : Memory} {t : Tree (Op ⊕ Call) A} {a : A}
       → root t ≡ ret a
-      → Reaches target m t m (returned a)
-  faults : {m : Memory} {t : Tree (Op ⊕ Call) A} → root t ≡ fault → Reaches target m t m faulted
+      → Reaches target answers m t m (returned a)
+  faults : {m : Memory} {t : Tree (Op ⊕ Call) A} → root t ≡ fault → Reaches target answers m t m faulted
   aborts : {m : Memory} {t : Tree (Op ⊕ Call) A} {kind : AbortKind} {next : ⊥ → Tree (Op ⊕ Call) A}
       → root t ≡ op (inl (abort kind)) next
-      → Reaches target m t m (aborted kind)
+      → Reaches target answers m t m (aborted kind)
   chooses : {m m' : Memory} {t : Tree (Op ⊕ Call) A} {end : End A} {arity : Arity}
       {next : Choice arity → Tree (Op ⊕ Call) A}
       → root t ≡ choose arity next
       → (choice : Choice arity)
-      → Reaches target m (next choice) m' end
-      → Reaches target m t m' end
+      → Reaches target answers m (next choice) m' end
+      → Reaches target answers m t m' end
   remembers : {m middle m' : Memory} {t : Tree (Op ⊕ Call) A} {end : End A} {o : MemoryOp}
       {next : MemoryAnswer o → Tree (Op ⊕ Call) A} {choice : MemoryChoice o} {answer : MemoryAnswer o}
       → root t ≡ op (inl (on_memory o)) next
       → perform_memory target o choice m ≡ done (answer, middle)
-      → Reaches target middle (next answer) m' end
-      → Reaches target m t m' end
+      → Reaches target answers middle (next answer) m' end
+      → Reaches target answers m t m' end
   misuses : {m : Memory} {t : Tree (Op ⊕ Call) A} {o : MemoryOp}
       {next : MemoryAnswer o → Tree (Op ⊕ Call) A} {choice : MemoryChoice o}
       → root t ≡ op (inl (on_memory o)) next
       → perform_memory target o choice m ≡ undefined
-      → Reaches target m t m faulted
+      → Reaches target answers m t m faulted
   reserves : {m m' : Memory} {t : Tree (Op ⊕ Call) A} {end : End A} {room : Room}
       {next : Unit {0} → Tree (Op ⊕ Call) A}
       → root t ≡ op (inl (reserve room)) next
-      → Reaches target m (next tt) m' end
-      → Reaches target m t m' end
+      → Reaches target answers m (next tt) m' end
+      → Reaches target answers m t m' end
   runs_out : {m : Memory} {t : Tree (Op ⊕ Call) A} {room : Room} {kind : AbortKind}
       {next : Unit {0} → Tree (Op ⊕ Call) A}
       → root t ≡ op (inl (reserve room)) next
       → shortage room ≡ some kind
-      → Reaches target m t m (aborted kind)
+      → Reaches target answers m t m (aborted kind)
+  calls : {m middle m' : Memory} {t : Tree (Op ⊕ Call) A} {end : End A} {i : Invocation}
+      {next : Value → Tree (Op ⊕ Call) A} {v : Value}
+      → root t ≡ op (inr i) next
+      → answers m i middle (returned v)
+      → Reaches target answers middle (next v) m' end
+      → Reaches target answers m t m' end
+  call_faults : {m m' : Memory} {t : Tree (Op ⊕ Call) A} {i : Invocation} {next : Value → Tree (Op ⊕ Call) A}
+      → root t ≡ op (inr i) next
+      → answers m i m' faulted
+      → Reaches target answers m t m' faulted
+  call_aborts : {m m' : Memory} {t : Tree (Op ⊕ Call) A} {i : Invocation} {kind : AbortKind}
+      {next : Value → Tree (Op ⊕ Call) A}
+      → root t ≡ op (inr i) next
+      → answers m i m' (aborted kind)
+      → Reaches target answers m t m' (aborted kind)
 
-mod _ {target : Target} {A B : Type 0} (f : A → Tree (Op ⊕ Call) B) where
+mod _ {target : Target} {answers : Answers} {A B : Type 0} (f : A → Tree (Op ⊕ Call) B) where
   abbrev grafted : Node (Op ⊕ Call) A (Tree (Op ⊕ Call) A) → Node (Op ⊕ Call) B (Tree (Op ⊕ Call) B)
   grafted n = graft (λ a. root (f a)) (λ u. u >>= f) n
 
@@ -76,11 +98,11 @@ mod _ {target : Target} {A B : Type 0} (f : A → Tree (Op ⊕ Call) B) where
   begins {t} is = root-bind t f ∙ ap grafted is
 
   pub reaches-bind : {m middle m' : Memory} {t : Tree (Op ⊕ Call) A} {a : A} {end : End B}
-      → Reaches target m t middle (returned a)
-      → Reaches target middle (f a) m' end
-      → Reaches target m (t >>= f) m' end
+      → Reaches target answers m t middle (returned a)
+      → Reaches target answers middle (f a) m' end
+      → Reaches target answers m (t >>= f) m' end
   reaches-bind {m = m} {m' = m'} {end = end} (ends is) next =
-      subst (λ u. Reaches target m u m' end) (sym (root_injective (begins is))) next
+      subst (λ u. Reaches target answers m u m' end) (sym (root_injective (begins is))) next
   reaches-bind (chooses {next = after} is choice rest) next =
       chooses {next = λ c. after c >>= f} (begins is) choice (reaches-bind rest next)
   reaches-bind (remembers {o = o} {next = after} {choice = choice} is does rest) next =
@@ -88,10 +110,12 @@ mod _ {target : Target} {A B : Type 0} (f : A → Tree (Op ⊕ Call) B) where
         (reaches-bind rest next)
   reaches-bind (reserves {room = room} {next = after} is rest) next =
       reserves {room = room} {next = λ c. after c >>= f} (begins is) (reaches-bind rest next)
+  reaches-bind (calls {next = after} is answer rest) next =
+      calls {next = λ c. after c >>= f} (begins is) answer (reaches-bind rest next)
 
   pub faults-bind : {m m' : Memory} {t : Tree (Op ⊕ Call) A}
-      → Reaches target m t m' faulted
-      → Reaches target m (t >>= f) m' faulted
+      → Reaches target answers m t m' faulted
+      → Reaches target answers m (t >>= f) m' faulted
   faults-bind (faults is) = faults (begins is)
   faults-bind (chooses {next = after} is choice rest) =
       chooses {next = λ c. after c >>= f} (begins is) choice (faults-bind rest)
@@ -102,10 +126,13 @@ mod _ {target : Target} {A B : Type 0} (f : A → Tree (Op ⊕ Call) B) where
       misuses {o = o} {next = λ c. after c >>= f} {choice = choice} (begins is) does
   faults-bind (reserves {room = room} {next = after} is rest) =
       reserves {room = room} {next = λ c. after c >>= f} (begins is) (faults-bind rest)
+  faults-bind (calls {next = after} is answer rest) =
+      calls {next = λ c. after c >>= f} (begins is) answer (faults-bind rest)
+  faults-bind (call_faults {next = after} is answer) = call_faults {next = λ c. after c >>= f} (begins is) answer
 
   pub aborts-bind : {m m' : Memory} {t : Tree (Op ⊕ Call) A} {kind : AbortKind}
-      → Reaches target m t m' (aborted kind)
-      → Reaches target m (t >>= f) m' (aborted kind)
+      → Reaches target answers m t m' (aborted kind)
+      → Reaches target answers m (t >>= f) m' (aborted kind)
   aborts-bind (aborts {next = after} is) = aborts {next = λ c. after c >>= f} (begins is)
   aborts-bind (chooses {next = after} is choice rest) =
       chooses {next = λ c. after c >>= f} (begins is) choice (aborts-bind rest)
@@ -114,5 +141,28 @@ mod _ {target : Target} {A B : Type 0} (f : A → Tree (Op ⊕ Call) B) where
         (aborts-bind rest)
   aborts-bind (reserves {room = room} {next = after} is rest) =
       reserves {room = room} {next = λ c. after c >>= f} (begins is) (aborts-bind rest)
+  aborts-bind (calls {next = after} is answer rest) =
+      calls {next = λ c. after c >>= f} (begins is) answer (aborts-bind rest)
+  aborts-bind (call_aborts {next = after} is answer) = call_aborts {next = λ c. after c >>= f} (begins is) answer
   aborts-bind (runs_out {room = room} {next = after} is short) =
       runs_out {room = room} {next = λ c. after c >>= f} (begins is) short
+
+-- Code that calls nothing: no call has an answer.
+abbrev pub nowhere : Answers
+nowhere _ _ _ _ = ⊥
+
+-- What a run that makes no calls reaches, it reaches whatever the calls would answer.
+pub widen : {target : Target} {answers : Answers} {A : Type 0} {m m' : Memory} {t : Tree (Op ⊕ Call) A}
+    {end : End A}
+    → Reaches target nowhere m t m' end → Reaches target answers m t m' end
+widen (ends is) = ends is
+widen (faults is) = faults is
+widen (aborts is) = aborts is
+widen (chooses is choice rest) = chooses is choice (widen rest)
+widen (remembers {choice = choice} is does rest) = remembers {choice = choice} is does (widen rest)
+widen (misuses {choice = choice} is does) = misuses {choice = choice} is does
+widen (reserves is rest) = reserves is (widen rest)
+widen (runs_out is short) = runs_out is short
+widen (calls _ never _) = elim never [ ]
+widen (call_faults _ never) = elim never [ ]
+widen (call_aborts _ never) = elim never [ ]

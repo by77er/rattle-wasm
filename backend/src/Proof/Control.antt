@@ -23,7 +23,7 @@ from Wasm.Step use Stack, State, split
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Instr, Module, done, i32_of, ◌then◌, ◌⨾◌
 from WasmBackend.Proof.Reaches use
-    End, Reaches, aborted, aborts, aborts-bind, chooses, ends, faulted, faults, faults-bind, reaches-bind,
+    Answers, End, Reaches, aborted, aborts, aborts-bind, chooses, ends, faulted, faults, faults-bind, reaches-bind,
     returned, runs_out, shortage
 from WasmCompiler.Compile use under
 from WasmCompiler.Correct use then-done, then-then
@@ -35,38 +35,38 @@ from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
-mod _ (h : Host) (m : Module) (target : Target) (Fits : Memory → Locals → State → Type 0)
+mod _ (h : Host) (m : Module) (target : Target) (answers : Answers) (Fits : Memory → Locals → State → Type 0)
     (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) where
   -- How the outcome of compiled code follows its MIR's tree `t`. `rest` is the code after it, and
   -- `labels` gives the WebAssembly label for each of MIR's exits.
   pub data After (labels : ℕ → ℕ) (before : Memory) (t : Tree (Op ⊕ Call) Flow) (vs : Stack)
       (rest : Code) (o : Outcome) : Type 0 where
     spent : o ≡ out_of_fuel → After labels before t vs rest o
-    may_fault : {after : Memory} → Reaches target before t after faulted → After labels before t vs rest o
+    may_fault : {after : Memory} → Reaches target answers before t after faulted → After labels before t vs rest o
     stops : {after : Memory} {kind : AbortKind}
-        → Reaches target before t after (aborted kind)
+        → Reaches target answers before t after (aborted kind)
         → o ≡ trapping
         → After labels before t vs rest o
     goes_on : {after : Memory} {locals : Locals} {s : State} {fuel : ℕ}
-        → Reaches target before t after (returned (normally locals))
+        → Reaches target answers before t after (returned (normally locals))
         → Fits after locals s
         → fuel ≤ limit
         → o ≡ run h m fuel s vs rest
         → After labels before t vs rest o
     leaves : {after : Memory} {depth : ℕ} {locals : Locals} {s : State} {inner : Stack}
-        → Reaches target before t after (returned (exiting depth locals))
+        → Reaches target answers before t after (returned (exiting depth locals))
         → Fits after locals s
         → o ≡ branching (labels depth) s inner
         → After labels before t vs rest o
     hands_back : {after : Memory} {v : Value} {s : State} {inner : Stack}
-        → Reaches target before t after (returned (Flow.returning v))
+        → Reaches target answers before t after (returned (Flow.returning v))
         → Gives after v s inner
         → o ≡ Outcome.returning s inner
         → After labels before t vs rest o
 
   pub prefixed : {labels : ℕ → ℕ} {A : Type 0} {before middle : Memory} {t : Tree (Op ⊕ Call) A} {a : A}
       {f : A → Tree (Op ⊕ Call) Flow} {vs : Stack} {rest : Code} {o : Outcome}
-      → Reaches target before t middle (returned a)
+      → Reaches target answers before t middle (returned a)
       → After labels middle (f a) vs rest o
       → After labels before (t >>= f) vs rest o
   prefixed _ (spent is) = spent is
@@ -79,8 +79,8 @@ mod _ (h : Host) (m : Module) (target : Target) (Fits : Memory → Locals → St
   prefixed {f = f} first (hands_back it gives is) = hands_back (reaches-bind f first it) gives is
 
   once : {A : Type 0} {before after : Memory} {t : Tree (Op ⊕ Call) A} {end : End A}
-      → Reaches target before t after end
-      → Reaches target before (step t) after end
+      → Reaches target answers before t after end
+      → Reaches target answers before (step t) after end
   once it = chooses {arity = fin 0} {next = λ _. _} (root-node _) (0, omega) it
 
   -- What is wanted of a statement or a body, given its tree from each start.
@@ -92,7 +92,7 @@ mod _ (h : Host) (m : Module) (target : Target) (Fits : Memory → Locals → St
       → After labels before (tree locals) vs rest (run h m fuel s vs (code then rest))
 
   pub returns : {A : Type 0} {memory : Memory} (a : A)
-      → Reaches target memory (pure {E = Op ⊕ Call} a) memory (returned a)
+      → Reaches target answers memory (pure {E = Op ⊕ Call} a) memory (returned a)
   returns a = ends (root-node _)
 
   pub sequence : {labels : ℕ → ℕ} {first second : Locals → Tree (Op ⊕ Call) Flow} {a b : Code}
@@ -339,7 +339,7 @@ mod _ (h : Host) (m : Module) (target : Target) (Fits : Memory → Locals → St
     -- One more time round, from the top.
     goes_round : (fuel : ℕ) → fuel ≤ limit → Loops fuel
         → {before after : Memory} {locals locals' : Locals} {s' : State} {o : Outcome}
-        → Reaches target before (round tree locals) after (returned (inl locals'))
+        → Reaches target answers before (round tree locals) after (returned (inl locals'))
         → Fits after locals' s'
         → o ≡ after_it left vs rest (perform h m fuel s' vs (around code))
         → After labels before (iterate (round tree) locals) vs rest o
@@ -360,10 +360,10 @@ mod _ (h : Host) (m : Module) (target : Target) (Fits : Memory → Locals → St
         steps (hands_back it gives is) = hands_back (once it) gives is
 
     unrolled : {before after : Memory} {locals : Locals} {end : End Flow}
-        → Reaches target before (round tree locals >>= again (round tree)) after end
-        → Reaches target before (iterate (round tree) locals) after end
+        → Reaches target answers before (round tree locals >>= again (round tree)) after end
+        → Reaches target answers before (iterate (round tree) locals) after end
     unrolled {before} {after} {locals} {end} it =
-        subst (λ t. Reaches target before t after end) (sym (iterate_unfold (round tree) locals)) it
+        subst (λ t. Reaches target answers before t after end) (sym (iterate_unfold (round tree) locals)) it
 
     loops : (fuel : ℕ) → Loops fuel
     unfolding Loops perform after_label
@@ -430,7 +430,7 @@ mod _ (h : Host) (m : Module) (target : Target) (Fits : Memory → Locals → St
 
   -- Whatever the code does, where MIR's tree faults.
   pub fault_ok : {labels : ℕ → ℕ} {tree : Locals → Tree (Op ⊕ Call) Flow} {code : Code}
-      → ((before : Memory) (locals : Locals) → (after : Memory) × Reaches target before (tree locals) after faulted)
+      → ((before : Memory) (locals : Locals) → (after : Memory) × Reaches target answers before (tree locals) after faulted)
       → Follows labels tree code
   fault_ok faulting rest fuel before locals s vs fits _ =
       let it = faulting before locals in may_fault {after = it.0} it.1
@@ -442,7 +442,7 @@ mod _ (h : Host) (m : Module) (target : Target) (Fits : Memory → Locals → St
   pub abort_ok : {labels : ℕ → ℕ} {tree : Locals → Tree (Op ⊕ Call) Flow} {code : Code}
       → Traps code
       → ((before : Memory) (locals : Locals)
-          → (after : Memory) × (kind : AbortKind) × Reaches target before (tree locals) after (aborted kind))
+          → (after : Memory) × (kind : AbortKind) × Reaches target answers before (tree locals) after (aborted kind))
       → Follows labels tree code
   abort_ok traps aborting rest fuel before locals s vs fits _ =
       let it = aborting before locals in

@@ -55,7 +55,7 @@ from WasmBackend.Proof.Control use
     After, Follows, Matches, prefixed, returns, stops, aborting_ok, block_ok, exit_ok, loop_ok, matches_inside, matches_under,
     may_fault, nothing_ok, reserve_ok, sequence, spent, unreachable_ok
 from WasmBackend.Proof.Frame use Activation, Scope, Stands, rights_in, the_frame
-from WasmBackend.Proof.Reaches use ends, reaches-bind, faults, faults-bind, runs_out
+from WasmBackend.Proof.Reaches use Answers, ends, reaches-bind, faults, faults-bind, runs_out
 from WasmBackend.Proof.Statements use cond_ok, decides_here, done_by, from_some
 from WasmBackend.Proof.Assigning use IsDoneBy
 from RattleMini.Simple use simple
@@ -85,7 +85,7 @@ IsControl (with_witness _ _ _ _ _) = true
 IsControl (with_storage _ _ _) = true
 IsControl _ = false
 
-mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched : List History.Access)
+mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : Activation) (touched : List History.Access)
     (t : ℕ) (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) (stack_limit : ℕ) (result : Concrete) where
   abbrev pub Fits : Scope this → Memory → Locals → State → Type 0
   Fits scope = Stands this scope touched t
@@ -99,7 +99,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
       → Matches labels depth exits
       → run_statement cframe stack_limit this.context this.plan t result statement top depth exits
           ≡ some code
-      → Follows h wasm target (Fits scope) Gives limit labels
+      → Follows h wasm target answers (Fits scope) Gives limit labels
           (λ locals. Den.run_statement this.context (local_types this.f) statement locals) code
 
   abbrev pub ProvesBody : Body → Type 0
@@ -107,7 +107,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
       (scope : Scope this) (top depth : ℕ) (exits : List ℕ) (labels : ℕ → ℕ) (code : Code)
       → Matches labels depth exits
       → run_body cframe stack_limit this.context this.plan t result body top depth exits ≡ some code
-      → Follows h wasm target (Fits scope) Gives limit labels
+      → Follows h wasm target answers (Fits scope) Gives limit labels
           (λ locals. Den.run_body this.context (local_types this.f) body locals) code
 
   -- The frame as `Assigning` sees it.
@@ -128,7 +128,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
       → (st : Stands this scope touched t before locals s) (n : ℕ)
       → HasBits (scene_in (view_of (poised st))) is_long bits n
       → fuel ≤ limit
-      → After h wasm target (Fits scope) Gives limit labels before
+      → After h wasm target answers (Fits scope) Gives limit labels before
           (Den.run_arms this.context (local_types this.f) arms n locals) vs rest
           (run h wasm fuel s vs (code then rest))
 
@@ -142,7 +142,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
     -- The assignments that have code of their own.
     pub specials : (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (rvalue : Rvalue) (code : Code)
         → B.special cframe stack_limit this.context this.plan t to rvalue ≡ some code
-        → Follows h wasm target (Fits scope) Gives limit labels
+        → Follows h wasm target answers (Fits scope) Gives limit labels
             (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
     pub calls : (to : ℕ) (name : FunctionRef) (arguments : List Operand) → Proves (call to name arguments)
     pub returns : (a : Operand) → Proves (return a)
@@ -163,21 +163,21 @@ pub simple_from : {target : Target} {this : Activation}
 simple_from {target} {this} apart scope statement command found =
     simple_is_done target this scope (apart scope) statement command found
 
-mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched : List History.Access)
+mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : Activation) (touched : List History.Access)
     (t : ℕ) (helps : Helps h wasm) (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) (stack_limit : ℕ)
-    (result : Concrete) (leaves : Leaves h wasm target this touched t Gives limit stack_limit result) where
+    (result : Concrete) (leaves : Leaves h wasm target answers this touched t Gives limit stack_limit result) where
   abbrev P : Statement → Type 0
-  P = Proves h wasm target this touched t Gives limit stack_limit result
+  P = Proves h wasm target answers this touched t Gives limit stack_limit result
 
   abbrev PB : Body → Type 0
-  PB = ProvesBody h wasm target this touched t Gives limit stack_limit result
+  PB = ProvesBody h wasm target answers this touched t Gives limit stack_limit result
 
   abbrev F : Scope this → (ℕ → ℕ) → (Locals → Computation) → Code → Type 0
-  F scope = Follows h wasm target (Fits h wasm target this touched t Gives limit stack_limit result scope) Gives limit
+  F scope = Follows h wasm target answers (Fits h wasm target answers this touched t Gives limit stack_limit result scope) Gives limit
 
   abbrev body_code : Body → (top depth : ℕ) → List ℕ → Option Code
   body_code body top depth exits =
-      run_body (cframe h wasm target this touched t Gives limit stack_limit result) stack_limit this.context
+      run_body (cframe h wasm target answers this touched t Gives limit stack_limit result) stack_limit this.context
         this.plan t result body top depth exits
 
   -- ---- Each kind of statement
@@ -188,7 +188,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
       let (code', is_inner, is_code) = bind_found (body_code body top (suc depth) (depth ∷ exits)) _ found in
       subst (F scope labels (λ locals. Den.run_statement this.context (local_types this.f) (block body) locals))
         (some-injective _ _ is_code)
-        (block_ok h wasm target _ Gives limit {labels = labels}
+        (block_ok h wasm target answers _ Gives limit {labels = labels}
           (inner scope top (suc depth) (depth ∷ exits) (under labels) code' (matches_under matches)
             is_inner))
 
@@ -198,7 +198,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
       let (code', is_inner, is_code) = bind_found (body_code body top (suc depth) (depth ∷ exits)) _ found in
       subst (F scope labels (λ locals. Den.run_statement this.context (local_types this.f) (loop body) locals))
         (some-injective _ _ is_code)
-        (loop_ok h wasm target _ Gives limit {labels = labels}
+        (loop_ok h wasm target answers _ Gives limit {labels = labels}
           (inner scope top (suc depth) (depth ∷ exits) (under labels) code' (matches_under matches)
             is_inner))
 
@@ -210,25 +210,25 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
       let label_is : labels index ≡ depth - 1 - goal = (matches index goal is_target).1 in
       subst (F scope labels (λ locals. Den.run_statement this.context (local_types this.f) (exit index) locals))
         (ap (λ n. W.br n ⨾ done) label_is ∙ some-injective _ _ is_code)
-        (exit_ok h wasm target _ Gives limit {labels = labels} index)
+        (exit_ok h wasm target answers _ Gives limit {labels = labels} index)
 
   label_case : (name : ℕ) → P (label name)
   unfolding run_statement
   label_case name scope top depth exits labels code matches found =
       subst (F scope labels (λ locals. Den.run_statement this.context (local_types this.f) (label name) locals))
-        (some-injective _ _ found) (nothing_ok h wasm target _ Gives limit {labels = labels})
+        (some-injective _ _ found) (nothing_ok h wasm target answers _ Gives limit {labels = labels})
 
   abort_case : (kind : AbortKind) → P (abort kind)
   unfolding run_statement
   abort_case kind scope top depth exits labels code matches found =
       subst (F scope labels (λ locals. Den.run_statement this.context (local_types this.f) (abort kind) locals))
         (some-injective _ _ found)
-        (aborting_ok h wasm target _ Gives limit {labels = labels} {code = stopping_code (trap_host kind)} kind (leaves.ends (trap_host kind)))
+        (aborting_ok h wasm target answers _ Gives limit {labels = labels} {code = stopping_code (trap_host kind)} kind (leaves.ends (trap_host kind)))
 
   unreachable_case : P unreachable
   unfolding run_statement
   unreachable_case scope top depth exits labels code matches found =
-      unreachable_ok h wasm target _ Gives limit {labels = labels} {code = code}
+      unreachable_ok h wasm target answers _ Gives limit {labels = labels} {code = code}
 
   -- `with_witness` reserves room for its tables, which the compiled code never has.
   witness_case : (table : Operand) (trait : _) (terms : _) (variables : _) (body : Body)
@@ -242,7 +242,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
       by_found : (o : Option Concrete)
           → bind (bind (Mir.read this.context locals table) as_witness)
               (of_trait this.context.declarations trait) ≡ o
-          → After h wasm target (Fits h wasm target this touched t Gives limit stack_limit result scope) Gives limit labels before
+          → After h wasm target answers (Fits h wasm target answers this touched t Gives limit stack_limit result scope) Gives limit labels before
               (Den.run_statement this.context (local_types this.f) (with_witness table trait terms variables body) locals)
               vs rest (run h wasm fuel s vs (code then rest))
       by_found none is = may_fault {after = before} (rw is (faults-bind _ (faults (root-node _))))
@@ -259,7 +259,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
       → P (Statement.cond condition on_true on_false)
   unfolding run_statement
   cond_case condition on_true on_false yes_ok no_ok scope top depth exits labels code matches found =
-      let c = cframe h wasm target this touched t Gives limit stack_limit result in
+      let c = cframe h wasm target answers this touched t Gives limit stack_limit result in
       let (test, is_test, r1) = bind_found (Operands.read this.context this.plan c.places condition) _ found in
       let (test', is_code, r2) = bind_found (word_code c test.low) _ r1 in
       let (when_yes, is_yes, r3) = bind_found (body_code on_true top (suc depth) exits) _ r2 in
@@ -268,7 +268,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
       subst (F scope labels
           (λ locals. Den.run_statement this.context (local_types this.f) (Statement.cond condition on_true on_false) locals))
         (some-injective _ _ is_all)
-        (cond_ok h wasm target this scope touched t helps Gives limit {labels = labels} condition on_true
+        (cond_ok h wasm target answers this scope touched t helps Gives limit {labels = labels} condition on_true
           on_false is_test is_code
           (yes_ok scope top (suc depth) exits _ when_yes inside is_yes)
           (no_ok scope top (suc depth) exits _ when_no inside is_no))
@@ -276,19 +276,19 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
   -- ---- Switches
 
   abbrev PA : Arms → Type 0
-  PA = ProvesArms h wasm target this touched t Gives limit stack_limit result
+  PA = ProvesArms h wasm target answers this touched t Gives limit stack_limit result
 
   abbrev arms_code : Arms → Bool → Number → (top depth : ℕ) → List ℕ → Option Code
   arms_code arms is_long bits top depth exits =
-      run_arms (cframe h wasm target this touched t Gives limit stack_limit result) stack_limit this.context
+      run_arms (cframe h wasm target answers this touched t Gives limit stack_limit result) stack_limit this.context
         this.plan t result arms is_long bits top depth exits
 
   -- The code of a word that has the value `bit b` pushes it.
   pushes_bit : {scope : Scope this} {before : Memory} {locals : Locals} {s : State} {vs : Stack}
       {w : Word} {code : Code} {b : Bool}
       → (st : Stands this scope touched t before locals s)
-      → word_code (cframe h wasm target this touched t Gives limit stack_limit result) w ≡ some code
-      → Is (scene_in (view_of (poised h wasm target this touched t Gives limit stack_limit result st))) w (bit b)
+      → word_code (cframe h wasm target answers this touched t Gives limit stack_limit result) w ≡ some code
+      → Is (scene_in (view_of (poised h wasm target answers this touched t Gives limit stack_limit result st))) w (bit b)
       → Leads h wasm s vs code s (i64_of (bit b) ∷ vs)
   pushes_bit {before = before} {s = s} {vs = vs} {w = w} st is_code is_word =
       let rights = rights_in this (record { memory = before; touched = touched }) in
@@ -304,16 +304,16 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
   unfolding run_arms
   arm_case keys body others body_ok others_ok scope top depth exits labels is_long bits code matches
         found rest fuel before locals s vs st n has within =
-      let c = cframe h wasm target this touched t Gives limit stack_limit result in
+      let c = cframe h wasm target answers this touched t Gives limit stack_limit result in
       let (test, is_test, r1) = bind_found (word_code c (is_one_of is_long bits keys)) _ found in
       let (when_yes, is_yes, r2) = bind_found (body_code body top (suc depth) exits) _ r1 in
       let (when_no, is_no, is_all) = bind_found (arms_code others is_long bits top (suc depth) exits) _ r2 in
       let inside = matches_inside matches in
-      subst (λ all. After h wasm target (Fits h wasm target this touched t Gives limit stack_limit result scope)
+      subst (λ all. After h wasm target answers (Fits h wasm target answers this touched t Gives limit stack_limit result scope)
           Gives limit labels before (Den.run_arms this.context (local_types this.f) (arm keys body others) n locals)
           vs rest (run h wasm fuel s vs (all then rest)))
         (some-injective _ _ is_all)
-        (decides_here h wasm target this scope touched t helps Gives limit {labels = labels} rest fuel
+        (decides_here h wasm target answers this scope touched t helps Gives limit {labels = labels} rest fuel
           (is_some (find (eqb n) keys)) within
           (pushes_bit st is_test (tests_keys is_long has keys))
           (λ fuel' within'. body_ok scope top (suc depth) exits _ when_yes inside is_yes done fuel' before
@@ -335,7 +335,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
     where
       by_read : (o : Option ℕ)
           → bind (Mir.read this.context locals a) as_bits ≡ o
-          → After h wasm target (Fits h wasm target this touched t Gives limit stack_limit result scope) Gives limit
+          → After h wasm target answers (Fits h wasm target answers this touched t Gives limit stack_limit result scope) Gives limit
               labels before
               (or_fault o >>= λ n. Den.run_arms this.context (local_types this.f) arms n locals)
               vs rest (run h wasm fuel s vs (code then rest))
@@ -344,38 +344,38 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
           let (it, is_read, as_n) = bind_found (Mir.read this.context locals a) as_bits is in
           let (bits, is_bits, is_arms) =
             bind_found (bits_of this.places this.context this.plan result a) _ found in
-          prefixed h wasm target (Fits h wasm target this touched t Gives limit stack_limit result scope) Gives limit
-            (returns h wasm target (Fits h wasm target this touched t Gives limit stack_limit result scope) Gives limit n)
+          prefixed h wasm target answers (Fits h wasm target answers this touched t Gives limit stack_limit result scope) Gives limit
+            (returns h wasm target answers (Fits h wasm target answers this touched t Gives limit stack_limit result scope) Gives limit n)
             (arms_ok scope top depth exits labels bits.0 bits.1 code matches is_arms rest fuel before
               locals s vs st n
-              (bits_found (view_of (poised h wasm target this touched t Gives limit stack_limit result st))
+              (bits_found (view_of (poised h wasm target answers this touched t Gives limit stack_limit result st))
                 result a bits it n is_bits is_read as_n)
               within)
 
   -- ---- Simple statements
 
   simply_case : (scope : Scope this) (labels : ℕ → ℕ) (statement : Statement) (code : Code)
-      → B.simply (cframe h wasm target this touched t Gives limit stack_limit result) stack_limit this.context
+      → B.simply (cframe h wasm target answers this touched t Gives limit stack_limit result) stack_limit this.context
           this.plan t statement ≡ some code
       → F scope labels (λ locals. Den.run_statement this.context (local_types this.f) statement locals) code
   simply_case scope labels statement code found =
       let (command, is_simple, is_code) =
         bind_found (simple this.context this.plan this.places statement) _ found in
-      done_by h wasm target this scope touched t helps Gives limit {labels = labels}
+      done_by h wasm target answers this scope touched t helps Gives limit {labels = labels}
         (leaves.simple_done scope statement command is_simple) is_code
 
   assign_case : (to : ℕ) (rvalue : Rvalue) → P (assign to rvalue)
   unfolding run_statement
   assign_case to rvalue scope top depth exits labels code matches found =
-      by_simply (B.simply (cframe h wasm target this touched t Gives limit stack_limit result) stack_limit
+      by_simply (B.simply (cframe h wasm target answers this touched t Gives limit stack_limit result) stack_limit
           this.context this.plan t (assign to rvalue)) refl found
     where
       by_simply : (o : Option Code)
-          → B.simply (cframe h wasm target this touched t Gives limit stack_limit result) stack_limit
+          → B.simply (cframe h wasm target answers this touched t Gives limit stack_limit result) stack_limit
               this.context this.plan t (assign to rvalue) ≡ o
-          → B.either (cframe h wasm target this touched t Gives limit stack_limit result) stack_limit
+          → B.either (cframe h wasm target answers this touched t Gives limit stack_limit result) stack_limit
               this.context this.plan t o
-              (λ _. B.special (cframe h wasm target this touched t Gives limit stack_limit result) stack_limit
+              (λ _. B.special (cframe h wasm target answers this touched t Gives limit stack_limit result) stack_limit
                 this.context this.plan t to rvalue)
             ≡ some code
           → F scope labels
@@ -410,20 +410,20 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
       by_late : (o : Option FunctionRef) → late_method first ≡ o
           → elim o [
               | some _ ↦ some (stopping_code overflows)
-              | none ↦ bind (run_statement (cframe h wasm target this touched t Gives limit stack_limit result)
+              | none ↦ bind (run_statement (cframe h wasm target answers this touched t Gives limit stack_limit result)
                     stack_limit this.context this.plan t result first top depth exits) λ a.
                   bind (body_code others top depth exits) λ b. some (a then b)
             ] ≡ some code
           → F scope labels (λ locals. Den.run_body this.context (local_types this.f) (seq first others) locals) code
       by_late (some _) is is_code = rw is (subst (F scope labels _) (some-injective _ _ is_code)
-          (reserve_ok h wasm target _ Gives limit {labels = labels} {code = stopping_code overflows} {room = for_tables} refl (leaves.ends overflows)))
+          (reserve_ok h wasm target answers _ Gives limit {labels = labels} {code = stopping_code overflows} {room = for_tables} refl (leaves.ends overflows)))
       by_late none is is_code =
           let (a, is_a, r) =
-            bind_found (run_statement (cframe h wasm target this touched t Gives limit stack_limit result)
+            bind_found (run_statement (cframe h wasm target answers this touched t Gives limit stack_limit result)
               stack_limit this.context this.plan t result first top depth exits) _ is_code in
           let (b, is_b, is_all) = bind_found (body_code others top depth exits) _ r in
           rw is (subst (F scope labels _) (some-injective _ _ is_all)
-            (sequence h wasm target _ Gives limit {labels = labels}
+            (sequence h wasm target answers _ Gives limit {labels = labels}
               (first_ok scope top depth exits labels a matches is_a)
               (others_ok scope top depth exits labels b matches is_b)))
 
@@ -431,7 +431,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
   unfolding run_body
   skip_case scope top depth exits labels code matches found =
       subst (F scope labels (λ locals. Den.run_body this.context (local_types this.f) skip locals))
-        (some-injective _ _ found) (nothing_ok h wasm target _ Gives limit {labels = labels})
+        (some-injective _ _ found) (nothing_ok h wasm target answers _ Gives limit {labels = labels})
 
   -- ---- All of them
 

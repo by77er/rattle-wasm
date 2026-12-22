@@ -23,7 +23,7 @@ from Wasm.Step use Stack, State
 from Wasm.Syntax use Code, Module
 from WasmBackend.Proof.Control use
     After, goes_on, hands_back, leaves, may_fault, spent, stops
-from WasmBackend.Proof.Reaches use Reaches, chooses, faulted, faults, remembers
+from WasmBackend.Proof.Reaches use Answers, Reaches, chooses, faulted, faults, nowhere, remembers, widen
 from std.Bool use Bool, cond, false, true
 from std.Logic use inl
 from std.Option use Option, none, some
@@ -35,7 +35,7 @@ Computation = Tree (Op ⊕ Call) Flow
 mod _ (target : Target) where
   pub data At (Goal : Memory → Computation → Type 0) : Memory → Computation → Type 0 where
     arrives : {m : Memory} {t : Computation} → Goal m t → At Goal m t
-    faulting : {m m' : Memory} {t : Computation} → Reaches target m t m' faulted → At Goal m t
+    faulting : {m m' : Memory} {t : Computation} → Reaches target nowhere m t m' faulted → At Goal m t
     choosing : {m : Memory} {t : Computation} {arity : Arity} {next : Choice arity → Computation}
         → root t ≡ choose arity next
         → (choice : Choice arity)
@@ -102,10 +102,10 @@ mod _ (target : Target) where
             (unless_fault (result choice) rest))
 
 -- What the code does from where MIR's moves end, it does from where they start.
-mod _ (h : Host) (wasm : Module) (target : Target) (Fits : Memory → Locals → State → Type 0)
+mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (Fits : Memory → Locals → State → Type 0)
     (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) where
   abbrev Then : (labels : ℕ → ℕ) → Memory → Computation → Stack → Code → Outcome → Type 0
-  Then = After h wasm target Fits Gives limit
+  Then = After h wasm target answers Fits Gives limit
 
   chosen : {labels : ℕ → ℕ} {m : Memory} {t : Computation} {arity : Arity}
       {next : Choice arity → Computation} {vs : Stack} {rest : Code} {o : Outcome}
@@ -143,6 +143,6 @@ mod _ (h : Host) (wasm : Module) (target : Target) (Fits : Memory → Locals →
       → ((m' : Memory) (t' : Computation) → Goal m' t' → Then labels m' t' vs rest o)
       → Then labels m t vs rest o
   reached (arrives {m = m'} {t = t'} goal) next = next m' t' goal
-  reached (faulting it) _ = may_fault it
+  reached (faulting it) _ = may_fault (widen it)
   reached (choosing is choice more) next = chosen is choice (reached more next)
   reached (remembering {choice = c} is does more) next = remembered {choice = c} is does (reached more next)

@@ -41,7 +41,7 @@ from WasmBackend.Proof.Commands use Does, Pushes, command_runs, reshow, words_ru
 from WasmBackend.Proof.Control use After, Follows, Here, choose_here, goes_on, may_fault, prefixed, returns, spent
 from WasmBackend.Proof.Frame use Activation, Scope, Stands, rights_in, the_frame
 from WasmBackend.Proof.Moves use At, Computation, arrives, reached
-from WasmBackend.Proof.Reaches use faults, faults-bind
+from WasmBackend.Proof.Reaches use Answers, faults, faults-bind
 from WasmBackend.Proof.WordCode use Helps, code_frame
 from WasmBackend.Words use command_code, word_code
 from WasmCompiler.Correct use IfSome
@@ -55,7 +55,7 @@ from_some {A = A} {P = P} (some b) {a} same it =
     subst P (ap (λ (x : Option A). elim x [ | some y ↦ y | _ ↦ b ]) same) it
 from_some std.Option.none same _ = absurd (cc only same)
 
-mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (scope : Scope this)
+mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : Activation) (scope : Scope this)
     (touched : List History.Access) (t : ℕ) (helps : Helps h wasm)
     (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) where
   abbrev pub heap_of : Memory → RattleMiniProof.Invariant.Heap
@@ -65,7 +65,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (scope : 
   Fits = Stands this scope touched t
 
   abbrev pub Then : (labels : ℕ → ℕ) → Memory → Computation → Stack → Code → Outcome → Type 0
-  Then = After h wasm target Fits Gives limit
+  Then = After h wasm target answers Fits Gives limit
 
   -- What the code does once MIR has run the statement and owes the command.
   owed_runs : {labels : ℕ → ℕ} {c : Command} {code : Code}
@@ -86,7 +86,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (scope : 
       elim (did.leads.goes rest fuel) [
         | inl ran_out ↦ spent ran_out
         | inr (more, more_le, is) ↦
-            goes_on {fuel = more} (returns h wasm target Fits Gives limit (normally changed))
+            goes_on {fuel = more} (returns h wasm target answers Fits Gives limit (normally changed))
               (record {
                 bytes = after (the_frame this) c st.bytes;
                 well_formed = owed.well_formed;
@@ -102,7 +102,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (scope : 
   pub done_by : {labels : ℕ → ℕ} {tree : Locals → Computation} {c : Command} {code : Code}
       → IsDoneBy target this scope tree c
       → command_code (code_frame (the_frame this)) t c ≡ some code
-      → Follows h wasm target Fits Gives limit labels tree code
+      → Follows h wasm target answers Fits Gives limit labels tree code
   done_by {labels} {tree} {c} {code} is_done found rest fuel before locals s vs st within =
       let hp = heap_of before in
       let now : Poised this scope locals hp st.bytes =
@@ -115,7 +115,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (scope : 
           λ changed owed. arrives (refl, changed, refl, owed) in
       subst (λ tr. Then labels before tr vs rest (run h wasm fuel s vs (code then rest)))
         (bind-pure (tree locals))
-        (reached h wasm target Fits Gives limit at λ m' t' goal.
+        (reached h wasm target answers Fits Gives limit at λ m' t' goal.
           let (same, changed, is_tree, owed) = goal in
           subst (λ m. Then labels m t' vs rest (run h wasm fuel s vs (code then rest))) (sym same)
             (subst (λ tr. Then labels before tr vs rest (run h wasm fuel s vs (code then rest)))
@@ -129,8 +129,8 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (scope : 
       {before : Memory} {s : State} {vs : Stack} (rest : Code) (fuel : ℕ) (b : Bool)
       → fuel ≤ limit
       → Leads h wasm s vs test' s (i64_of (bit b) ∷ vs)
-      → Here h wasm target Fits Gives limit labels before t_yes s yes
-      → Here h wasm target Fits Gives limit labels before t_no s no
+      → Here h wasm target answers Fits Gives limit labels before t_yes s yes
+      → Here h wasm target answers Fits Gives limit labels before t_no s no
       → Then labels before (cond b t_yes t_no) vs rest
           (run h wasm fuel s vs ((test' then W.eqz W.i64 ⨾ W.if W.plain no yes ⨾ done) then rest))
   unfolding compute
@@ -149,12 +149,12 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (scope : 
           | inl ran_out ↦ spent ran_out
           | inr (more, more_le, is) ↦
               subst (Then labels before (cond b t_yes t_no) vs rest) (sym is)
-                (choose_here h wasm target Fits Gives limit {labels = labels} c no yes (picked b) rest more vs
+                (choose_here h wasm target answers Fits Gives limit {labels = labels} c no yes (picked b) rest more vs
                   (omega only (more_le, within)))
         ])
     where
       picked : (b : Bool)
-          → Here h wasm target Fits Gives limit labels before (cond b t_yes t_no) s
+          → Here h wasm target answers Fits Gives limit labels before (cond b t_yes t_no) s
               (cond (eqb (cond (eqb (bit b) 0) 1 0) 0) yes no)
       picked true = yes_here
       picked false = no_here
@@ -164,8 +164,8 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (scope : 
       → Fits before locals s
       → fuel ≤ limit
       → Leads h wasm s vs test' s (i64_of (bit b) ∷ vs)
-      → Follows h wasm target Fits Gives limit (λ depth. suc (labels depth)) tree_yes yes
-      → Follows h wasm target Fits Gives limit (λ depth. suc (labels depth)) tree_no no
+      → Follows h wasm target answers Fits Gives limit (λ depth. suc (labels depth)) tree_yes yes
+      → Follows h wasm target answers Fits Gives limit (λ depth. suc (labels depth)) tree_no no
       → Then labels before (cond b (tree_yes locals) (tree_no locals)) vs rest
           (run h wasm fuel s vs ((test' then W.eqz W.i64 ⨾ W.if W.plain no yes ⨾ done) then rest))
   decides {labels} {before = before} {locals = locals} {s = s} rest fuel b fits within pushes yes_ok no_ok =
@@ -181,11 +181,11 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (scope : 
       {test' yes no : Code}
       → read this.context this.plan this.places condition ≡ some test
       → word_code (code_frame (the_frame this)) test.low ≡ some test'
-      → Follows h wasm target Fits Gives limit (λ depth. suc (labels depth))
+      → Follows h wasm target answers Fits Gives limit (λ depth. suc (labels depth))
           (run_body this.context (local_types this.f) on_true) yes
-      → Follows h wasm target Fits Gives limit (λ depth. suc (labels depth))
+      → Follows h wasm target answers Fits Gives limit (λ depth. suc (labels depth))
           (run_body this.context (local_types this.f) on_false) no
-      → Follows h wasm target Fits Gives limit labels
+      → Follows h wasm target answers Fits Gives limit labels
           (λ locals. run_statement this.context (local_types this.f) (Statement.cond condition on_true on_false) locals)
           (test' then W.eqz W.i64 ⨾ W.if W.plain no yes ⨾ done)
   unfolding read_word
@@ -222,5 +222,5 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (scope : 
               (words_run h wasm (the_frame this) this.fits rights helps test.low) in
           let leads : Leads h wasm s vs test' s (i64_of (bit b) ∷ vs) =
             rw (← value_is) (pushes st.bytes st.well_formed.has_bytes s st.shows is_word.can_compute vs) in
-          prefixed h wasm target Fits Gives limit (returns h wasm target Fits Gives limit b)
+          prefixed h wasm target answers Fits Gives limit (returns h wasm target answers Fits Gives limit b)
             (decides rest fuel b st within leads yes_ok no_ok)
