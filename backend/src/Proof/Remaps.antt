@@ -26,6 +26,43 @@ from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from WasmBackend.Proof.HostCalls use HostExit, host_returns_sized, leads_host
+from WasmBackend.Proof.Runs use Leads, leads_then
+from Wasm.Interpreter use Reply
+from Wasm.Syntax use i64_of
+from RattleDenotation.Context use as_number, as_usize, has_type, performs
+from RattleDenotation.Intrinsics use intrinsic_action, null
+from RattleDenotation.Denotation use finish_with, normally, or_fault, run_action, write
+use RattleDenotation.Denotation as Den
+from RattleDenotation.Expressions use update
+use RattleDenotation.Expressions as Meaning
+use RattleLanguage.Syntax as Syn
+from RattleLanguage.Syntax use IntTy, Operand, local_types
+from RattleLanguage.Target use Target, unsigned_word
+from RattleLanguage.Value use int
+from RattleLanguage.Proofs.Value use fits_iff
+from RattleLanguage.Proofs.Options use only_if_found
+from RattleIntegers.Integer use pos
+from Rattle.x64_refinement.specs.Internal.Frame use an_int
+from Rattle.x64_refinement.specs.Lemmas.Values use represents_of_holds, value_size
+from RattleMini.Frames use Home
+from RattleMini.Statements.Calls use Passed, as_word
+use RattleMachine.History
+from RattleMiniProof.Objects.Typing use is_of_type, size_of_value
+from RattleTrees.Proofs.Tree use bind-pure, node-bind, pure-bind, root-node
+from RattleTrees.Tree use pure
+from RattleTrees.Tree use ◌>>=◌ as ◌>>=ᵗ◌
+use WasmBackend.Bodies as B
+from WasmBackend.Bodies use all_passed, host_type, host_types, keep, remaps
+from WasmBackend.Proof.CallSite use pushes_all
+from WasmBackend.Proof.Host use HostContract
+from WasmBackend.Proof.Frame use Scope, Stands, the_frame
+from WasmBackend.Proof.Homes use home_facts
+from WasmBackend.Proof.Moves use arrives, along, if_found, if_passes, no_action, reached, regrouped, unless_fault, faulting
+from WasmBackend.Proof.Passing use IsInside, IsInWord, context_is_for_x86, word_for, word_found
+from WasmBackend.Proof.Returning use passed_is_small, shown_of
+from WasmBackend.Proof.Located use number_value, on_x86
+from WasmBackend.Proof.WordCode use Helps, code_frame
 from RattleLanguage.Options use bind, traverse
 from RattleLanguage.Proofs.Options use bind_found
 from RattleDenotation.Expressions use Locals
@@ -43,8 +80,6 @@ from Wasm.Interpreter use Host, Outcome, after_host, finished, out_of_fuel, perf
 from Wasm.Step use Stack, State, answered, is_reply, split
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, FunctionType, Module, done, function_in, host, i64_of, ◌then◌, ◌⨾◌
-from WasmBackend.Proof.Runs use Leads, begins, leads_then, leads_as
-from WasmCompiler.Straight use Goes
 from RattleLanguage.Options use is_some
 from RattleLanguage.Value use ptr
 from Rattle.x64_refinement.specs.Convention use word_bytes
@@ -765,34 +800,20 @@ mod _ (this : Activation) {memory : Memory} {bytes : ℕ → ℕ} {store : Store
         (ptr (pointer_into (length memory) moved))
         (omega only (fresh.inside, fresh.small), refl, rw (nb_later) nb_real)
 
--- ---- The host's call
-
-mod _ (h : Host) (m : Module) where
-  -- A call to an import that replies leads where the reply says.
-  pub leads_host : {s : State} {vs args results : Stack} {x : ℕ} {type : FunctionType}
-      {received : WM.Memory}
-      → function_in m x ≡ some (host type)
-      → split (length type.parameters) (args ++ vs) ≡ some (args, vs)
-      → h s.store.history x args s.store.memory ≡ some (record { results = results; received = received })
-      → is_reply m type s.store.memory results received ≡ true
-      → Leads h m s (args ++ vs) (W.call x ⨾ done) (answered s x args results received) (results ++ vs)
-  unfolding run perform after_host
-  leads_host {s} {vs} {args} {results} {x} {type} {received} is_host is_split replied is_ok =
-      record { goes = goes }
-    where
-      performs : (fuel : ℕ)
-          → perform h m (suc fuel) s (args ++ vs) (W.call x)
-            ≡ finished (answered s x args results received) (results ++ vs)
-      performs fuel = rw (is_host, is_split, replied, is_ok) refl
-
-      goes : (rest : Code) (fuel : ℕ)
-          → Goes h m fuel (run h m fuel s (args ++ vs) ((W.call x ⨾ done) then rest))
-              (answered s x args results received) (results ++ vs) rest
-      goes rest zero = inl refl
-      goes rest (suc zero) = inl refl
-      goes rest (suc (suc fuel)) =
-          rw (begins h m (suc fuel) s (args ++ vs) (W.call x) rest, performs fuel)
-            (inr (suc fuel, omega, refl))
+  -- What the host gives back, as `HostCalls` takes it.
+  pub exit_of : (store' : Store) → store'.memory ≡ received
+      → HostExit this memory bytes later store' moved (ptr (pointer_into (length memory) moved))
+  exit_of store' is = record {
+    bytes' = bytes';
+    becomes = becomes;
+    well_formed = formed_later;
+    agree = agree_later;
+    shown = shown_later store' is;
+    exposed_are_real = real_later;
+    locals_ready = ready_later;
+    small = omega only (fresh.inside, fresh.small);
+    holds = holds_later;
+  }
 
 -- ---- Pieces of the statement
 
@@ -823,8 +844,8 @@ address_in_store {memory = memory} shown real k b a found has =
 mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
     (Fits : Memory → Locals → State → Type 0) (Gives : Memory → Value → State → Stack → Type 0)
     (limit : ℕ) where
-  abbrev Then : (labels : ℕ → ℕ) → Now → Computation → Stack → Code → Outcome → Type 0
-  Then = After h wasm platform answers Fits Gives limit
+  abbrev ThenR : (labels : ℕ → ℕ) → Now → Computation → Stack → Code → Outcome → Type 0
+  ThenR = After h wasm platform answers Fits Gives limit
 
   -- MIR's remapping, at the root of its tree.
   pub remapped : {labels : ℕ → ℕ} {m middle : Memory} {trace : List Event} {t : Computation}
@@ -833,8 +854,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
       {out : Outcome}
       → root t ≡ op (inl (on_world (Ops.remap_pages pointer size new_size))) next
       → remap_alone platform.target pointer size new_size choice m ≡ done (answer, middle)
-      → Then labels (now_of middle trace) (next answer) vs rest out
-      → Then labels (now_of m trace) t vs rest out
+      → ThenR labels (now_of middle trace) (next answer) vs rest out
+      → ThenR labels (now_of m trace) t vs rest out
   remapped _ _ (spent is) = spent is
   remapped {choice = c} is does (may_fault it) = may_fault (R.remaps {choice = c} is does it)
   remapped {choice = c} is does (stops it e) = stops (R.remaps {choice = c} is does it) e
@@ -845,3 +866,150 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
       leaves {depth = depth} (R.remaps {choice = c} is does it) fits e
   remapped {choice = c} is does (hands_back it gives e) = hands_back (R.remaps {choice = c} is does it) gives e
   remapped {choice = c} is does (strays it gives) = strays (R.remaps {choice = c} is does it) gives
+
+-- A test that is not true is false.
+by_bool : (x : Bool) → (x ≡ true → ⊥) → x ≡ false
+by_bool true never = absurd (never refl)
+by_bool false _ = refl
+
+mod _ (this : Activation) where
+  -- The word that holds a pointer is its address.
+  pointer_word : {memory : Memory} (pointer : Pointer) (word : ℕ) → word < 2 ^ 64
+      → IsInWord this memory (ptr pointer) word → word ≡ pointer.address
+  pointer_word {memory} pointer word small holds =
+      let (_, same, _) =
+        represents_of_holds this.context.declarations (context_is_for_x86 this) (Described this) memory
+          word (ptr pointer) (an_int IntTy.u64) refl small holds in
+      omega only (same, small)
+
+  -- The word that holds a `usize` is its number.
+  usize_word : {memory : Memory} (value : Value) (n word : ℕ) → word < 2 ^ 64
+      → as_usize this.context value ≡ some n
+      → IsInWord this memory value word → word ≡ n
+  usize_word {memory} value n word small found holds =
+      let same : value ≡ int IntTy.u64 (pos n) =
+        number_value IntTy.u64 value n (
+          subst (λ target. as_number (unsigned_word target) value ≡ some n) (on_x86 this) found) in
+      let (fits, is, _) =
+        represents_of_holds this.context.declarations (context_is_for_x86 this) (Described this) memory
+          word (int IntTy.u64 (pos n)) (an_int IntTy.u64) refl small
+          (subst (λ v. IsInWord this memory v word) same holds) in
+      let n_small : n < 2 ^ 64 = omega only ((fits_iff IntTy.u64 (pos n)).0 fits).1 in
+      grind_qf only (is, small, n_small)
+
+-- ---- The code
+
+mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation)
+    (scope : Scope this) (touched : List History.Access) (t : ℕ) (helps : Helps h wasm)
+    (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) (stack_limit : ℕ)
+    (is_x86 : platform.target ≡ x86_64)
+    (contract : HostContract h this.setting)
+    (no_cache : (a : ℕ) → in_cache this.setting.image a ≡ false)
+    (imports : wasm.imports ≡ host_types)
+    (max_pages : wasm.max_pages ≡ 65536) where
+  abbrev target : Target
+  target = platform.target
+
+  abbrev cf : WasmBackend.Words.Frame
+  cf = code_frame (the_frame this)
+
+  abbrev Then : (labels : ℕ → ℕ) → Now → Computation → Stack → Code → Outcome → Type 0
+  Then = After h wasm platform answers (Stands this scope touched t) Gives limit
+
+  abbrev Statement_of : Syn.Local → Syn.Rvalue → Locals → Computation
+  Statement_of to rvalue locals =
+      Den.run_statement this.context (local_types this.f) (Syn.assign to rvalue) locals
+
+  abbrev k_of : Locals → Syn.Local → Value → Computation
+  k_of locals to v = finish_with this.context (local_types this.f) locals to v >>=ᵗ λ flow. pure flow
+
+  -- Where MIR's moves end: its memory `later`, and `to` given `value`.
+  abbrev EndGoal : Memory → Locals → Syn.Local → Value → Memory → Computation → Type 0
+  EndGoal later locals to value m' t' =
+      (m' ≡ later) × (changed : Locals) × (t' ≡ pure (normally changed))
+      × (ty : Syn.Ty) × (get_elem? (local_types this.f) to ≡ some ty)
+      × (has_type this.context value ty ≡ true) × (update locals to value ≡ changed)
+
+  ending : (m : Memory) (locals : Locals) (to : Syn.Local) (value : Value)
+      → At target (EndGoal m locals to value) m (k_of locals to value)
+  ending m locals to value = unless_fault target _ λ flow found.
+      let (changed, written, same) =
+        bind_found (write this.context (local_types this.f) locals to value) _ found in
+      let (ty, listed, kept) = bind_found (get_elem? (local_types this.f) to) _ written in
+      let (typed, same2) = only_if_found (has_type this.context value ty) (update locals to value) kept in
+      arrives (refl, changed, ap pure (sym (some-injective _ _ same)), ty, listed, typed, same2)
+
+  is_remaps : function_in wasm 5 ≡ some (host (host_type remaps))
+  is_remaps = grind_qf only imports
+
+  -- MIR's request to remap, before the world answers it.
+  abbrev Request : (Pointer → ℕ → ℕ → Type 0) → Memory → Locals → Syn.Local → Memory → Computation → Type 0
+  Request P before locals to m' t' =
+      (pointer : Pointer) × (size : ℕ) × (ns : ℕ) × P pointer size ns × (m' ≡ before)
+      × (f : Option Pointer → Option Value)
+      × (t' ≡ run_action (performs (on_world (Ops.remap_pages pointer size ns)) f) >>=ᵗ k_of locals to)
+      × (f none ≡ some (ptr null)) × ((q : Pointer) → f (some q) ≡ some (ptr q))
+
+  requests : (before : Memory) (locals : Locals) (to : Syn.Local) (values : List Value)
+      {P : Pointer → ℕ → ℕ → Type 0}
+      → ((pointer : Pointer) (old new : Value) (size ns : ℕ) → values ≡ [ ptr pointer, old, new ]
+          → as_usize this.context old ≡ some size → as_usize this.context new ≡ some ns
+          → P pointer size ns)
+      → At target (Request P before locals to) before
+          (run_action (intrinsic_action this.context Syn.remap_pages values) >>=ᵗ k_of locals to)
+  requests before locals to [ ptr pointer, old, new ] gives =
+      if_found target (k_of locals to) (as_usize this.context old) _ λ size is_size.
+      if_found target (k_of locals to) (as_usize this.context new) _ λ ns is_ns.
+        arrives (pointer, size, ns, gives pointer old new size ns refl is_size is_ns, refl, _, refl,
+          refl, λ _. refl)
+  requests _ locals to _ _ = no_action target (k_of locals to)
+
+  request_root : (pointer : Pointer) (size ns : ℕ) (f : Option Pointer → Option Value)
+      (next : Value → Computation)
+      → root (run_action (performs (on_world (Ops.remap_pages pointer size ns)) f) >>=ᵗ next)
+        ≡ op (inl (on_world (Ops.remap_pages pointer size ns))) (λ answer. or_fault (f answer) >>=ᵗ next)
+  request_root pointer size ns f next = ap root (node-bind _ next) ∙ root-node _
+
+  -- From the host's answer on: the code keeps the word, and MIR gives `to` the value.
+  answering : {labels : ℕ → ℕ} {before later : Memory} {locals : Locals} {s : State} {vs : Stack}
+      {rest : Code} {fuel : ℕ} {trace : List Event}
+      (st : Stands this scope touched t before locals s)
+      (to : Syn.Local) (home : Home) (is_home : this.plan.home to ≡ some home)
+      (pushed : Code) {s0 : State} {vs0 : Stack} {store' : Store} {word : ℕ} {value : Value}
+      → HostExit this before st.bytes later store' word value
+      → value_size this.context.declarations value ≤ 8
+      → Leads h wasm s vs pushed s0 vs0
+      → Leads h wasm s0 vs0 (W.call 5 ⨾ done) (record s { store = store' }) (i64_of word ∷ vs)
+      → fuel ≤ limit
+      → Then labels (now_of later trace) (k_of locals to value) vs rest
+          (run h wasm fuel s vs ((pushed then (W.call 5 ⨾ keep cf stack_limit t home)) then rest))
+  answering {labels} {before} {later} {locals} {s} {vs} {rest} {fuel} {trace} st to home is_home pushed
+      {s0} {vs0} {store'} {word} {value} exit sized_small pushes calls within =
+      reached h wasm platform answers (Stands this scope touched t) Gives limit (ending later locals to value)
+        λ m' t' goal trace'.
+          let (same_m, changed, same_t, ty, listed, typed, same_u) = goal in
+          let (_, _, is_own, is_concrete, _, _, _, _) = this.is_planned.is_home to home is_home in
+          let is_typed =
+            is_of_type this.context value ty home.type
+              (rw (some-injective _ _ (sym listed ∙ is_own)) is_concrete) typed in
+          let sized = size_of_value this.context.declarations value _ _ is_typed
+            (home_facts this to home is_home).has_size in
+          let small : home.size ≤ 8 = omega only (sized, sized_small) in
+          let (s', kept, st') =
+            host_returns_sized h wasm this scope touched t helps stack_limit st exit to home is_home small
+              ty listed typed vs in
+          let leads = leads_then h wasm pushes (leads_then h wasm calls kept) in
+          let st'' : Stands this scope touched t m' changed s' =
+            subst (λ it. Stands this scope touched t m' it s') same_u
+              (subst (λ m. Stands this scope touched t m (update locals to value) s') (sym same_m) st') in
+          subst (λ tr. Then labels (now_of m' trace') tr vs rest
+              (run h wasm fuel s vs ((pushed then (W.call 5 ⨾ keep cf stack_limit t home)) then rest)))
+            (sym same_t)
+            (elim (leads.goes rest fuel) [
+              | inl ran_out ↦ spent ran_out
+              | inr (more, more_le, is) ↦
+                  goes_on {fuel = more}
+                    (returns h wasm platform answers (Stands this scope touched t) Gives limit
+                      (normally changed))
+                    st'' (omega only (more_le, within)) is
+            ])
