@@ -5,7 +5,7 @@
 
 from Prim.Native.Nat use ℕ, ◌-◌, ◌^◌
 use Wasm.Syntax as W
-from Wasm.Syntax use Code, FunctionType, Instr, done, i64_of, int, ◌⨾◌
+from Wasm.Syntax use Code, FunctionType, Instr, done, i64_of, int, ◌then◌, ◌⨾◌
 from std.List use List, [], ◌∷◌
 
 abbrev pub multiply_high_function : ℕ
@@ -63,51 +63,57 @@ multiply_high_helper = record {
     ⨾ get 8 ⨾ k 32 ⨾ shr ⨾ op W.add ⨾ done;
 }
 
+-- One round of the division's loop, after its test.
+abbrev pub division_round : Code
+division_round =
+    get 5 ⨾ k 1 ⨾ op W.sub ⨾ put 5
+    -- R and N shift left as one.
+    ⨾ get 7 ⨾ k 63 ⨾ shr ⨾ put 10
+    ⨾ get 7 ⨾ k 1 ⨾ op W.shl ⨾ get 6 ⨾ k 63 ⨾ shr ⨾ op W.add ⨾ put 7
+    ⨾ get 6 ⨾ k 1 ⨾ op W.shl ⨾ get 1 ⨾ k 63 ⨾ shr ⨾ op W.add ⨾ put 6
+    ⨾ get 1 ⨾ k 1 ⨾ op W.shl ⨾ get 0 ⨾ k 63 ⨾ shr ⨾ op W.add ⨾ put 1
+    ⨾ get 0 ⨾ k 1 ⨾ op W.shl ⨾ put 0
+    -- Whether R, with the bit that it shifted out, reaches D, and D is not 0, as a product of
+    -- flags: a `select` would leave the value unknown until its test is.
+    ⨾ get 10 ⨾ W.change W.wrap_i64
+    ⨾ get 7 ⨾ get 3 ⨾ W.compare W.i64 (W.gt W.unsigned) ⨾ W.binary W.i32 W.add
+    ⨾ get 7 ⨾ get 3 ⨾ W.compare W.i64 W.eq ⨾ get 6 ⨾ get 2 ⨾ W.compare W.i64 (W.ge W.unsigned)
+    ⨾ W.binary W.i32 W.mul ⨾ W.binary W.i32 W.add ⨾ W.eqz W.i32 ⨾ W.eqz W.i32
+    ⨾ get 2 ⨾ W.eqz W.i64 ⨾ get 3 ⨾ W.eqz W.i64 ⨾ W.binary W.i32 W.mul ⨾ W.eqz W.i32
+    ⨾ W.binary W.i32 W.mul ⨾ W.change (W.extend_i32 W.unsigned) ⨾ put 10
+    -- R takes off D that many times, the high half with the low half's borrow.
+    ⨾ get 7 ⨾ get 3 ⨾ get 10 ⨾ op W.mul ⨾ op W.sub
+    ⨾ get 6 ⨾ get 2 ⨾ get 10 ⨾ op W.mul ⨾ W.compare W.i64 (W.lt W.unsigned)
+    ⨾ W.change (W.extend_i32 W.unsigned) ⨾ op W.sub ⨾ put 7
+    ⨾ get 6 ⨾ get 2 ⨾ get 10 ⨾ op W.mul ⨾ op W.sub ⨾ put 6
+    -- Q shifts left and takes the bit.
+    ⨾ get 9 ⨾ k 1 ⨾ op W.shl ⨾ get 8 ⨾ k 63 ⨾ shr ⨾ op W.add ⨾ put 9
+    ⨾ get 8 ⨾ k 1 ⨾ op W.shl ⨾ get 10 ⨾ op W.add ⨾ put 8 ⨾ done
+
+-- The division's answer, from the kind.
+abbrev pub division_choice : Code
+division_choice =
+    get 7 ⨾ get 6 ⨾ get 4 ⨾ k 1 ⨾ op W.and ⨾ W.change W.wrap_i64 ⨾ W.select
+    ⨾ get 9 ⨾ get 8 ⨾ get 4 ⨾ k 1 ⨾ op W.and ⨾ W.change W.wrap_i64 ⨾ W.select
+    ⨾ get 4 ⨾ k 2 ⨾ W.compare W.i64 (W.ge W.unsigned) ⨾ W.select ⨾ done
+
 -- (a b c d kind) → with N = a + 2^64 b and D = c + 2^64 d: the low half of N / D for kind 0, its high
 -- half for 1, and the halves of N % D for 2 and 3. As in the meaning, N / 0 is 0 and N % 0 is N.
--- Long division, one bit at a time. Locals: 5 the bit, 6 and 7 the remainder, 8 and 9 the quotient,
--- 10 the bit that the remainder shifts out.
+-- Long division, one bit at a time, with no branch but the loop's, so that each round is arithmetic:
+-- the remainder R (locals 7 and 6) and N (locals 1 and 0) shift left together as one register; then,
+-- if R has reached D and D is not 0, D comes off R and the quotient Q (locals 9 and 8) takes a 1, else
+-- a 0. Local 5 counts the rounds left; local 10 holds the bit that R shifts out, and then the bit that
+-- Q takes. The bits that a shift brings in land on 0s, so `add` puts them in.
 abbrev pub long_division_helper : W.Function
 long_division_helper = record {
   type = record { parameters = [ word, word, word, word, word ]; results = [ word ] };
   locals = [ word, word, word, word, word, word ];
   body =
-    get 2 ⨾ get 3 ⨾ op W.or ⨾ W.eqz W.i64
-    ⨾ W.if W.plain
-        (get 4 ⨾ k 2 ⨾ W.compare W.i64 (W.lt W.unsigned) ⨾ W.if W.plain (k 0 ⨾ W.return ⨾ done) done
-          ⨾ get 4 ⨾ k 2 ⨾ W.compare W.i64 W.eq ⨾ W.if W.plain (get 0 ⨾ W.return ⨾ done) done
-          ⨾ get 1 ⨾ W.return ⨾ done)
-        done
-    ⨾ k 128 ⨾ put 5
+    k 128 ⨾ put 5
     ⨾ W.block W.plain (W.loop W.plain (
-        get 5 ⨾ W.eqz W.i64 ⨾ W.br_if 1
-        ⨾ get 5 ⨾ k 1 ⨾ op W.sub ⨾ put 5
-        -- The remainder doubles, and takes the next bit of N.
-        ⨾ get 7 ⨾ k 63 ⨾ shr ⨾ put 10
-        ⨾ get 7 ⨾ k 1 ⨾ op W.shl ⨾ get 6 ⨾ k 63 ⨾ shr ⨾ op W.or ⨾ put 7
-        ⨾ get 6 ⨾ k 1 ⨾ op W.shl
-        ⨾ get 5 ⨾ k 64 ⨾ W.compare W.i64 (W.lt W.unsigned)
-        ⨾ W.if gives_word (get 0 ⨾ get 5 ⨾ shr ⨾ done) (get 1 ⨾ get 5 ⨾ k 64 ⨾ op W.sub ⨾ shr ⨾ done)
-        ⨾ k 1 ⨾ op W.and ⨾ op W.or ⨾ put 6
-        -- If it reaches D, D goes into it once more.
-        ⨾ get 10 ⨾ W.eqz W.i64 ⨾ W.eqz W.i32
-        ⨾ get 7 ⨾ get 3 ⨾ W.compare W.i64 (W.gt W.unsigned) ⨾ W.binary W.i32 W.or
-        ⨾ get 7 ⨾ get 3 ⨾ W.compare W.i64 W.eq ⨾ get 6 ⨾ get 2 ⨾ W.compare W.i64 (W.ge W.unsigned)
-        ⨾ W.binary W.i32 W.and ⨾ W.binary W.i32 W.or
-        ⨾ W.if W.plain
-            (get 7 ⨾ get 3 ⨾ op W.sub ⨾ get 6 ⨾ get 2 ⨾ W.compare W.i64 (W.lt W.unsigned)
-              ⨾ W.change (W.extend_i32 W.unsigned) ⨾ op W.sub ⨾ put 7
-              ⨾ get 6 ⨾ get 2 ⨾ op W.sub ⨾ put 6
-              ⨾ get 5 ⨾ k 64 ⨾ W.compare W.i64 (W.lt W.unsigned)
-              ⨾ W.if W.plain (get 8 ⨾ k 1 ⨾ get 5 ⨾ op W.shl ⨾ op W.or ⨾ put 8 ⨾ done)
-                  (get 9 ⨾ k 1 ⨾ get 5 ⨾ k 64 ⨾ op W.sub ⨾ op W.shl ⨾ op W.or ⨾ put 9 ⨾ done)
-              ⨾ done)
-            done
-        ⨾ W.br 0 ⨾ done) ⨾ done)
+        get 5 ⨾ W.eqz W.i64 ⨾ W.br_if 1 ⨾ (division_round then W.br 0 ⨾ done)) ⨾ done)
     -- The half that the kind asks for.
-    ⨾ get 7 ⨾ get 6 ⨾ get 4 ⨾ k 1 ⨾ op W.and ⨾ W.change W.wrap_i64 ⨾ W.select
-    ⨾ get 9 ⨾ get 8 ⨾ get 4 ⨾ k 1 ⨾ op W.and ⨾ W.change W.wrap_i64 ⨾ W.select
-    ⨾ get 4 ⨾ k 2 ⨾ W.compare W.i64 (W.ge W.unsigned) ⨾ W.select ⨾ done;
+    ⨾ division_choice;
 }
 
 -- (left right count) → 2^64 - 1 if the first byte that differs is lower on the left, 1 if it is

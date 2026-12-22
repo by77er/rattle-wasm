@@ -17,3 +17,4 @@ pub mod Structure
 pub mod Tests
 pub mod Calling
 pub mod Helping
+pub mod Dividing
