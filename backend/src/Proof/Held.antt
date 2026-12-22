@@ -6,7 +6,7 @@
 -- `has_pointer` and `has_tables` are its, with the image's bytes from the data segment, and a
 -- descriptor that holds its function's number.
 
-from Prim.Native.Nat use max, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Expressions use declares_method, impl_of, method_of
 from RattleFunction.Processor use Image
 from RattleLanguage.Bytes use in_range, range
@@ -23,7 +23,7 @@ from RattleMini.Data use method_word, part_word, rows, table_chunks, table_datum
 from RattleLanguage.Layout.Rules use Extent
 from RattleMini.Layouts use extent
 from RattleLanguage.Options use only_if
-from RattleMini.Item use Item, Places, descriptor_item, function_item, table_item
+from RattleMini.Item use Item, Places, descriptor_item, function_item, local_item, static_item, table_item
 from RattleMini.Source use Source
 from RattleMiniProof.Data.Chunks use AllPlaced, byte_at, byte_in, in_first, in_rest
 from RattleMiniProof.Data.Encoding use digits_are_bytes
@@ -34,7 +34,19 @@ from WasmBackend.Program use Tree, data_bytes, datum_of, image, page, places_in
 from WasmBackend.Proof.Emitted use AllKept, address, is_at
 from WasmBackend.Proof.Image use HasTables
 from WasmBackend.Proof.Launching use
-    holds_at, image_here, in_tables, is_table_part, store_bytes, store_in, trichotomy
+    Holds, any_none, block_in, holds, holds_at, image_here, in_block, in_tables, is_table_part,
+    setting_here, store_bytes, store_in, trichotomy
+use WasmBackend.Proof.Launching as Launching
+from WasmBackend.Proof.Areas use Area, InArea, Ready
+from RattleBehavior.Locals use layout_of_local
+from RattleMini.Data use local_contents
+from Rattle.object.specs.Types.Contents use Contents
+from Rattle.object.types use contents-Contents as Kinds
+from RattleMiniProof.Data.Statics use local_found
+from RattleMemory.Memory use Block, Memory, has_address
+from RattleLanguage.Value use BlockId
+from RattleFunction.Processor use Setting
+from WasmBackend.Program use stack_bottom, stack_size
 from WasmBackend.Proof.Linking use is_function
 from WasmBackend.Proof.Segment use in_data, in_order, length_word, same_digits
 from Wasm.Syntax use Module
@@ -469,6 +481,278 @@ mod _ (source : Source) (statics : List StaticId) (tree : Tree)
           ]
       ]
 
+  -- ---- Thread locals' areas
+
+  abbrev pub HoldsHere : ℕ → Item → Type 0
+  HoldsHere =
+      Holds source statics tree is_for_x86 fits are_kept once datums bytes has_bytes small from_datums
+
+  abbrev holds_here : ℕ → Item → Bool
+  holds_here =
+      holds_at source statics tree is_for_x86 fits are_kept once datums bytes has_bytes small
+        from_datums
+
+  abbrev pub LocalDatum : StaticId → Datum → Type 0
+  LocalDatum id datum =
+      (layout : Layout) × (layout_of_local source.declarations id ≡ some layout)
+        × (datum ≡ record { chunks = [ zeros layout.size ]; align = layout.align; is_writable = true })
+
+  -- A thread local's datum: zeros, as long as MIR's layout of it.
+  pub local_datum : (id : StaticId) (datum : Datum)
+      → datum_of source statics places (local_item id) ≡ some datum
+      → LocalDatum id datum
+  unfolding datum_of
+  local_datum id datum found =
+      (elim (local_contents source.declarations id)
+        as (λ c. local_contents source.declarations id ≡ c → LocalDatum id datum) [
+        | some c ↦ λ is.
+            (elim c as (λ c'. local_contents source.declarations id ≡ some c' → LocalDatum id datum) [
+              | Kinds.ThreadLocal size align ↦ λ is'.
+                  let (layout, has_layout, same) =
+                    local_found source.declarations id (Kinds.ThreadLocal size align) is' in
+                  let given :
+                      record { chunks = [ zeros size ]; align = align; is_writable = true } ≡ datum =
+                    some-injective _ _ (rw is' at found) in
+                  let size_is : size ≡ layout.size =
+                    ap (λ (it : Contents). elim it [ Kinds.ThreadLocal n _ ↦ n | _ ↦ size ]) same in
+                  let align_is : align ≡ layout.align =
+                    ap (λ (it : Contents). elim it [ Kinds.ThreadLocal _ n ↦ n | _ ↦ align ]) same in
+                  (layout, has_layout,
+                    sym given
+                    ∙ λ i. record { chunks = [ zeros (size_is i) ]; align = align_is i; is_writable = true })
+              | _ ↦ λ is'. absurd (cc only (rw is' at found))
+            ]) is
+        | none ↦ λ is. absurd (cc only (rw is at found))
+      ]) refl
+
+  zeros_total : (n : ℕ) → total [ zeros n ] ≡ n
+  zeros_total n = omega
+
+  -- Two datums that hold one address are one item's.
+  pub one_item : (a j k : ℕ) (x y : Item)
+      → get_elem? datums j ≡ some x → get_elem? datums k ≡ some y
+      → HoldsHere a x → HoldsHere a y → x ≡ y
+  one_item a j k x y fx fy hx hy =
+      let order = λ (j' k' : ℕ) (x' y' : Item) (lt : j' < k')
+          (fx' : get_elem? datums j' ≡ some x') (fy' : get_elem? datums k' ≡ some y')
+          (hx' : HoldsHere a x') (hy' : HoldsHere a y').
+        in_order source statics places here at_here 0 datums bytes has_bytes j' k' x' y' lt fx' fy'
+          hx'.at hx'.datum hy'.at hx'.has_at hx'.has_datum hy'.has_at in
+      elim (trichotomy j k) [
+        | inl lt ↦ absurd (omega only (order j k x y lt fx fy hx hy, hx.inside, hy.inside))
+        | inr rest ↦ elim rest [
+            | inl same ↦
+                some-injective _ _
+                  (sym fx ∙ subst (λ i. get_elem? datums i ≡ some y) (sym same) fy)
+            | inr gt ↦ absurd (omega only (order k j y x gt fy fx hy hx, hx.inside, hy.inside))
+          ]
+      ]
+
+  -- A thread local's area is its datum's place: zeros, aligned, in the data segment.
+  pub record AreaDatum (id : StaticId) (area : Area source.declarations image places id) : Type 0 where
+    pub index : ℕ
+    pub is_listed : get_elem? datums index ≡ some (local_item id)
+    pub datum : Datum
+    pub has_datum : datum_of source statics places (local_item id) ≡ some datum
+    pub total_is : total datum.chunks ≡ area.layout.size
+    pub inside : area.offset + area.layout.size ≤ length bytes
+    pub is_aligned : (image + area.offset) % area.layout.align ≡ 0
+    pub is_zero : (i : ℕ) → i < area.layout.size → get_or bytes (area.offset + i) 0 ≡ 0
+
+  pub area_datum : (id : StaticId) (area : Area source.declarations image places id) → AreaDatum id area
+  area_datum id area =
+      let (j, listed) = item_from (local_item id) area.offset refl area.is_placed in
+      let placed = in_data source statics places here at_here 0 datums bytes has_bytes j _ listed in
+      let same_at : placed.at ≡ area.offset = some-injective _ _ (sym placed.has_at ∙ area.is_placed) in
+      let (layout, has_layout, is_datum) = local_datum id placed.datum placed.has_datum in
+      let same_layout : layout ≡ area.layout = some-injective _ _ (sym has_layout ∙ area.has_layout) in
+      let datum_is :
+          placed.datum
+          ≡ record { chunks = [ zeros area.layout.size ]; align = area.layout.align; is_writable = true } =
+        is_datum ∙ λ i. record {
+          chunks = [ zeros (same_layout i).size ]; align = (same_layout i).align; is_writable = true;
+        } in
+      let total_is : total placed.datum.chunks ≡ area.layout.size =
+        ap (λ (d : Datum). total d.chunks) datum_is ∙ zeros_total area.layout.size in
+      record {
+        index = j;
+        is_listed = listed;
+        datum = placed.datum;
+        has_datum = placed.has_datum;
+        total_is = total_is;
+        inside = omega only (placed.inside, same_at, total_is);
+        is_aligned =
+            subst (λ n. (image + n) % area.layout.align ≡ 0) same_at
+              (subst (λ (d : Datum). (image + placed.at) % d.align ≡ 0) datum_is placed.is_aligned);
+        is_zero = λ i early.
+            let index_is : placed.at - 0 + i ≡ area.offset + i = omega only same_at in
+            ap (λ k. get_or bytes k 0) (sym index_is)
+            ∙ (placed.each i (omega only (early, total_is))).0
+            ∙ ap (λ (cs : List Chunk). byte_at here cs i) (ap (λ (d : Datum). d.chunks) datum_is)
+            ∙ in_first here (zeros area.layout.size) [] i early;
+      }
+
+  -- An address in a thread local's area: the datum holds it.
+  pub holds_in : (a : ℕ) (it : InArea source.declarations image places a)
+      → HoldsHere a (local_item it.id)
+  holds_in a it =
+      let d = area_datum it.id it.area in
+      record {
+        at = it.area.offset;
+        has_at = it.area.is_placed;
+        datum = d.datum;
+        has_datum = d.has_datum;
+        inside = (omega only it.inside, omega only (it.inside, d.total_is));
+      }
+
+  abbrev pub is_local : Item → Bool
+  is_local it = elim it [ local_item _ ↦ true | _ ↦ false ]
+
+  local_of : (item : Item) → is_local item ≡ true → (id : StaticId) × (item ≡ local_item id)
+  local_of item = elim item as (λ x. is_local x ≡ true → (id : StaticId) × (x ≡ local_item id)) [
+    | local_item id ↦ λ _. (id, refl)
+    | _ ↦ λ never. absurd (cc only never)
+  ]
+
+  found_item : (test : Item → Bool) (xs : List Item) → any test xs ≡ true
+      → (k : ℕ) × (x : Item) × (get_elem? xs k ≡ some x) × (test x ≡ true)
+  found_item _ [] never = absurd (cc only never)
+  found_item test (first ∷ rest) passes =
+      by_test (test first) (λ is. (0, first, refl, is)) λ is_not.
+        let (k, x, found, holds) = found_item test rest (grind_qf only (passes, is_not)) in
+        (suc k, x, found, holds)
+
+  -- Which addresses are in a thread local's area.
+  abbrev pub in_locals : ℕ → Bool
+  in_locals a = any (λ (it : Item). is_local it && holds_here a it) datums
+
+  holds_true : (a : ℕ) (item : Item) → HoldsHere a item → holds_here a item ≡ true
+  holds_true a item h =
+      let range_ok : in_range (range (image + h.at) (total h.datum.chunks)) a ≡ true =
+        grind_qf only h.inside in
+      rw (h.has_at, h.has_datum) range_ok
+
+  pub locals_in : (a : ℕ) → InArea source.declarations image places a → in_locals a ≡ true
+  locals_in a it =
+      let d = area_datum it.id it.area in
+      any_at (λ (x : Item). is_local x && holds_here a x) datums d.index (local_item it.id)
+        d.is_listed (grind_qf only (holds_true a (local_item it.id) (holds_in a it)))
+
+  pub locals_are : (a : ℕ) → in_locals a ≡ true → InArea source.declarations image places a
+  locals_are a passes =
+      let (j, item, found, test) =
+        found_item (λ (x : Item). is_local x && holds_here a x) datums passes in
+      let (id, is_item) = local_of item (grind_qf only test) in
+      let h : HoldsHere a (local_item id) =
+        holds source statics tree is_for_x86 fits are_kept once datums bytes has_bytes small
+          from_datums a (local_item id) (subst (λ x. holds_here a x ≡ true) is_item (grind_qf only test)) in
+      let (layout, has_layout, is_datum) = local_datum id h.datum h.has_datum in
+      let total_is : total h.datum.chunks ≡ layout.size =
+        ap (λ (d : Datum). total d.chunks) is_datum ∙ zeros_total layout.size in
+      record {
+        id = id;
+        area = record { offset = h.at; layout = layout; is_placed = h.has_at; has_layout = has_layout };
+        inside = (omega only h.inside, omega only (h.inside, total_is));
+      }
+
+  pub locals_in_segment : (a : ℕ) → InArea source.declarations image places a
+      → a < image + length bytes
+  locals_in_segment a it =
+      let d = area_datum it.id it.area in omega only (it.inside, d.inside)
+
+  abbrev pub setting : Setting
+  setting =
+      setting_here source statics tree is_for_x86 fits are_kept once datums bytes has_bytes small
+        from_datums m has_segments has_pages
+
+  abbrev pub first_memory : Memory
+  first_memory =
+      Launching.memory source statics tree is_for_x86 fits are_kept once datums bytes has_bytes small
+        from_datums
+
+  abbrev pub store : ℕ → ℕ
+  store =
+      store_bytes source statics tree is_for_x86 fits are_kept once datums bytes has_bytes small
+        from_datums m has_segments has_pages
+
+  -- No static's block has an address in a thread local's area.
+  static_not_local : (k : BlockId) (block : Block) (a : ℕ)
+      (it : InArea source.declarations image places a)
+      → get_elem? first_memory k ≡ some block → has_address block a ≡ true → ⊥
+  static_not_local k block a it found has =
+      let (at, low, high) =
+        in_block source statics tree is_for_x86 fits are_kept once datums bytes has_bytes small
+          from_datums k block a found has in
+      let full = at.full in
+      let hs : HoldsHere a (static_item at.item.id) = record {
+        at = full.1.at;
+        has_at = full.1.has_at;
+        datum = full.1.datum;
+        has_datum = full.1.has_datum;
+        inside = (low, omega only (high, full.1.size));
+      } in
+      let d = area_datum it.id it.area in
+      cc only
+        (one_item a full.1.index d.index _ _ full.1.is_listed d.is_listed hs (holds_in a it))
+
+  -- What holds of the thread locals' areas as the module starts: no copies, and zeros.
+  pub locals_ready : Ready setting image places first_memory store
+  locals_ready =
+      let image_value : image ≡ 1114112 = refl in
+      let bottom : stack_bottom ≡ 65536 = refl in
+      let size : stack_size ≡ 1048576 = refl in
+      let page_is : x86_64.page_size ≡ 4096 = refl in
+      record {
+        fits = λ id area.
+            let d = area_datum id area in
+            (omega only (image_value, page_is), omega only (d.inside, small), d.is_aligned);
+        off_stack = λ a it.
+            let low : image ≤ a = omega only it.inside in
+            grind_qf only (low, image_value, bottom, size);
+        not_outside = λ a it.
+            let d = area_datum it.id it.area in
+            let no_tables :
+                in_tables source statics tree is_for_x86 fits are_kept once datums bytes has_bytes
+                  small from_datums a
+                ≡ false =
+              any_none source statics tree is_for_x86 fits are_kept once datums bytes has_bytes small
+                from_datums (λ (item : Item). is_table_part item && holds_here a item) datums
+                λ k item found.
+                  by_test (is_table_part item && holds_here a item)
+                    (λ yes.
+                      let h =
+                        holds source statics tree is_for_x86 fits are_kept once datums bytes has_bytes
+                          small from_datums a item (grind_qf only yes) in
+                      let same =
+                        one_item a k d.index item (local_item it.id) found d.is_listed h (holds_in a it) in
+                      absurd (grind_qf only (yes, ap is_table_part same)))
+                    λ no. no in
+            let none_here : img.bytes a ≡ none =
+              ap (λ c. cond c (some (store a)) none) no_tables in
+            grind_qf only none_here;
+        apart = λ a x y.
+            let dx = area_datum x.id x.area in
+            let dy = area_datum y.id y.area in
+            let same =
+              one_item a dx.index dy.index _ _ dx.is_listed dy.is_listed (holds_in a x) (holds_in a y) in
+            ap (λ (it : Item). elim it [ local_item i ↦ i | _ ↦ x.id ]) same;
+        copy_at = λ k block id owner found kind.
+            let at =
+              block_in source statics tree is_for_x86 fits are_kept once datums bytes has_bytes small
+                from_datums k block found in
+            absurd (cc only (sym kind ∙ ap (λ (b : Block). b.kind) at.is_block));
+        only_copy = λ k block a it found has. absurd (static_not_local k block a it found has);
+        zeros = λ a it _.
+            let d = area_datum it.id it.area in
+            let i = a - image - it.area.offset in
+            let index_is : a - image ≡ it.area.offset + i = omega only it.inside in
+            store_in source statics tree is_for_x86 fits are_kept once datums bytes has_bytes small
+              from_datums m has_segments has_pages a (omega only it.inside)
+              (omega only (it.inside, d.inside))
+            ∙ ap (λ k. get_or bytes k 0) index_is
+            ∙ d.is_zero i (omega only it.inside);
+      }
+
   pub has_tables : HasTables source.declarations img image places
   unfolding datum_of
   has_tables = record {
@@ -558,4 +842,7 @@ mod _ (source : Source) (statics : List StaticId) (tree : Tree)
     differ = λ a b _ (first, is_first, at_first) (second, is_second, at_second).
         let same : second ≡ first = omega only (at_first, at_second) in
         tables_same a b first is_first (is_second ∙ ap some same);
+    in_locals = in_locals;
+    locals_in = locals_in;
+    locals_are = locals_are;
   }

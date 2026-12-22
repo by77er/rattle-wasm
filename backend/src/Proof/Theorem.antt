@@ -28,7 +28,7 @@ from WasmBackend.Program use
 from WasmBackend.Proof.Emitted use is_at, placement, program
 from WasmBackend.Proof.Entering use Stops
 from WasmBackend.Proof.Frame use Activation
-from WasmBackend.Proof.Held use has_tables
+from WasmBackend.Proof.Held use has_tables, locals_in_segment, locals_ready
 from WasmBackend.Proof.Image use HasTables
 from WasmBackend.Proof.Launching use
     agree, exposed_real, first as mir_start, memory, no_own, setting_here, shown, well_formed
@@ -148,7 +148,13 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
           has_bytes small from_datums m has_segments has_pages;
     shown =
         shown source layout.statics tree is_for_x86 fits are_kept once layout.datums bytes
-          has_bytes small from_datums m has_segments has_pages;
+          has_bytes small from_datums m has_segments has_pages
+          (locals_in_segment source layout.statics tree is_for_x86 fits are_kept once layout.datums
+            bytes has_bytes small from_datums m has_segments has_pages
+            (item_from source layout tree end is_laid));
+    locals_ready =
+        locals_ready source layout.statics tree is_for_x86 fits are_kept once layout.datums bytes
+          has_bytes small from_datums m has_segments has_pages (item_from source layout tree end is_laid);
     no_own =
         no_own source layout.statics tree is_for_x86 fits are_kept once layout.datums bytes
           has_bytes small from_datums m has_segments has_pages;
