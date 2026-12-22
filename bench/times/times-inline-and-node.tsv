@@ -1,0 +1,7 @@
+# wasm-opt -O3 --enable-bulk-memory --always-inline-max-function-size=150 --flexible-inline-max-function-size=600 --partial-inlining-ifs=4 on B.locals,wide.wasm; load before 2.08
+sieve	inline-wasmtime	9.677	9726 9677 9579	15700878
+sort	inline-wasmtime	5.896	5896 5911 5542	12612740189361603865
+trees	inline-wasmtime	1.900	1913 1900 1896	26214200
+fib	inline-wasmtime	1.470	1483 1470 1452	165580141
+collatz	inline-wasmtime	0.948	948 943 959	583065367 596
+# Node, one run each, the best variant (ms): collatz.locals,wide 1655; mandel.wide-opt 970; sieve.locals,wide 11869; sort.locals,wide 8064; trees.locals,wide 3104
