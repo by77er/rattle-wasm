@@ -4,7 +4,8 @@
 // mapping, unmapping and remapping pages) and the memory, and runs the module's last function, which
 // calls `main` and exits with what it returns (WasmBackend.Program's `entry`). Its
 // system calls are those of `rattle interpret`: read, write, report, exit_group, clock_gettime and
-// nanosleep, with a clock that only sleeping moves, so that runs can be compared.
+// nanosleep, with a clock that only sleeping moves, so that runs can be compared; and clock_getres, which
+// gives 1 ns as Linux does on x86-64 (`tests/wasm/clocks.rt`).
 
 const stackBottom = 65536n;
 const image = stackBottom + 1024n * 1024n;
@@ -20,7 +21,7 @@ class Stop extends Error {
 
 // The calls that it knows, by their numbers in Linux on x86-64, as the backend passes them
 // (WasmBackend.Bodies' `call_number`). `report` is the runtime's own, numbered past Linux's.
-const numbers = { 0: 'read', 1: 'write', 4294967296: 'report', 231: 'exit_group', 228: 'clock_gettime', 35: 'nanosleep' };
+const numbers = { 0: 'read', 1: 'write', 4294967296: 'report', 231: 'exit_group', 228: 'clock_gettime', 229: 'clock_getres', 35: 'nanosleep' };
 const nameOf = (number) => numbers[BigInt.asUintN(64, number)] ?? `number ${BigInt.asUintN(64, number)}`;
 
 const errno = (code) => BigInt.asUintN(64, BigInt(-code));
@@ -84,6 +85,13 @@ export async function run(program, { stdin = new Uint8Array(0) } = {}) {
     clock_gettime(_clock, buffer) {
       view().setBigUint64(Number(buffer), time / 1000000000n, true);
       view().setBigUint64(Number(buffer) + 8, time % 1000000000n, true);
+      return 0n;
+    },
+    clock_getres(_clock, buffer) {
+      if (buffer !== 0n) {
+        view().setBigUint64(Number(buffer), 0n, true);
+        view().setBigUint64(Number(buffer) + 8, 1n, true);
+      }
       return 0n;
     },
     nanosleep(asked, _left) {

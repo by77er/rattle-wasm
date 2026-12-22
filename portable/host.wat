@@ -1,6 +1,6 @@
 ;; The host that a compiled Rattle program needs, for runtimes that give WASI: Wasmtime and Wasmer.
 ;; It is portable/host.mjs again: the backend's six imports and the memory, with the system calls of
-;; `rattle interpret` and a clock that only sleeping moves. Run a program with
+;; `rattle interpret`, a clock that only sleeping moves, and clock_getres's 1 ns. Run a program with
 ;;   wasmtime run --preload host=host.wasm --invoke fN program.wasm
 ;; where fN is the program's last function, its entry. The ending goes to standard error last, as
 ;; portable/run.mjs writes it. Its own scratch space is the first 64 bytes, which programs leave alone.
@@ -79,6 +79,13 @@
         (i64.store (i32.wrap_i64 (local.get $b)) (i64.div_u (global.get $time) (i64.const 1000000000)))
         (i64.store (i32.add (i32.wrap_i64 (local.get $b)) (i32.const 8))
           (i64.rem_u (global.get $time) (i64.const 1000000000)))
+        (return (i64.const 0))))
+    (if (i64.eq (local.get $number) (i64.const 229))  ;; clock_getres: 1 ns, as Linux gives
+      (then
+        (if (i64.ne (local.get $b) (i64.const 0))
+          (then
+            (i64.store (i32.wrap_i64 (local.get $b)) (i64.const 0))
+            (i64.store (i32.add (i32.wrap_i64 (local.get $b)) (i32.const 8)) (i64.const 1))))
         (return (i64.const 0))))
     (if (i64.eq (local.get $number) (i64.const 35))  ;; nanosleep
       (then
