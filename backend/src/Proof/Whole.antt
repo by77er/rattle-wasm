@@ -10,7 +10,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 from Rattle.x64_refinement.specs.Convention use padded, type_size
 from RattleDenotation.Operations use Invocation
 from RattleFunction.Agreement use Agree, IsWellFormed, own_part
-from RattleFunction.Processor use Setting
+from RattleFunction.Processor use Setting, in_cache
 from RattleFunction.Proofs.Frame use Start
 from RattleLanguage.Bytes use end_of, in_range, range
 from RattleLanguage.Target use x86_64
@@ -30,7 +30,7 @@ from Wasm.Numbers use zero_of
 from WasmCompiler.Straight use straight
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, done, function_in, i64_of, own, ◌then◌, ◌⨾◌
-from WasmBackend.Bodies use calls_system, first_own, host_index, exit_number
+from WasmBackend.Bodies use calls_system, first_own, host_index, host_types, exit_number
 from WasmBackend.Program use
     Layout, Tree, entry, first_frame, frame_for, image, laid, leaf, module_of, numbered, places_in,
     stack_bottom, stack_size
@@ -38,7 +38,8 @@ from WasmBackend.Proof.Convention use Described, Entry, Shown, lent_by
 from WasmBackend.Proof.Exposed use ExposedAreReal
 from WasmBackend.Proof.Areas use Ready
 from WasmBackend.Proof.Reaches use End, Now, aborted, faulted, now_of, returned, stopped
-from WasmBackend.Proof.Linking use at_index, module_helps, one_tree, placed, places_fit
+from WasmBackend.Proof.Linking use at_index, module_helps, module_hosts, one_tree, placed, places_fit
+from WasmBackend.Proof.Host use HostContract
 from WasmBackend.Proof.Indirect use tabled_here
 from Wasm.Step use entry_in
 from WasmBackend.Proof.WordCode use Helps
@@ -258,17 +259,27 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
         S.Assumed h m helps stops x86_64 setting image places 0 stack_bottom low_limit (omega only)
           (omega only) refl stack_low (omega only) static_address has_tables fits_here is_for_x86 refl []
 
-    pub rest_here : ((this : WasmBackend.Proof.Frame.Activation) (t depth : ℕ) (result : Concrete)
+    -- The module's imports and its memory's bound, from the link step.
+    pub module_imports : m.imports ≡ host_types
+    module_imports = (module_hosts source layout m is_module).0
+
+    pub module_max_pages : m.max_pages ≡ 65536
+    module_max_pages = (module_hosts source layout m is_module).1
+
+    pub rest_here : HostContract h setting → ((a : ℕ) → in_cache setting.image a ≡ false)
+        → ((this : WasmBackend.Proof.Frame.Activation) (t depth : ℕ) (result : Concrete)
           → AssumedHere this t depth result)
-        → (this : WasmBackend.Proof.Frame.Activation) (t depth : ℕ) (result : Concrete)
+        → (this : WasmBackend.Proof.Frame.Activation) → this.setting ≡ setting
+        → (t depth : ℕ) (result : Concrete)
         → RestHere this t depth result
-    rest_here assumed this t depth result =
+    rest_here contract no_cache assumed this same t depth result =
         S.rest_from h m helps stops x86_64 setting image places 0 stack_bottom low_limit (omega only)
           (omega only) refl stack_low (omega only) static_address has_tables fits_here is_for_x86 refl []
-          this t depth result (assumed this t depth result)
+          contract no_cache module_imports module_max_pages this same t depth result
+          (assumed this t depth result)
 
-    mod _ (rest : (this : WasmBackend.Proof.Frame.Activation) (t depth : ℕ) (result : Concrete)
-            → RestHere this t depth result)
+    mod _ (rest : (this : WasmBackend.Proof.Frame.Activation) → this.setting ≡ setting
+            → (t depth : ℕ) (result : Concrete) → RestHere this t depth result)
         where
       abbrev answered : (depth : ℕ)
           → Answered h m (F.platform_of x86_64 setting) (enter setting.program) setting image places
