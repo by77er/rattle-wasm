@@ -26,7 +26,7 @@ from RattleMini.Statements.Calls use Passed, a_number, address_at, as_word, is_w
 use RattleMachine.History
 from RattleMiniProof.Invariant use Heap
 from RattleTrees.Proofs.Tree use root-node
-from Wasm.Interpreter use Host, Outcome, compute, out_of_fuel, perform, run
+from Wasm.Interpreter use Spent, Trapped, Host, Outcome, compute, out_of_fuel, perform, run
 from Wasm.Step use Stack, State
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, done, i64_of, ◌then◌, ◌⨾◌
@@ -160,21 +160,21 @@ frame_after_writes {Describes} {memory} frame new changes = record {
 -- A constant, then `return`.
 pub pushes_then_returns : (h : Host) (m : Module) (fuel : ℕ) (s : State) (vs : Stack) (v : W.Value)
     (rest : Code)
-    → (run h m fuel s vs (W.const v ⨾ W.return ⨾ rest) ≡ out_of_fuel)
+    → Spent (run h m fuel s vs (W.const v ⨾ W.return ⨾ rest))
       ⊎ (run h m fuel s vs (W.const v ⨾ W.return ⨾ rest) ≡ Outcome.returning s (v ∷ vs))
 unfolding run perform compute
-pushes_then_returns _ _ zero _ _ _ _ = inl refl
-pushes_then_returns _ _ (suc zero) _ _ _ _ = inl refl
-pushes_then_returns _ _ (suc (suc zero)) _ _ _ _ = inl refl
+pushes_then_returns _ _ zero _ _ _ _ = inl (_, refl)
+pushes_then_returns _ _ (suc zero) _ _ _ _ = inl (_, refl)
+pushes_then_returns _ _ (suc (suc zero)) _ _ _ _ = inl (_, refl)
 pushes_then_returns _ _ (suc (suc (suc _))) _ _ _ _ = inr refl
 
 -- `return` leaves at once, unless the fuel runs out.
 pub returning_runs : (h : Host) (m : Module) (fuel : ℕ) (s : State) (vs : Stack) (rest : Code)
-    → (run h m fuel s vs (W.return ⨾ rest) ≡ out_of_fuel)
+    → Spent (run h m fuel s vs (W.return ⨾ rest))
       ⊎ (run h m fuel s vs (W.return ⨾ rest) ≡ Outcome.returning s vs)
 unfolding run perform compute
-returning_runs _ _ zero _ _ _ = inl refl
-returning_runs _ _ (suc zero) _ _ _ = inl refl
+returning_runs _ _ zero _ _ _ = inl (_, refl)
+returning_runs _ _ (suc zero) _ _ _ = inl (_, refl)
 returning_runs _ _ (suc (suc _)) _ _ _ = inr refl
 
 mod _ (this : Activation) where
@@ -227,7 +227,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         elim (leads.goes (W.return ⨾ rest) fuel) [
           | inl ran_out ↦ spent ran_out
           | inr (more, _, is_run) ↦ elim (returning_runs h wasm more s (i64_of word ∷ vs) rest) [
-            | inl ran_out ↦ spent (is_run ∙ ran_out)
+            | inl ran_out ↦ spent (ran_out.0, is_run ∙ ran_out.1)
             | inr returns ↦
                 hands_back {after = before} (rw tree_is (ends (root-node _))) gives (is_run ∙ returns)
           ]
@@ -343,7 +343,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         elim (did.leads.goes (W.const (i64_of 0) ⨾ W.return ⨾ rest) fuel) [
           | inl ran_out ↦ spent ran_out
           | inr (more, _, is_run) ↦ elim (pushes_then_returns h wasm more did.state vs (i64_of 0) rest) [
-            | inl ran_out ↦ spent (is_run ∙ ran_out)
+            | inl ran_out ↦ spent (ran_out.0, is_run ∙ ran_out.1)
             | inr returns ↦
                 hands_back {after = before}
                   (rw is_read (ends (root-node _))) gives (is_run ∙ returns)

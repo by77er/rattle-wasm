@@ -22,6 +22,7 @@ from native.List use get_elem?, get_or, length, set
 from std.Bool use cond, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
+from std.Path use ◌≡◌
 
 pub data Outcome : Type 0 where
   finished : State → Stack → Outcome
@@ -31,6 +32,13 @@ pub data Outcome : Type 0 where
   trapping : Store → Outcome
   stuck : Outcome  -- which validation rules out
   out_of_fuel : Store → Outcome
+
+-- An outcome that ran out of fuel, or trapped, with the store it had then.
+abbrev pub Spent : Outcome → Type 0
+Spent o = (t : Store) × (o ≡ out_of_fuel t)
+
+abbrev pub Trapped : Outcome → Type 0
+Trapped o = (t : Store) × (o ≡ trapping t)
 
 -- What the host answers, by all that it was asked before: its results and the memory after it, or
 -- nothing, where it ends the program.

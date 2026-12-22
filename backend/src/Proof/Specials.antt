@@ -40,7 +40,7 @@ from RattleMini.Item use Places
 from RattleTrees.Node use op, ◌⊕◌
 from RattleTrees.Proofs.Tree use root-node
 from RattleTrees.Tree use Tree, root
-from Wasm.Interpreter use Host, Outcome, out_of_fuel, run, trapping
+from Wasm.Interpreter use Spent, Trapped, Host, Outcome, out_of_fuel, run, trapping
 from Wasm.Numbers use zero_of
 from Wasm.Step use Stack, State, Store
 use Wasm.Syntax as W

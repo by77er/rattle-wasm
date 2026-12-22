@@ -1,7 +1,7 @@
 -- Code without control flow, run at one go. An interpreter's fuel is no matter to it.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
-from Wasm.Interpreter use Host, Outcome, compute, finished, out_of_fuel, perform, run
+from Wasm.Interpreter use Host, Outcome, Spent, compute, finished, out_of_fuel, perform, run
 from Wasm.Step use Stack, State
 from Wasm.Syntax use Code, Instr, Module, done, ◌then◌, ◌⨾◌
 use Wasm.Interpreter
@@ -84,7 +84,7 @@ performs _ _ _ _ _ (W.frame _ _ _ _) is = absurd (true≢false (sym is))
 -- Run with `fuel`, the code runs out of it, or goes on to `rest` with no more fuel than it had.
 abbrev pub Goes : Host → Module → (fuel : ℕ) → Outcome → State → Stack → Code → Type 0
 Goes h m fuel outcome s vs rest =
-    (outcome ≡ out_of_fuel) ⊎ ((more : ℕ) × (more ≤ fuel) × (outcome ≡ run h m more s vs rest))
+    Spent (outcome) ⊎ ((more : ℕ) × (more ≤ fuel) × (outcome ≡ run h m more s vs rest))
 
 pub goes_within : {h : Host} {m : Module} {fuel fuel' : ℕ} {o : Outcome} {s : State} {vs : Stack}
     {rest : Code}
@@ -106,9 +106,9 @@ begins h m fuel s vs i code = by_outcome (perform h m fuel s vs i)
     by_outcome (finished _ _) = refl
     by_outcome (Interpreter.branching _ _ _) = refl
     by_outcome (Interpreter.returning _ _) = refl
-    by_outcome Interpreter.trapping = refl
+    by_outcome (Interpreter.trapping _) = refl
     by_outcome Interpreter.stuck = refl
-    by_outcome out_of_fuel = refl
+    by_outcome (out_of_fuel _) = refl
 
 mod _ (h : Host) (m : Module) (rest : Code) (s' : State) (vs' : Stack) where
   abbrev Runs : Code → Type 0
@@ -124,9 +124,9 @@ mod _ (h : Host) (m : Module) (rest : Code) (s' : State) (vs' : Stack) where
   one_more fuel _ _ code_runs true (finished s vs) is _ = code_runs fuel s vs is
   one_more _ _ _ _ true (Interpreter.branching _ _ _) is _ = absurd (none-ne-some _ is)
   one_more _ _ _ _ true (Interpreter.returning _ _) is _ = absurd (none-ne-some _ is)
-  one_more _ _ _ _ true Interpreter.trapping is _ = absurd (none-ne-some _ is)
+  one_more _ _ _ _ true (Interpreter.trapping _) is _ = absurd (none-ne-some _ is)
   one_more _ _ _ _ true Interpreter.stuck is _ = absurd (none-ne-some _ is)
-  one_more _ _ _ _ true out_of_fuel is _ = absurd (none-ne-some _ is)
+  one_more _ _ _ _ true (out_of_fuel _) is _ = absurd (none-ne-some _ is)
   one_more _ _ _ _ false _ _ is = absurd (true≢false (sym is))
 
   is_true : (b : Bool) (o : Outcome) (next : State → Stack → Option (State × Stack))
@@ -138,9 +138,9 @@ mod _ (h : Host) (m : Module) (rest : Code) (s' : State) (vs' : Stack) where
   pub straight : (code : Code) → Runs code
   unfolding run perform
   straight done fuel s vs is =
-      inr (fuel, omega, ap (λ end. elim end [ some (a, b) ↦ run h m fuel a b rest | none ↦ out_of_fuel ]) is)
-  straight (_ ⨾ _) zero _ _ _ = inl refl
-  straight (_ ⨾ _) (suc zero) _ _ _ = inl refl
+      inr (fuel, omega, ap (λ end. elim end [ some (a, b) ↦ run h m fuel a b rest | none ↦ Interpreter.stuck ]) is)
+  straight (_ ⨾ _) zero _ _ _ = inl (_, refl)
+  straight (_ ⨾ _) (suc zero) _ _ _ = inl (_, refl)
   straight (i ⨾ code) (suc (suc fuel)) s vs is =
       let is_so = is_true (is_straight i) (compute i s vs) (execute code) is in
       subst (λ o. Goes h m (suc (suc fuel)) o s' vs' rest)

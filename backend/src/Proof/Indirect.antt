@@ -372,7 +372,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
               (sym (then-then code tail rest))
               (elim goes [
                 | inl ran_out ↦ subst (Through h wasm answers IsFor memory s i params vs rest fuel)
-                    (sym ran_out) short
+                    (sym ran_out.1) short
                 | inr (more, within, is) ↦
                     subst (Through h wasm answers IsFor memory s i params vs rest fuel) (sym is)
                       (subst (λ n. Through h wasm answers IsFor memory s i params vs rest fuel

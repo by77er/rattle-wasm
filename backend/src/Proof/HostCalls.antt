@@ -93,8 +93,8 @@ mod _ (h : Host) (wasm : Module) where
       by_fuel : (more : Code) (fuel : ℕ)
           → Goes h wasm fuel (run h wasm fuel s vs ((W.call x ⨾ done) then more))
               (answered s x arguments reply.results reply.received) (reply.results ++ rest) more
-      by_fuel more zero = inl refl
-      by_fuel more (suc zero) = inl (begins h wasm zero s vs (W.call x) more)
+      by_fuel more zero = inl (_, refl)
+      by_fuel more (suc zero) = inl (_, begins h wasm zero s vs (W.call x) more)
       by_fuel more (suc (suc fuel)) =
           inr (suc fuel, omega,
             begins h wasm (suc fuel) s vs (W.call x) more

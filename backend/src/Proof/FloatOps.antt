@@ -62,7 +62,7 @@ from RattleSep.Proofs.Ieee.Fits use add-fits, div-fits, mul-fits, rounded-fits, 
 from RattleTrees.Node use ω
 from RattleTrees.Proofs.Tree use root-node
 from RattleTrees.Tree use ◌>>=◌
-from Wasm.Interpreter use Host, Outcome, compute, finished, perform, run
+from Wasm.Interpreter use Spent, Trapped, Host, Outcome, compute, finished, perform, run
 from Wasm.Step use Stack, State
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Instr, Module, done, float_of, i64_of, ◌then◌, ◌⨾◌
@@ -186,14 +186,14 @@ changed_bits W.f64 W.f32 a = settled W.f32 (rounded binary32 (of_bits binary64 a
 changed_bits _ _ a = a
 
 mod _ (h : Host) (wasm : Module) where
-  ran_out : (s : State) (vs : Stack) (code : Code) → run h wasm zero s vs code ≡ Outcome.out_of_fuel
+  ran_out : (s : State) (vs : Stack) (code : Code) → Spent (run h wasm zero s vs code)
   unfolding run
-  ran_out _ _ _ = refl
+  ran_out _ _ _ = (_, refl)
 
   ran_out_after : (s : State) (vs : Stack) (i : Instr) (rest : Code)
-      → run h wasm (suc zero) s vs (i ⨾ rest) ≡ Outcome.out_of_fuel
+      → Spent (run h wasm (suc zero) s vs (i ⨾ rest))
   unfolding run perform
-  ran_out_after _ _ _ _ = refl
+  ran_out_after _ _ _ _ = (_, refl)
 
   goes_computed : {s s' : State} {vs vs' : Stack} (i : Instr)
       → ((fuel : ℕ) → perform h wasm (suc fuel) s vs i ≡ finished s' vs')

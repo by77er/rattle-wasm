@@ -2,7 +2,7 @@
 -- has them as its functions 6, 7 and 8.
 
 from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Wasm.Interpreter use Host, after_call, compute, out_of_fuel, run
+from Wasm.Interpreter use Spent, Trapped, Host, after_call, compute, out_of_fuel, run
 from Wasm.Step use Stack, State, entered
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, done, function_in, i64_of, own, ◌⨾◌
@@ -94,7 +94,7 @@ mod _ (h : Host) (m : Module) where
   returns_by {s} {s'} {body} {count} {results} it = record { goes = by_fuel }
     where
       by_fuel : (fuel : ℕ)
-          → (run h m fuel s [] body ≡ out_of_fuel) ⊎ Ending h m count (run h m fuel s [] body) s'.store results
+          → Spent (run h m fuel s [] body) ⊎ Ending h m count (run h m fuel s [] body) s'.store results
       by_fuel fuel = elim (ends_so h m it fuel) [
         | inl ran_out ↦ inl ran_out
         | inr ended ↦ inr (λ caller outer. rw ended refl)
