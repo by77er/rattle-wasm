@@ -96,6 +96,39 @@ has a statement that 1a leaves to memory (calls, or special assignments such as 
 Stage 1b, which lets every function keep its homes, is what should move these. Raw:
 `bench/times/promote-1a.tsv`.
 
+## Stage 1b: homes in locals around calls, specials, storage and returns
+
+Branch `proof/promote`. A call or a special assignment (checked arithmetic's helpers, floats,
+system calls) with promoted homes is compiled `around` them: the homes are written to the frame
+before its code and read back after it, and its code is the one proved with no promoted home
+(`Structure.around_ok`, which lifts any such proof; the plain code cannot leave for a label, shown by
+running its proof under two label maps). `with_storage` is proved with the homes
+(`Storage.storage_ok` for any list), and a return of a non-word writes them back first. Locals that
+share a home share its WebAssembly local. Since each call costs a store and a load of every home, the
+compiler keeps homes in locals only for bodies with loops none of which makes a call that is not on
+its way to a trap (`Bodies.is_hot`; a choice, the proof covers any list that passes the checks).
+`OPTIMIZE=1` runs Rattle's MIR optimizer first; "opt, none" is the same with promotion switched off.
+Median of 5 runs, Wasmtime, `heavy mid 2` (load 1.8–6.4).
+
+| | after copies | 1a | **1b** | opt, none | **opt, 1b** |
+|---|---|---|---|---|---|
+| collatz | 2.619 | 2.777 | **1.753** | 2.417 | **2.464** |
+| fib | 2.589 | 2.544 | **2.363** | 2.545 | **2.373** |
+| sieve | 16.19 | 17.00 | **16.73** | 2.418 | **2.246** |
+| sort | 10.19 | 9.900 | **9.047** | 1.978 | **2.052** |
+| mandel | 3.577 | 4.016 | **3.608** | 3.631 | **3.979** |
+| trees | 3.885 | 4.316 | **4.057** | 1.489 | **1.315** |
+
+Why the hot functions fell back in 1a, from their MIR: `steps` (collatz) checks `3 * x + 1` with
+`overflowing_mul` and calls the panic function on overflow, then `unreachable`; that call was the
+first statement with no code. It now runs around the call, and `steps` keeps its 23 homes in
+locals: collatz is a third faster. `fib` and `count_primes` (sieve) call in their hot paths, so they
+keep their homes in the frame. Every `main` that prints still falls back: building `fmt::Arguments`
+copies aggregates of other sizes than 1, 2, 4 or 8 bytes, which have no code with promoted homes.
+After `OPTIMIZE=1` inlines the loops into `main`, that is what stops promotion paying there (collatz,
+mandel). mandel's loop would also run its float operations (specials) around, so it needs a promoted
+form of them first. Raw: `bench/times/promote-1b.tsv`.
+
 ## What the code looks like
 
 `fib`'s body is 292 WebAssembly instructions in ours (`out/variants/fib.wat`, function 148) against

@@ -55,11 +55,11 @@ from Prim.Native.String use String
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, FloatTy, FunctionType, Instr, ValueTy, done, i64_of, int, ◌then◌, ◌⨾◌
 from WasmBackend.Words use
-    Frame, Promoted, as_address, command_code, fill_code, flush_code, frame_pointer, guarded, home_access,
+    Frame, Promoted, apart_all, around, as_address, command_code, fill_code, flush_code, frame_pointer, guarded, home_access,
     indexed_below, inside_homes, load_code, number_code, one, temporaries, valid, width_for, word_code
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_elem?, length, replicate, take
-from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 
@@ -256,7 +256,7 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
   call_target (address_of (function_item callee)) _ =
       bind (frame.places (function_item callee)) λ index. some (one (W.call (first_own + index)))
   call_target target count =
-      bind (word_code frame target)
+      bind (word_code (record frame { promoted = [] }) target)
         λ code. some (code then W.change W.wrap_i64 ⨾ W.call_indirect (function_type count) ⨾ done)
 
   abbrev pub keep : (temporary : ℕ) → Home → Code
@@ -273,7 +273,7 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
         (target : Word) → List Operand → (result : Home) (top : ℕ) → Option Code
     function_call target arguments result top = do
       laid ← lay context plan frame.places arguments top
-      writes ← command_code frame temporary laid.command
+      writes ← command_code (record frame { promoted = [] }) temporary laid.command
       _ ← only_if (leb (plan.limit + 8 * (length laid.passed - 6)) plan.size) tt
       how ← call_target target (length laid.passed)
       some (writes
@@ -310,12 +310,12 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
     return_code result a = elim (is_word result) [
       | true ↦ bind (as_word context plan a) λ it. bind (passed_word it) λ code.
           some (flush_code frame.promoted then code then one W.return)
-      | false ↦ guarded frame.promoted do
+      | false ↦ do
         writes ←
             Operands.write context plan frame.places a
               (object (load Bits64 (below result_depth)) result)
-        code ← command_code frame temporary writes
-        some (code then number_code 0 then one W.return)
+        code ← command_code (record frame { promoted = [] }) temporary writes
+        some (flush_code frame.promoted then (code then number_code 0 then one W.return))
     ]
 
     -- ---- Entering
@@ -439,7 +439,7 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
     special to (intrinsic Intrinsic.wake _) = bind (plan.home to) λ home. some (number_code 0 then keep temporary home)
     special to (intrinsic Intrinsic.spawn _) = bind (plan.home to) λ home. some (number_code 0 then keep temporary home)
     special to (intrinsic name operands) = elim (atomic name operands to) [
-      | some command ↦ command_code frame temporary command
+      | some command ↦ command_code (record frame { promoted = [] }) temporary command
       | none ↦ none
     ]
     special to (binary op ty a b) = do
@@ -468,10 +468,11 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
     unfoldable mutual
       pub run_statement : (result : Concrete) → Statement → (top depth : ℕ) (exits : List ℕ) → Option Code
       run_statement _ (assign to rvalue) _ _ _ =
-          either (simply (assign to rvalue)) λ _. guarded frame.promoted (special to rvalue)
+          either (simply (assign to rvalue)) λ _. around frame.promoted temporary (special to rvalue)
       run_statement _ (call to name arguments) top _ _ =
-          guarded frame.promoted (call_statement to name arguments top)
-      run_statement result (with_storage pointer ty body) top depth exits = guarded frame.promoted do
+          around frame.promoted temporary
+            (call_statement to name arguments top)
+      run_statement result (with_storage pointer ty body) top depth exits = do
         begun ← begin_storage pointer ty top
         rest ← run_body result body begun.1 depth exits
         some (begun.0 then rest)
@@ -532,22 +533,78 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
 -- ---- Promoted homes
 
 -- The locals with a home of a word's width, from `local` on, given the WebAssembly locals from `index` on.
-unfoldable pub candidates : (Local → Option Home) → (index local remaining : ℕ) → List Promoted
-candidates _ _ _ zero = []
-candidates home index local (suc remaining) = elim (home local) [
-  | none ↦ candidates home index (suc local) remaining
+-- A home that overlaps one already `seen` is left out: locals that share a home share its WebAssembly
+-- local.
+unfoldable pub candidates : (Local → Option Home) → (index local remaining : ℕ) → List Promoted → List Promoted
+candidates _ _ _ zero _ = []
+candidates home index local (suc remaining) seen = elim (home local) [
+  | none ↦ candidates home index (suc local) remaining seen
   | some it ↦ elim (width_for it.size) [
-      | none ↦ candidates home index (suc local) remaining
-      | some w ↦ record { depth = it.depth; index = index; width = w } ∷ candidates home (suc index) (suc local) remaining
+      | none ↦ candidates home index (suc local) remaining seen
+      | some w ↦
+          let p : Promoted = record { depth = it.depth; index = index; width = w } in
+          cond (apart_all p seen)
+            (p ∷ candidates home (suc index) (suc local) remaining (p ∷ seen))
+            (candidates home index (suc local) remaining seen)
     ]
 ]
 
+-- Whether a body is on its way to a trap: it is `unreachable` or an abort.
+abbrev pub is_cold : Body → Bool
+is_cold (then_body unreachable _) = true
+is_cold (then_body (abort _) _) = true
+is_cold _ = false
+
+-- Whether a body has a loop.
+unfoldable mutual
+  pub loops_body : Body → Bool
+  loops_body skip = false
+  loops_body (then_body first rest) = loops_statement first || loops_body rest
+
+  pub loops_statement : Statement → Bool
+  loops_statement (with_storage _ _ body) = loops_body body
+  loops_statement (Statement.cond _ on_true on_false) = loops_body on_true || loops_body on_false
+  loops_statement (switch _ arms) = loops_arms arms
+  loops_statement (block body) = loops_body body
+  loops_statement (loop _) = true
+  loops_statement _ = false
+
+  pub loops_arms : Arms → Bool
+  loops_arms (otherwise body) = loops_body body
+  loops_arms (arm _ body rest) = loops_body body || loops_arms rest
+
+-- Whether a body makes, in a loop, a call that is not on its way to a trap (`inside` says whether
+-- the body is in a loop).
+unfoldable mutual
+  pub hot_body : (inside : Bool) → Body → Bool
+  hot_body _ skip = false
+  hot_body inside (then_body (call _ _ _) rest) = (inside && not (is_cold rest)) || hot_body inside rest
+  hot_body inside (then_body first rest) = hot_statement inside first || hot_body inside rest
+
+  pub hot_statement : (inside : Bool) → Statement → Bool
+  hot_statement inside (with_storage _ _ body) = hot_body inside body
+  hot_statement inside (Statement.cond _ on_true on_false) = hot_body inside on_true || hot_body inside on_false
+  hot_statement inside (switch _ arms) = hot_arms inside arms
+  hot_statement inside (block body) = hot_body inside body
+  hot_statement _ (loop body) = hot_body true body
+  hot_statement _ _ = false
+
+  pub hot_arms : (inside : Bool) → Arms → Bool
+  hot_arms inside (otherwise body) = hot_body inside body
+  hot_arms inside (arm _ body rest) = hot_body inside body || hot_arms inside rest
+
+-- Each call costs a store and a load of every promoted home, and the homes pay for themselves in
+-- loops: so the homes stay in the frame unless the body has loops and none makes such a call. (A
+-- choice of the compiler: the code is proved whichever it makes.)
+abbrev pub is_hot : Body → Bool
+is_hot body = not (loops_body body) || hot_body false body
+
 -- The homes that a function's body keeps in locals, from its first own local on (its temporaries
--- come after them); none, unless they are apart and in the frame.
-abbrev pub promoted_for : Plan → (count locals : ℕ) → List Promoted
-promoted_for plan count locals =
+-- come after them); none, unless they are apart and in the frame, or if the body has hot calls.
+abbrev pub promoted_for : Plan → (count locals : ℕ) → Bool → List Promoted
+promoted_for plan count locals hot =
     let base = first_temporary count in
-    let found = candidates plan.home base 0 locals in
+    let found = cond hot [] (candidates plan.home base 0 locals []) in
     cond (valid found && inside_homes plan.homes_end found && indexed_below (base + length found) found) found []
 
 -- The body with the promoted homes, if it has code with them; else with none.
@@ -572,7 +629,7 @@ compiled_in frame stack_limit declarations context f = do
     let count = length f.parameters
     let base = first_temporary count
     chosen ← body_for frame stack_limit context plan base result f.body
-      (promoted_for plan count (length (local_types f)))
+      (promoted_for plan count (length (local_types f)) (is_hot f.body))
     enter ← prologue frame stack_limit context plan (base + length chosen.0) count
     some (record {
       type = function_type count;

@@ -44,7 +44,7 @@ from WasmBackend.Proof.Frame use
     scene_of, the_frame
 from WasmBackend.Proof.Passing use IsInside, pushes_passed_in, word_for, word_found
 from WasmBackend.Proof.Promoting use Readable, Writable, flush_runs, held_kept
-from WasmBackend.Proof.Structure use guarded_empty
+from WasmBackend.Proof.Structure use guarded_empty, homes_writable
 from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers, ends, faults, pauses
 from WasmBackend.Proof.Structure use Proves, cframe
 from WasmBackend.Proof.WordCode use Held, Helps, Shows, View, code_frame_in, held_in, view_in
@@ -202,44 +202,6 @@ mod _ (this : Activation) where
     has_bytes = λ a r. it.has_bytes a (grind_qf only r);
   }
 
-  -- The promoted homes are the frame's own bytes, which the code may write.
-  pub homes_writable : (h : Host) (m : Module) (helps : Helps h m) (promoted : List Promoted) {kept : List Promoted}
-      {scope : Scope this} {touched : List History.Access} {t : ℕ} {memory : Memory} {locals : Locals} {s : State}
-      (st : StandsP this kept scope touched t memory locals s)
-      → inside_homes this.plan.homes_end promoted ≡ true
-      → Writable h m (the_frame this) this.fits (rights_in this (record { memory = memory; touched = touched })) helps
-          promoted
-  unfolding inside_homes
-  homes_writable _ _ _ [] _ _ = tt
-  homes_writable h m helps (p ∷ rest) {touched = touched} {memory = memory} st ok =
-      let order = is_ordered this in
-      let deep : 64 + byte_count p.width ≤ p.depth = (leb-eq-true_iff _ _).0 (grind_qf only ok) in
-      let in_homes : p.depth ≤ this.plan.homes_end = (leb-eq-true_iff _ _).0 (grind_qf only ok) in
-      (frame_is_writable st.frame.is_laid_out st.well_formed (record { memory = memory; touched = touched }) refl
-          (frame_pointer this - p.depth) (byte_count p.width)
-          (inl (omega only (deep, in_homes, order.has_frame, order.has_plan)))
-          λ a low high. inl (inl (omega only (deep, in_homes, low, high, order.has_frame, order.has_plan))),
-        homes_writable h m helps rest st (grind_qf only ok))
-
-  -- And read.
-  pub homes_readable : (h : Host) (m : Module) (helps : Helps h m) (promoted : List Promoted) {kept : List Promoted}
-      {scope : Scope this} {touched : List History.Access} {t : ℕ} {memory : Memory} {locals : Locals} {s : State}
-      (st : StandsP this kept scope touched t memory locals s)
-      → inside_homes this.plan.homes_end promoted ≡ true
-      → Readable h m (the_frame this) this.fits (rights_in this (record { memory = memory; touched = touched })) helps
-          promoted
-  unfolding inside_homes
-  homes_readable _ _ _ [] _ _ = tt
-  homes_readable h m helps (p ∷ rest) {touched = touched} {memory = memory} st ok =
-      let order = is_ordered this in
-      let deep : 64 + byte_count p.width ≤ p.depth = (leb-eq-true_iff _ _).0 (grind_qf only ok) in
-      let in_homes : p.depth ≤ this.plan.homes_end = (leb-eq-true_iff _ _).0 (grind_qf only ok) in
-      (omega only (in_homes, order.has_frame, order.has_plan),
-        frame_is_readable st.frame.is_laid_out st.well_formed (record { memory = memory; touched = touched }) refl
-          (frame_pointer this - p.depth) (byte_count p.width)
-          λ a low high. inl (inl (omega only (deep, in_homes, low, high, order.has_frame, order.has_plan))),
-        homes_readable h m helps rest st (grind_qf only ok))
-
 mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation)
     (touched : List History.Access) (t : ℕ) (helps : Helps h wasm) (limit stack_limit : ℕ)
     (result : Concrete) where
@@ -315,7 +277,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         ])
 
   -- A value that is not a word goes to the result's address, and the result is 0.
-  by_place : (labels : ℕ → ℕ) (a : Operand) (scope : Scope this) (code rest : Code) (fuel : ℕ)
+  by_place : {kept : List Promoted} (labels : ℕ → ℕ) (a : Operand) (scope : Scope this) (code rest : Code) (fuel : ℕ)
       (before : Now) (locals : Locals) (s : State) (vs : Stack) (value : Value)
       → result ≡ this.result_type
       → is_word result ≡ false
@@ -329,7 +291,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       → Mir.read this.context locals a ≡ some value
       → (st : Stands this scope touched t before.memory locals s)
       → Heard platform before s
-      → After h wasm platform answers (Stands this scope touched t) (G scope) limit labels before
+      → After h wasm platform answers (StandsP this kept scope touched t) (G scope) limit labels before
           (Den.run_statement this.context (local_types this.f) (return a) locals) vs rest
           (run h wasm fuel s vs (code then rest))
   unfolding CanCompute value
@@ -456,22 +418,56 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   by_value labels a scope code rest fuel before locals s vs value found same_result is_read st heard true typed true is =
       by_word labels a scope code rest fuel before locals s vs value is (rw is at found) is_read st heard
   by_value labels a scope code rest fuel before locals s vs value found same_result is_read st heard true typed false is =
-      let guarded_found = rw is at found in
-      subst (λ promoted.
-          guarded promoted
-            (bind
-              (Operands.write this.context this.plan this.places a
-                (object (load_word Bits64 (below result_depth)) result))
-              (λ writes. bind (command_code (code_frame_in promoted (the_frame this)) t writes)
-                λ c. some (c then number_code 0 then one W.return)))
-            ≡ some code
-          → StandsP this promoted scope touched t before.memory locals s
-          → After h wasm platform answers (StandsP this promoted scope touched t) (G scope) limit labels before
-              (Den.run_statement this.context (local_types this.f) (return a) locals) vs rest
-              (run h wasm fuel s vs (code then rest)))
-        (sym (guarded_empty this.promoted guarded_found))
-        (λ found' st'. by_place labels a scope code rest fuel before locals s vs value same_result is typed found' is_read st' heard)
-        guarded_found st
+      let to = object (load_word Bits64 (below result_depth)) result in
+      let found1 :
+          bind (Operands.write this.context this.plan this.places a to)
+            (λ writes. bind (command_code (code_frame (the_frame this)) t writes)
+              λ c. some (flush_code this.promoted then (c then number_code 0 then one W.return)))
+          ≡ some code =
+        rw is at found in
+      let (writes, is_writes, after_writes) =
+        bind_found (Operands.write this.context this.plan this.places a to) _ found1 in
+      let (c, is_c, same) = bind_found (command_code (code_frame (the_frame this)) t writes) _ after_writes in
+      let inner : Code = c then number_code 0 then one W.return in
+      let found2 :
+          bind (Operands.write this.context this.plan this.places a to)
+            (λ writes. bind (command_code (code_frame (the_frame this)) t writes)
+              λ c. some (c then number_code 0 then one W.return))
+          ≡ some inner =
+        subst (λ w. bind w (λ writes. bind (command_code (code_frame (the_frame this)) t writes)
+              λ c. some (c then number_code 0 then one W.return)) ≡ some inner) (sym is_writes)
+          (subst (λ x. bind x (λ c. some (c then number_code 0 then one W.return)) ≡ some inner) (sym is_c) refl) in
+      let rights = rights_in this (record { memory = before.memory; touched = st.seen }) in
+      let flushed =
+        flush_runs h wasm (the_frame this) this.fits rights helps this.promoted st.bytes st.well_formed.has_bytes s
+          (view_in this.promoted st.shows) (held_in this.promoted st.shows)
+          (homes_writable this h wasm helps this.promoted st this.promoted_inside) vs in
+      let s1 : State = flushed.state in
+      let st1 : Stands this scope touched t before.memory locals s1 = record {
+        bytes = st.bytes;
+        well_formed = st.well_formed;
+        frame = st.frame;
+        seen = st.seen;
+        shows = flushed.shows;
+        room = record { apart = st.room.apart; fits = rw flushed.same_locals st.room.fits };
+      } in
+      let heard1 : Heard platform before s1 =
+        heard_after {trace = before.trace} {trace' = before.trace} {s = s} {s' = s1} flushed.leads.keeps refl heard in
+      let shape : code then rest ≡ flush_code this.promoted then (inner then rest) =
+        ap (λ x. x then rest) (sym (some-injective _ _ same))
+        ∙ then-then (flush_code this.promoted) inner rest in
+      subst (λ x. After h wasm platform answers (StandsIn this scope touched t) (G scope) limit labels before
+          (Den.run_statement this.context (local_types this.f) (return a) locals) vs rest (run h wasm fuel s vs x))
+        (sym shape)
+        (elim (flushed.leads.goes (inner then rest) fuel) [
+          | inl ran_out ↦ spent pauses (ran_out_seen before s ran_out.0 (ran_out.2 ∙ flushed.leads.keeps) heard) ran_out.1
+          | inr (more, _, at) ↦
+              subst (After h wasm platform answers (StandsIn this scope touched t) (G scope) limit labels before
+                  (Den.run_statement this.context (local_types this.f) (return a) locals) vs rest)
+                (sym at)
+                (by_place {kept = this.promoted} labels a scope inner rest more before locals s1 vs value same_result is
+                  typed found2 is_read st1 heard1)
+        ])
 
   -- `return` hands back MIR's value.
   pub returns_ok : result ≡ this.result_type → (a : Operand)
