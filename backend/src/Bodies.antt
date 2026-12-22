@@ -56,6 +56,7 @@ use Wasm.Syntax as W
 from Wasm.Syntax use Code, FloatTy, FunctionType, Instr, ValueTy, done, i64_of, int, ◌then◌, ◌⨾◌
 from WasmBackend.Words use
     Frame, Promoted, apart_all, around, as_address, command_code, fill_code, flush_code, frame_pointer, guarded, home_access,
+    in_local, in_memory, refused,
     indexed_below, inside_homes, load_code, number_code, one, temporaries, valid, width_for, word_code
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_elem?, length, replicate, take
@@ -470,12 +471,49 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
           then keep temporary home)
     special _ _ = none
 
+    -- Where the word on the stack goes, for `to`'s home: as `keep` has it, but in the home's local
+    -- if it is promoted. Otherwise no promoted home may have a byte of it, and the temporary is not
+    -- one of theirs.
+    abbrev pub keep_in : Home → Option Code
+    keep_in home = elim home.size [
+      | zero ↦ some (one W.drop)
+      | suc _ ↦ elim (home_access frame.promoted home.depth Bits64) [
+          | in_local index ↦ some (one (W.local_set index))
+          | in_memory ↦ cond (indexed_below temporary frame.promoted) (some (keep temporary home)) none
+          | refused ↦ none
+        ]
+    ]
+
+    -- A float operation or rounding cast with the promoted homes in their locals: as `special`
+    -- does it, with each operand's word and the result where `passed_word` and `keep_in` have them.
+    abbrev pub float_code : (to : ℕ) → Rvalue → Option Code
+    float_code to (binary op ty a b) = do
+      home ← plan.home to
+      f ← concrete context ty >>= float_type
+      code ← float_operation op f
+      first ← as_word context plan a
+      second ← as_word context plan b
+      first' ← passed_word first
+      second' ← passed_word second
+      kept ← keep_in home
+      some (first' then to_float f then second' then to_float f then code then kept)
+    float_code to (rounding_cast _ old new a) = do
+      home ← plan.home to
+      from ← concrete context old >>= float_type
+      into ← concrete context new >>= float_type
+      it ← as_word context plan a
+      it' ← passed_word it
+      kept ← keep_in home
+      some (it' then to_float from then float_change from into then from_float into then kept)
+    float_code _ _ = none
+
     -- `depth` counts the WebAssembly labels around the code, and `exits` has the depth of each of
     -- MIR's: a block's end or a loop's start.
     unfoldable mutual
       pub run_statement : (result : Concrete) → Statement → (top depth : ℕ) (exits : List ℕ) → Option Code
       run_statement _ (assign to rvalue) _ _ _ =
-          either (simply (assign to rvalue)) λ _. around frame.promoted temporary (special to rvalue)
+          either (simply (assign to rvalue)) λ _. either (float_code to rvalue)
+            λ _. around frame.promoted temporary (special to rvalue)
       run_statement _ (call to name arguments) top _ _ =
           around frame.promoted temporary
             (call_statement to name arguments top)
@@ -595,6 +633,9 @@ is_direct _ _ _ _ _ (return _) = true
 is_direct _ _ _ _ _ (label _) = true
 is_direct _ _ _ _ _ (abort _) = true
 is_direct _ _ _ _ _ unreachable = true
+is_direct frame stack_limit context plan temporary (assign to rvalue) =
+    is_some (Simple.simple context plan frame.places (assign to rvalue) >>= command_code frame temporary)
+    || is_some (float_code frame stack_limit context plan temporary to rvalue)
 is_direct frame _ context plan temporary statement =
     is_some (Simple.simple context plan frame.places statement >>= command_code frame temporary)
 

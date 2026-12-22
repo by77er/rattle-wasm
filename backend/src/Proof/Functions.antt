@@ -58,7 +58,7 @@ from WasmBackend.Bodies use first_own
 from WasmBackend.Proof.Control use Follows, ran_out_seen
 from WasmBackend.Proof.Host use Declined
 from WasmBackend.Proof.Kept use Spends
-from WasmBackend.Proof.Frame use Activation, Scope, Stands, StandsIn, rights_in, the_frame
+from WasmBackend.Proof.Frame use Activation, Scope, Stands, StandsIn, StandsP, rights_in, the_frame
 from WasmBackend.Proof.Promoting use fill_runs, indexed_of, missing_zero, view_filled
 from WasmBackend.Proof.Structure use homes_readable
 from WasmBackend.Words use Promoted, fill_code, indexed_below, inside_homes, temporaries, valid
@@ -66,7 +66,7 @@ from WasmCompiler.Correct use then-then
 from RattleMiniProof.Invariant use Heap
 from WasmBackend.Proof.Returning use Gives
 from WasmBackend.Proof.Structure use Proves, ProvesBody
-from WasmBackend.Proof.WordCode use Helps, code_frame, shows_in
+from WasmBackend.Proof.WordCode use Helps, code_frame, code_frame_in, shows_in
 from WasmBackend.Words use Frame as CodeFrame
 from RattleDenotation.Context use Context, concrete, has_type
 from RattleDenotation.Denotation use Flow
@@ -304,6 +304,14 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
         → B.special (code_frame (the_frame this)) stack_limit this.context this.plan t to rvalue ≡ some code
         → Follows h wasm platform (answers (suc depth)) (Stands this scope touched t) (Gives this result scope)
             (suc depth) labels
+            (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
+    -- The float operations and casts, with any promoted homes.
+    pub floats : (promoted : List Promoted) → valid promoted ≡ true
+        → (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (rvalue : Rvalue) (code : Code)
+        → B.float_code (code_frame_in promoted (the_frame this)) stack_limit this.context this.plan t to rvalue
+          ≡ some code
+        → Follows h wasm platform (answers (suc depth)) (StandsP this promoted scope touched t)
+            (Gives this result scope) (suc depth) labels
             (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
 
   mod _ (rest : (this : Activation) → this.setting ≡ setting → (t depth : ℕ) (result : Concrete)
@@ -663,6 +671,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
                   (suc depth) stack_limit c.result = record {
                 simple_done = λ scope. simple_is_done target this scope ((rest this refl t depth c.result).apart scope);
                 specials = (rest this refl t depth c.result).specials;
+                floats = (rest this refl t depth c.result).floats this.promoted this.promoted_valid;
                 calls = calls_ok h wasm platform (answers (suc depth)) this touched t helps (Gives this c.result)
                     (suc depth) stack_limit c.result IsFor
                     (calling_by h wasm platform (answers (suc depth)) this touched t helps (Gives this c.result)
