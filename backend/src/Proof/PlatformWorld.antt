@@ -113,7 +113,7 @@ pub load_same : (memory other : Memory) (place : Location)
 load_same memory other place same = rw (same) refl
 
 -- What a load that is done found.
-shape : (aligned empty live clear : Bool) (nothing here bytes : Bytes)
+pub shape : (aligned empty live clear : Bool) (nothing here bytes : Bytes)
     → (require aligned >> cond empty (done nothing) (require live >> (require clear >> done here)))
       ≡ done bytes
     → (aligned ≡ true)
