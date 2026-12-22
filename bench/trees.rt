@@ -1,0 +1,37 @@
+#![dialect(Rust)]
+// Allocation: build and walk binary trees of boxes, as in the binary-trees benchmark.
+
+struct Node {
+    left: Option<Box<Node>>,
+    right: Option<Box<Node>>,
+}
+
+fn make(depth: u32) -> Box<Node> {
+    if depth == 0 {
+        Box::new(Node { left: None, right: None })
+    } else {
+        Box::new(Node { left: Some(make(depth - 1)), right: Some(make(depth - 1)) })
+    }
+}
+
+fn check(node: &Node) -> u64 {
+    let mut count = 1;
+    if let Some(left) = &node.left {
+        count += check(left);
+    }
+    if let Some(right) = &node.right {
+        count += check(right);
+    }
+    count
+}
+
+fn main() {
+    let mut total: u64 = 0;
+    let mut round = 0;
+    while round < 200 {
+        let tree = make(16);
+        total += check(&tree);
+        round += 1;
+    }
+    println!("{}", total);
+}
