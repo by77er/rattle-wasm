@@ -19,7 +19,7 @@ from WasmBackend.Bodies use spilled
 from WasmBackend.Proof.Frame use Activation, IsLaidOut, Scope, frame_pointer, rights_in, the_frame
 from WasmBackend.Proof.Homes use frame_is_readable, frame_is_writable, is_ordered
 from WasmBackend.Proof.Passing use IsInside, passed_is_word, word_for, word_of
-from WasmBackend.Proof.WordCode use code_frame
+from WasmBackend.Proof.WordCode use code_frame, memory_when_empty
 from WasmBackend.Words use command_code
 from WasmCompiler.Correct use then-then
 from RattleFunction.Agreement use IsWellFormed
@@ -38,11 +38,13 @@ spills size index (first ∷ rest) =
 
 -- Their code is the call's.
 pub spills_code : (frame : WasmBackend.Words.Frame) (stack_limit t size index : ℕ) (passed : List Passed)
+    → frame.promoted ≡ []
     → command_code frame t (spills size index passed) ≡ some (spilled frame stack_limit size index passed)
 unfolding spills spilled command_code WasmBackend.Words.word_code
-spills_code frame stack_limit t size index [] = refl
-spills_code frame stack_limit t size index (first ∷ rest) =
-    rw (passed_is_word frame stack_limit first, spills_code frame stack_limit t size (suc index) rest,
+spills_code frame stack_limit t size index [] _ = refl
+spills_code frame stack_limit t size index (first ∷ rest) empty =
+    rw (memory_when_empty frame empty (below (size - 8 * index)) Bits64,
+        passed_is_word frame stack_limit first empty, spills_code frame stack_limit t size (suc index) rest empty,
         then-then (WasmBackend.Bodies.passed_code frame stack_limit first)
           (W.store W.i64 W.bits64 0 W.⨾ W.done) (spilled frame stack_limit size (suc index) rest))
       refl

@@ -54,7 +54,8 @@ from Prim.Native.String use String
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, FloatTy, FunctionType, Instr, ValueTy, done, i64_of, int, ◌then◌, ◌⨾◌
 from WasmBackend.Words use
-    Frame, as_address, command_code, frame_pointer, number_code, one, temporaries, word_code
+    Frame, as_address, command_code, flush_code, frame_pointer, guarded, home_access, load_code, number_code, one,
+    temporaries, word_code
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_elem?, length, replicate, take
 from std.Bool use Bool, false, true, ◌&&◌
@@ -224,6 +225,14 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       W.local_get frame_pointer ⨾ number_code depth then one (W.binary W.i64 W.sub)
   passed_code (a_number n) = number_code n
 
+  -- A passed word, where a promoted home may hold it.
+  abbrev pub passed_word : Passed → Option Code
+  passed_word (word_at depth) =
+      load_code Bits64 (some (W.local_get frame_pointer ⨾ number_code depth then one (W.binary W.i64 W.sub)))
+        (home_access frame.promoted depth Bits64)
+  passed_word (address_at depth) = guarded frame.promoted (some (passed_code (address_at depth)))
+  passed_word (a_number n) = some (number_code n)
+
   unfoldable pub all_passed : List Passed → Code
   all_passed [] = done
   all_passed (first ∷ rest) = passed_code first then all_passed rest
@@ -294,9 +303,11 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       some (passed_code passed then widened modulus)
 
     -- `result` is the function's result type.
+    -- The promoted homes go back to the frame before the function returns.
     unfoldable pub return_code : (result : Concrete) → Operand → Option Code
     return_code result a = elim (is_word result) [
-      | true ↦ bind (as_word context plan a) λ it. some (passed_code it then one W.return)
+      | true ↦ bind (as_word context plan a) λ it. bind (passed_word it) λ code.
+          some (flush_code frame.promoted then code then one W.return)
       | false ↦ do
         writes ←
             Operands.write context plan frame.places a
@@ -455,9 +466,10 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
     unfoldable mutual
       pub run_statement : (result : Concrete) → Statement → (top depth : ℕ) (exits : List ℕ) → Option Code
       run_statement _ (assign to rvalue) _ _ _ =
-          either (simply (assign to rvalue)) λ _. special to rvalue
-      run_statement _ (call to name arguments) top _ _ = call_statement to name arguments top
-      run_statement result (with_storage pointer ty body) top depth exits = do
+          either (simply (assign to rvalue)) λ _. guarded frame.promoted (special to rvalue)
+      run_statement _ (call to name arguments) top _ _ =
+          guarded frame.promoted (call_statement to name arguments top)
+      run_statement result (with_storage pointer ty body) top depth exits = guarded frame.promoted do
         begun ← begin_storage pointer ty top
         rest ← run_body result body begun.1 depth exits
         some (begun.0 then rest)

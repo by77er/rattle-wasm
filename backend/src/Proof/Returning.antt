@@ -30,7 +30,7 @@ from Wasm.Interpreter use Spent, Trapped, Host, Outcome, compute, out_of_fuel, p
 from Wasm.Step use Stack, State
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, done, i64_of, ◌then◌, ◌⨾◌
-from WasmBackend.Bodies use passed_code, return_code, run_statement
+from WasmBackend.Bodies use passed_code, passed_word, return_code, run_statement
 from WasmBackend.Proof.Control use After, hands_back, may_fault, spent
 from WasmBackend.Proof.Convention use HoldsIn, Shown
 from WasmBackend.Proof.Exposed use ExposedAreReal
@@ -40,7 +40,7 @@ from WasmBackend.Proof.Areas use Ready, ready_private
 from WasmBackend.Proof.Frame use
     Activation, Described, Scope, Stands, encoding_in, frame_pointer, is_readable_in, rights_in,
     scene_of, the_frame
-from WasmBackend.Proof.Passing use IsInside, pushes_passed, word_for, word_found
+from WasmBackend.Proof.Passing use IsInside, passed_word_empty, pushes_passed, word_for, word_found
 from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers, ends, faults
 from WasmBackend.Proof.Structure use Proves, cframe
 from WasmBackend.Proof.WordCode use Helps, Shows
@@ -67,10 +67,10 @@ from WasmBackend.Proof.Homes use frame_is_readable, home_facts, is_ordered
 from WasmBackend.Proof.Reading use write_writes
 from WasmBackend.Proof.Statements use from_some
 from WasmBackend.Proof.Control use strays
-from WasmBackend.Words use command_code, number_code, one
+from WasmBackend.Words use command_code, flush_code, number_code, one
 from WasmBackend.Proof.WordCode use code_frame
 from std.Bool use Bool, false, true, ◌||◌
-from std.List use List, ◌∷◌
+from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
@@ -195,15 +195,17 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       (locals : Locals) (s : State) (vs : Stack) (value : Value)
       → is_word result ≡ true
       → bind (as_word this.context this.plan a)
-          (λ it. some (passed_code (cframe h wasm platform answers this touched t G limit stack_limit result)
-            stack_limit it then W.return ⨾ done))
+          (λ it. bind (passed_word (cframe h wasm platform answers this touched t G limit stack_limit result)
+            stack_limit it) λ c. some (flush_code [] then c then W.return ⨾ done))
         ≡ some code
       → Mir.read this.context locals a ≡ some value
       → (st : Stands this scope touched t before.memory locals s)
       → After h wasm platform answers (Stands this scope touched t) (G scope) limit labels before
           (Den.run_statement this.context (local_types this.f) (return a) locals) vs rest (run h wasm fuel s vs (code then rest))
+  unfolding run flush_code as_word
   by_word labels a scope code rest fuel before locals s vs value is found is_read st =
-      let (it, is_it, same) = bind_found (as_word this.context this.plan a) _ found in
+      let (it, is_it, found2) = bind_found (as_word this.context this.plan a) _ found in
+      let same = rw (passed_word_empty _ stack_limit it refl) at found2 in
       let (inside, holds, _) = word_found this a it value is_it is_read st.frame st.well_formed.has_bytes in
       let word = word_for this st.bytes it in
       let leads = pushes_passed h wasm this helps st stack_limit it inside vs in

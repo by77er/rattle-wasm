@@ -161,7 +161,7 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (scope : Scope this) (touch
       let does =
         from_some {P = Does h wasm (the_frame this) this.fits rights helps c t}
           (command_code (code_frame (the_frame this)) t c)
-          (spills_code (code_frame (the_frame this)) stack_limit t this.plan.size 0 passed)
+          (spills_code (code_frame (the_frame this)) stack_limit t this.plan.size 0 passed refl)
           (command_runs h wasm (the_frame this) this.fits rights helps t c) in
       let did = does st.bytes st.well_formed.has_bytes spilt.can_run s st.shows st.room vs in
       let new = after (the_frame this) c st.bytes in

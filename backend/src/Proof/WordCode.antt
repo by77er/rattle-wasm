@@ -27,7 +27,7 @@ from WasmBackend.Proof.Arithmetic use
 from WasmBackend.Proof.Runs use Leads, leads_as, leads_done, leads_if, leads_straight, leads_then
 from WasmBackend.Helpers use compare_bytes_function, long_division_function, multiply_high_function
 from WasmBackend.Words use
-    Frame, Promoted, binary_code, frame_pointer, gives, half_kind, number_code, one, unary_code, width_of, word_code, ◌>>◌
+    Access, Frame, Promoted, access, in_memory, binary_code, frame_pointer, gives, half_kind, number_code, one, unary_code, width_of, word_code, ◌>>◌
 from WasmCompiler.Correct use IfSome, both
 from WasmCompiler.Straight use execute
 from native.Bool use eqb, leb, leb-eq-true_iff, ltb
@@ -446,3 +446,8 @@ mod _ (h : Host) (m : Module) (scene : Scene) (s : State) (shows : Shows scene s
       compares none _ _ _ _ _ _ _ _ = tt
       compares (some _) none _ _ _ _ _ _ _ = tt
       compares (some _) (some _) none _ _ _ _ _ _ = tt
+
+-- With no promoted home, every access goes to memory.
+pub memory_when_empty : (frame : Frame) → frame.promoted ≡ [] → (a : Word) (w : Width)
+    → access frame.promoted a w ≡ in_memory
+memory_when_empty frame empty a w = rw empty refl
