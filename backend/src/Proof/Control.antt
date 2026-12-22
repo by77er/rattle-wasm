@@ -63,6 +63,12 @@ mod _ (h : Host) (m : Module) (target : Target) (answers : Answers) (Fits : Memo
         → Gives after v s inner
         → o ≡ Outcome.returning s inner
         → After labels before t vs rest o
+    -- MIR returns a value that it will not hand back: it faults once the function ends, so the
+    -- code may do anything. `Gives` says so when it holds whatever the code has done.
+    strays : {after : Memory} {v : Value}
+        → Reaches target answers before t after (returned (Flow.returning v))
+        → ((s : State) (inner : Stack) → Gives after v s inner)
+        → After labels before t vs rest o
 
   pub prefixed : {labels : ℕ → ℕ} {A : Type 0} {before middle : Memory} {t : Tree (Op ⊕ Call) A} {a : A}
       {f : A → Tree (Op ⊕ Call) Flow} {vs : Stack} {rest : Code} {o : Outcome}
@@ -77,6 +83,7 @@ mod _ (h : Host) (m : Module) (target : Target) (answers : Answers) (Fits : Memo
   prefixed {f = f} first (leaves {depth = depth} it fits is) =
       leaves {depth = depth} (reaches-bind f first it) fits is
   prefixed {f = f} first (hands_back it gives is) = hands_back (reaches-bind f first it) gives is
+  prefixed {f = f} first (strays it gives) = strays (reaches-bind f first it) gives
 
   once : {A : Type 0} {before after : Memory} {t : Tree (Op ⊕ Call) A} {end : End A}
       → Reaches target answers before t after end
@@ -116,6 +123,7 @@ mod _ (h : Host) (m : Module) (target : Target) (answers : Answers) (Fits : Memo
           leaves {depth = depth} (reaches-bind (and_then second) it (returns _)) fits' is
       continue (hands_back it gives is) =
           hands_back (reaches-bind (and_then second) it (returns _)) gives is
+      continue (strays it gives) = strays (reaches-bind (and_then second) it (returns _)) gives
 
   -- Nothing to do.
   pub nothing_ok : {labels : ℕ → ℕ} → Follows labels (λ locals. pure (normally locals)) done
@@ -227,6 +235,7 @@ mod _ (h : Host) (m : Module) (target : Target) (answers : Answers) (Fits : Memo
         leaves {depth = depth} (reaches-bind _ it (returns _)) fits (ap (outside fuel vs rest) is)
     leaves_block fuel _ (hands_back it gives is) =
         hands_back (reaches-bind _ it (returns _)) gives (ap (outside fuel vs rest) is)
+    leaves_block fuel _ (strays it gives) = strays (reaches-bind _ it (returns _)) gives
 
     -- A branch of an `if`: its end is a label, which MIR doesn't count.
     leaves_if : (fuel : ℕ) → fuel ≤ limit → {before : Memory} {t : Tree (Op ⊕ Call) Flow} {o : Outcome}
@@ -243,6 +252,7 @@ mod _ (h : Host) (m : Module) (target : Target) (answers : Answers) (Fits : Memo
     leaves_if fuel _ (leaves {depth = depth} it fits is) =
         leaves {depth = depth} it fits (ap (outside fuel vs rest) is)
     leaves_if fuel _ (hands_back it gives is) = hands_back it gives (ap (outside fuel vs rest) is)
+    leaves_if fuel _ (strays it gives) = strays it gives
 
   only_then : (code : Code) (tree : Tree (Op ⊕ Call) Flow) (labels : ℕ → ℕ) (before : Memory) (fuel : ℕ) (s : State)
       → After labels before tree [] done (run h m fuel s [] (code then done))
@@ -358,6 +368,7 @@ mod _ (h : Host) (m : Module) (target : Target) (answers : Answers) (Fits : Memo
         steps (goes_on {fuel = fuel} it fits within' is) = goes_on {fuel = fuel} (once it) fits within' is
         steps (leaves {depth = depth} it fits is) = leaves {depth = depth} (once it) fits is
         steps (hands_back it gives is) = hands_back (once it) gives is
+        steps (strays it gives) = strays (once it) gives
 
     unrolled : {before after : Memory} {locals : Locals} {end : End Flow}
         → Reaches target answers before (round tree locals >>= again (round tree)) after end
@@ -396,6 +407,8 @@ mod _ (h : Host) (m : Module) (target : Target) (answers : Answers) (Fits : Memo
         once_round later (hands_back it gives is) =
             hands_back (unrolled (reaches-bind _ (reaches-bind _ it (returns _)) (returns _))) gives
               (ap (seen fuel) is)
+        once_round later (strays it gives) =
+            strays (unrolled (reaches-bind _ (reaches-bind _ it (returns _)) (returns _))) gives
 
   -- A loop: MIR's exit 0 goes round again, as does the end of its body.
   pub loop_ok : {labels : ℕ → ℕ} {tree : Locals → Tree (Op ⊕ Call) Flow} {code : Code}

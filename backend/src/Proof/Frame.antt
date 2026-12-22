@@ -10,7 +10,10 @@
 from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌, ◌+◌
 from Rattle.assembler.specs.Machine use load
 from Rattle.x64_refinement.specs.Convention use Holds, bytes_from
-from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Context use Context, concrete, has_type
+from RattleLanguage.Types use Concrete
+from RattleMini.Objects use size
+from RattleMini.Statements.Calls use is_word
 from RattleDenotation.Denotation use can_start
 from RattleDenotation.Expressions use Locals
 from RattleFunction.Agreement use Encodes, IsPublic, IsWellFormed
@@ -35,7 +38,7 @@ from Wasm.Step use State
 from WasmBackend.Proof.Commands use Room
 from WasmBackend.Proof.WordCode use Shows
 from native.List use get_elem?
-from std.Bool use Bool, not, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
 from std.List use List
 from std.Option use some
 from std.Path use ◌≡◌
@@ -73,6 +76,15 @@ pub record Activation : Type 1 where
   pub has_room : setting.stack.start + plan.size ≤ pointer
   pub is_below : pointer + 16 ≤ start.top
   pub is_inside : start.top ≤ end_of setting.stack
+  -- The function's result type, and the caller's place for a result that is not a word, which the
+  -- caller lends it.
+  pub result_type : Concrete
+  pub has_result_type : concrete context f.result ≡ some result_type
+  pub result_is_lent : is_word result_type ≡ false
+      → (start.top ≤ result)
+        × ((n a : ℕ) → size setting.program.declarations result_type ≡ some n
+            → result ≤ a → a < result + n
+            → (is_private setting start.memory a ≡ true) × (start.is_lent a ≡ true))
 
 mod _ (this : Activation) where
   abbrev pub frame_pointer : ℕ

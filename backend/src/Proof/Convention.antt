@@ -27,7 +27,7 @@ from Wasm.Memory use page_size
 from Wasm.Step use Store
 use Wasm.Syntax as W
 from Wasm.Syntax use i64_of
-from WasmBackend.Proof.Frame use is_readable_in, is_writable_in
+from WasmBackend.Proof.Frame use is_readable_in
 from native.Bool use leb
 from native.List use drop, get_elem?, length, take
 from std.Bool use Bool, false, not, true, ◌&&◌
@@ -51,12 +51,10 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) where
   abbrev pub HoldsIn : Memory → Value → (ℕ → ℕ) → Type 0
   HoldsIn memory = Holds setting.program.declarations (encoding_in memory)
 
-  -- The store holds MIR's bytes, where the code may reach them.
+  -- The store holds MIR's bytes, where the code may reach them. What it may write, it may read.
   pub record Shown (memory : Memory) (bytes : ℕ → ℕ) (store : Store) : Type 0 where
     pub small : store.memory.pages * page_size < 2 ^ 32
     pub readable : (address : ℕ) → is_readable_in setting memory address ≡ true
-        → address < store.memory.pages * page_size
-    pub writable : (address : ℕ) → is_writable_in setting memory address ≡ true
         → address < store.memory.pages * page_size
     pub has_bytes : (address : ℕ) → is_readable_in setting memory address ≡ true
         → store.memory.bytes address ≡ bytes address

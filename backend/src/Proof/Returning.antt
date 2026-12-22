@@ -1,0 +1,357 @@
+-- Returning a value: what the code hands back, and that `return` hands back MIR's value.
+--
+-- After the bootstrap's `RattleMiniProof.Control.Returning` (Apache-2.0, Anthropic PBC). A word goes
+-- back as the function's WebAssembly result. A value that is not a word is written at the address
+-- that the frame keeps, in the caller's frame, and the result is 0. Where the bootstrap leaves the
+-- function at once, here MIR may still free the storage that the `return` is inside: so what is
+-- handed back is told with the scope's blocks (`Returned`), which `with_storage` takes off.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt
+from Rattle.x64_refinement.specs.Convention use Holds, bytes_from, word_bytes
+from RattleDenotation.Context use has_type
+use RattleDenotation.Denotation as Den
+use RattleDenotation.Expressions as Mir
+from RattleDenotation.Expressions use Locals
+from RattleFunction.Agreement use IsWellFormed
+from RattleFunction.Proofs.Frame use InFrame
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Operand, local_types, return
+from RattleLanguage.Target use Target
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMemory.Memory use Memory
+from RattleMini.Statements.Calls use Passed, a_number, address_at, as_word, is_word, word_at
+use RattleMachine.History
+from RattleMiniProof.Invariant use Heap
+from RattleTrees.Proofs.Tree use root-node
+from Wasm.Interpreter use Host, Outcome, compute, out_of_fuel, perform, run
+from Wasm.Step use Stack, State
+use Wasm.Syntax as W
+from Wasm.Syntax use Code, Module, done, i64_of, ◌then◌, ◌⨾◌
+from WasmBackend.Bodies use passed_code, return_code, run_statement
+from WasmBackend.Proof.Control use After, hands_back, may_fault, spent
+from WasmBackend.Proof.Convention use HoldsIn, Shown
+from WasmBackend.Proof.Frame use
+    Activation, Described, Scope, Stands, encoding_in, frame_pointer, rights_in, scene_of, the_frame
+from WasmBackend.Proof.Passing use IsInside, pushes_passed, word_for, word_found
+from WasmBackend.Proof.Reaches use Answers, ends, faults
+from WasmBackend.Proof.Structure use Proves, cframe
+from WasmBackend.Proof.WordCode use Helps, Shows
+from WasmCompiler.Correct use then-then
+from Rattle.assembler.specs.Instructions use Bits64
+from RattleDenotation.Context use concrete
+from RattleFunction.Agreement use Encodes, has_byte, is_private
+from RattleFunction.Processor use Setting
+from RattleFunction.Proofs.Blocks use any_at
+from RattleFunction.Proofs.Frame use Slots, Start, callers_stay_private
+from RattleLanguage.Value use Provenance
+from RattleMini.Frames use result_depth
+from RattleMini.Objects use object, size
+use RattleMini.Operands as Operands
+from RattleMini.Words use below
+from RattleMini.Words use load as load_word
+from RattleMiniProof.Machine.Meaning use CanCompute, after, value
+from RattleMiniProof.Machine.Scene use Is
+from RattleMiniProof.Objects.Layouts use has_size
+from RattleMiniProof.Objects.Typing use encoding_of, is_of_type
+from WasmBackend.Proof.Assigning use Poised, scene_in, view_of, stays_well_formed
+from WasmBackend.Proof.Commands use Does, command_runs
+from WasmBackend.Proof.Homes use frame_is_readable, home_facts, is_ordered
+from WasmBackend.Proof.Reading use write_writes
+from WasmBackend.Proof.Statements use from_some
+from WasmBackend.Proof.Control use strays
+from WasmBackend.Words use command_code, number_code, one
+from WasmBackend.Proof.WordCode use code_frame
+from std.Bool use Bool, false, true
+from std.List use List, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ (this : Activation) (result : Concrete) where
+  -- The code has returned `value` from a statement in `scope`: in the word `word`, which the stack
+  -- has on top, or at the result's address.
+  pub record Returned (scope : Scope this) (later : Memory) (value : Value) (s : State) (inner : Stack)
+      : Type 0 where
+    pub word : ℕ
+    pub rest : Stack
+    pub has_word : inner ≡ i64_of word ∷ rest
+    pub small : word < 2 ^ 64
+    pub bytes : ℕ → ℕ
+    pub well_formed : IsWellFormed this.setting later bytes
+    pub in_frame : InFrame this.start (Described this) scope.blocks later bytes
+    pub shown : Shown this.setting this.image this.places later bytes s.store
+    pub has_result : elim (is_word result) [
+      | true ↦ HoldsIn this.setting this.image this.places later value (word_bytes word)
+      | false ↦ HoldsIn this.setting this.image this.places later value (bytes_from this.result bytes)
+    ]
+
+  -- What `return` hands back, if MIR's function returns it.
+  abbrev pub Gives : Scope this → Memory → Value → State → Stack → Type 0
+  Gives scope later value s inner =
+      has_type this.context value this.f.result ≡ true → Returned scope later value s inner
+
+-- What the frame shows of MIR's bytes, the store holds.
+pub shown_of : {this : Activation} {memory : Memory} {touched : List History.Access} {bytes : ℕ → ℕ}
+    {are : (address : ℕ) → bytes address < 256} {s : State}
+    → Shows (scene_of this (record { memory = memory; touched = touched }) bytes are) s
+    → Shown this.setting this.image this.places memory bytes s.store
+shown_of shows = record {
+  small = shows.small;
+  readable = shows.readable;
+  has_bytes = shows.has_bytes;
+}
+
+-- What a return's code may write: its own frame's private bytes, and what the caller lends.
+frame_after_writes :
+    {setting : Setting} {start : Start setting} {Describes : Provenance → Type 0} {slots : Slots}
+    {memory : Memory} {bytes : ℕ → ℕ}
+    → InFrame start Describes slots memory bytes
+    → (new : ℕ → ℕ)
+    → ((a : ℕ)
+        → (new a ≡ bytes a)
+          ⊎ ((is_private setting memory a ≡ true) × ((a < start.top) ⊎ (start.is_lent a ≡ true))))
+    → InFrame start Describes slots memory new
+frame_after_writes {Describes} {memory} frame new changes = record {
+  agree = λ id found address is_found has.
+      subst⁻¹ (Encodes Describes memory (found.contents address))
+        (elim (changes address) [
+          | inl same ↦ same
+          | inr written ↦
+              absurd
+                (grind_qf only (written.0, any_at (has_byte address) memory id found is_found has))
+        ])
+        (frame.agree id found address is_found has);
+  grows = frame.grows;
+  blocks = frame.blocks;
+  are_new = frame.are_new;
+  keeps_callers = λ address is_above is_theirs.
+      grind_qf only
+        (changes address, is_above, is_theirs, frame.keeps_callers address is_above is_theirs);
+}
+
+-- A constant, then `return`.
+pub pushes_then_returns : (h : Host) (m : Module) (fuel : ℕ) (s : State) (vs : Stack) (v : W.Value)
+    (rest : Code)
+    → (run h m fuel s vs (W.const v ⨾ W.return ⨾ rest) ≡ out_of_fuel)
+      ⊎ (run h m fuel s vs (W.const v ⨾ W.return ⨾ rest) ≡ Outcome.returning s (v ∷ vs))
+unfolding run perform compute
+pushes_then_returns _ _ zero _ _ _ _ = inl refl
+pushes_then_returns _ _ (suc zero) _ _ _ _ = inl refl
+pushes_then_returns _ _ (suc (suc zero)) _ _ _ _ = inl refl
+pushes_then_returns _ _ (suc (suc (suc _))) _ _ _ _ = inr refl
+
+-- `return` leaves at once, unless the fuel runs out.
+pub returning_runs : (h : Host) (m : Module) (fuel : ℕ) (s : State) (vs : Stack) (rest : Code)
+    → (run h m fuel s vs (W.return ⨾ rest) ≡ out_of_fuel)
+      ⊎ (run h m fuel s vs (W.return ⨾ rest) ≡ Outcome.returning s vs)
+unfolding run perform compute
+returning_runs _ _ zero _ _ _ = inl refl
+returning_runs _ _ (suc zero) _ _ _ = inl refl
+returning_runs _ _ (suc (suc _)) _ _ _ = inr refl
+
+mod _ (this : Activation) where
+  -- A passed word is a word.
+  pub passed_is_small : (bytes : ℕ → ℕ) (it : Passed) → word_for this bytes it < 2 ^ 64
+  passed_is_small bytes (word_at depth) = omega only (load-lt 8 (frame_pointer this - depth) bytes)
+  passed_is_small _ (address_at _) = omega only this.fits.pointer
+  passed_is_small _ (a_number _) = omega
+
+mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : Activation)
+    (touched : List History.Access) (t : ℕ) (helps : Helps h wasm) (limit stack_limit : ℕ)
+    (result : Concrete) where
+  abbrev G : Scope this → Memory → Value → State → Stack → Type 0
+  G = Gives this result
+
+  -- A word goes back as it is.
+  by_word : (labels : ℕ → ℕ) (a : Operand) (scope : Scope this) (code rest : Code) (fuel : ℕ) (before : Memory)
+      (locals : Locals) (s : State) (vs : Stack) (value : Value)
+      → is_word result ≡ true
+      → bind (as_word this.context this.plan a)
+          (λ it. some (passed_code (cframe h wasm target answers this touched t G limit stack_limit result)
+            stack_limit it then W.return ⨾ done))
+        ≡ some code
+      → Mir.read this.context locals a ≡ some value
+      → (st : Stands this scope touched t before locals s)
+      → After h wasm target answers (Stands this scope touched t) (G scope) limit labels before
+          (Den.run_statement this.context (local_types this.f) (return a) locals) vs rest (run h wasm fuel s vs (code then rest))
+  by_word labels a scope code rest fuel before locals s vs value is found is_read st =
+      let (it, is_it, same) = bind_found (as_word this.context this.plan a) _ found in
+      let (inside, holds, _) = word_found this a it value is_it is_read st.frame st.well_formed.has_bytes in
+      let word = word_for this st.bytes it in
+      let leads = pushes_passed h wasm this helps st stack_limit it inside vs in
+      let gives : G scope before value s (i64_of word ∷ vs) = λ _. record {
+        word = word;
+        rest = vs;
+        has_word = refl;
+        small = passed_is_small this st.bytes it;
+        bytes = st.bytes;
+        well_formed = st.well_formed;
+        in_frame = st.frame.is_laid_out.in_frame;
+        shown = shown_of {this = this} {touched = touched} st.shows;
+        has_result = rw is (subst (λ own. Holds own (encoding_in this before) value (word_bytes word))
+            this.same_declarations holds);
+      } in
+      let tree_is : Den.run_statement this.context (local_types this.f) (return a) locals ≡ Den.or_fault (some (Den.returning value)) =
+        rw is_read refl in
+      rw (← some-injective _ _ same, then-then _ (W.return ⨾ done) rest) (
+        elim (leads.goes (W.return ⨾ rest) fuel) [
+          | inl ran_out ↦ spent ran_out
+          | inr (more, _, is_run) ↦ elim (returning_runs h wasm more s (i64_of word ∷ vs) rest) [
+            | inl ran_out ↦ spent (is_run ∙ ran_out)
+            | inr returns ↦
+                hands_back {after = before} (rw tree_is (ends (root-node _))) gives (is_run ∙ returns)
+          ]
+        ])
+
+  -- A value that is not a word goes to the result's address, and the result is 0.
+  by_place : (labels : ℕ → ℕ) (a : Operand) (scope : Scope this) (code rest : Code) (fuel : ℕ)
+      (before : Memory) (locals : Locals) (s : State) (vs : Stack) (value : Value)
+      → result ≡ this.result_type
+      → is_word result ≡ false
+      → has_type this.context value this.f.result ≡ true
+      → bind
+          (Operands.write this.context this.plan this.places a
+            (object (load_word Bits64 (below result_depth)) result))
+          (λ writes. bind (command_code (code_frame (the_frame this)) t writes)
+            λ c. some (c then number_code 0 then one W.return))
+        ≡ some code
+      → Mir.read this.context locals a ≡ some value
+      → (st : Stands this scope touched t before locals s)
+      → After h wasm target answers (Stands this scope touched t) (G scope) limit labels before
+          (Den.run_statement this.context (local_types this.f) (return a) locals) vs rest
+          (run h wasm fuel s vs (code then rest))
+  unfolding CanCompute value
+  by_place labels a scope code rest fuel before locals s vs value same_result is typed found is_read st =
+      let to = object (load_word Bits64 (below result_depth)) result in
+      let (writes, is_writes, after_writes) =
+        bind_found (Operands.write this.context this.plan this.places a to) _ found in
+      let (c, is_c, same) = bind_found (command_code (code_frame (the_frame this)) t writes) _ after_writes in
+      let hp : Heap = record { memory = before; touched = touched } in
+      let now : Poised this scope locals hp st.bytes = record { frame = st.frame; well_formed = st.well_formed } in
+      let view = view_of now in
+      let order = is_ordered this in
+      let has_result : concrete this.context this.f.result ≡ some result =
+        this.has_result_type ∙ ap some (sym same_result) in
+      let is_of = is_of_type this.context value this.f.result result has_result typed in
+      let (layout, _, has_layout, _) = encoding_of this.context.declarations value result is_of in
+      let sized : size this.context.declarations result ≡ some layout.size =
+        has_size this.context.declarations result layout has_layout in
+      let lent = this.result_is_lent (subst (λ r. is_word r ≡ false) same_result is) in
+      let is_lent : (address : ℕ) → this.result ≤ address → address < this.result + layout.size
+          → (is_private this.setting this.start.memory address ≡ true) × (this.start.is_lent address ≡ true) =
+        λ address low high. lent.1 layout.size address
+          (subst (λ r. size this.setting.program.declarations r ≡ some layout.size) same_result
+            (subst (λ d. size d result ≡ some layout.size) this.same_declarations sized))
+          low high in
+      let unlent : InFrame (record this.start { is_lent = λ _. false; bytes = st.bytes })
+          (Described this) scope.blocks before st.bytes =
+        let frame = st.frame.is_laid_out.in_frame in
+        record {
+          agree = frame.agree;
+          grows = frame.grows;
+          blocks = frame.blocks;
+          are_new = frame.are_new;
+          keeps_callers = λ _ _ _. refl;
+        } in
+      let stays_private : (address : ℕ) → this.start.top ≤ address
+          → is_private this.setting this.start.memory address ≡ true
+          → is_private this.setting before address ≡ true =
+        callers_stay_private unlent st.well_formed in
+      let is_hidden : (address : ℕ) → this.result ≤ address → address < this.result + layout.size
+          → is_private this.setting before address ≡ true =
+        λ address low high.
+          stays_private address (omega only (lent.0, low)) (is_lent address low high).0 in
+      let is_at : Is (scene_in view) (load_word Bits64 (below result_depth)) this.result = record {
+        can_compute = (omega only (order.has_frame, order.has_plan),
+            frame_is_readable st.frame.is_laid_out st.well_formed hp refl _ 8
+              λ address low high. inl (inr (omega only (order.has_frame, order.has_plan, order.has_return, low, high))));
+        has_value = st.frame.is_laid_out.has_result_address;
+      } in
+      let done =
+        write_writes view a to writes this.result layout.size value is_writes is_read is_of sized is_at
+          (λ address low high. grind_qf only (is_hidden address low high, low, lent.0, order.has_return))
+          (λ index home _ is_home. inr (inr
+            (omega only (order.has_frame, order.has_plan, order.has_return, lent.0,
+              (home_facts this index home is_home).is_inside)))) in
+      let rights = rights_in this hp in
+      let does =
+        from_some {P = Does h wasm (the_frame this) this.fits rights helps writes t}
+          (command_code (code_frame (the_frame this)) t writes) is_c
+          (command_runs h wasm (the_frame this) this.fits rights helps t writes) in
+      let did = does st.bytes st.well_formed.has_bytes done.changes.can_run s st.shows st.room vs in
+      let new = after (the_frame this) writes st.bytes in
+      let changed : (address : ℕ)
+          → (new address ≡ st.bytes address)
+            ⊎ ((is_private this.setting before address ≡ true)
+              × ((address < this.start.top) ⊎ (this.start.is_lent address ≡ true))) =
+        λ address.
+          let cases : ((address < this.result) ⊎ (this.result + layout.size ≤ address))
+              ⊎ ((this.result ≤ address) × (address < this.result + layout.size)) = omega in
+          elim cases [
+          | inl outside ↦ inl (done.changes.only address outside)
+          | inr (low, high) ↦ inr (is_hidden address low high, inr (is_lent address low high).1)
+        ] in
+      let gives : G scope before value did.state (i64_of 0 ∷ vs) = λ _. record {
+        word = 0;
+        rest = vs;
+        has_word = refl;
+        small = omega;
+        bytes = new;
+        well_formed =
+            stays_well_formed new st.well_formed done.changes.are_bytes λ address.
+              elim (changed address) [ | inl kept ↦ inl kept | inr hidden ↦ inr hidden.0 ];
+        in_frame = frame_after_writes st.frame.is_laid_out.in_frame new changed;
+        shown = shown_of {this = this} {touched = touched} did.shows;
+        has_result = rw is (subst (λ own. Holds own (encoding_in this before) value (bytes_from this.result new))
+            this.same_declarations done.holds);
+      } in
+      rw (← some-injective _ _ same, then-then c (number_code 0 then one W.return) rest) (
+        elim (did.leads.goes (W.const (i64_of 0) ⨾ W.return ⨾ rest) fuel) [
+          | inl ran_out ↦ spent ran_out
+          | inr (more, _, is_run) ↦ elim (pushes_then_returns h wasm more did.state vs (i64_of 0) rest) [
+            | inl ran_out ↦ spent (is_run ∙ ran_out)
+            | inr returns ↦
+                hands_back {after = before}
+                  (rw is_read (ends (root-node _))) gives (is_run ∙ returns)
+          ]
+        ])
+
+  -- Either way, MIR's value goes back unless MIR faults.
+  by_value : (labels : ℕ → ℕ) (a : Operand) (scope : Scope this) (code rest : Code) (fuel : ℕ)
+      (before : Memory) (locals : Locals) (s : State) (vs : Stack) (value : Value)
+      → return_code (cframe h wasm target answers this touched t G limit stack_limit result) stack_limit
+          this.context this.plan t result a ≡ some code
+      → result ≡ this.result_type
+      → Mir.read this.context locals a ≡ some value
+      → (st : Stands this scope touched t before locals s)
+      → (typed : Bool) → has_type this.context value this.f.result ≡ typed
+      → (kind : Bool) → is_word result ≡ kind
+      → After h wasm target answers (Stands this scope touched t) (G scope) limit labels before
+          (Den.run_statement this.context (local_types this.f) (return a) locals) vs rest
+          (run h wasm fuel s vs (code then rest))
+  unfolding return_code
+  by_value labels a scope code rest fuel before locals s vs value found same_result is_read st false not_typed _ _ =
+      strays {after = before} (rw is_read (ends (root-node _)))
+        λ _ _ typed. absurd (cc only (sym not_typed ∙ typed))
+  by_value labels a scope code rest fuel before locals s vs value found same_result is_read st true typed true is =
+      by_word labels a scope code rest fuel before locals s vs value is (rw is at found) is_read st
+  by_value labels a scope code rest fuel before locals s vs value found same_result is_read st true typed false is =
+      by_place labels a scope code rest fuel before locals s vs value same_result is typed (rw is at found) is_read st
+
+  -- `return` hands back MIR's value.
+  pub returns_ok : result ≡ this.result_type → (a : Operand)
+      → Proves h wasm target answers this touched t G limit stack_limit result (return a)
+  unfolding run_statement
+  returns_ok same_result a scope top depth exits labels code matches found rest fuel before locals s vs st within =
+      by_read (Mir.read this.context locals a) refl
+    where
+      by_read : (o : Option Value) → Mir.read this.context locals a ≡ o
+          → After h wasm target answers (Stands this scope touched t) (G scope) limit labels before
+              (Den.run_statement this.context (local_types this.f) (return a) locals) vs rest
+              (run h wasm fuel s vs (code then rest))
+      by_read none is = may_fault {after = before} (rw is (faults (root-node _)))
+      by_read (some value) is =
+          by_value labels a scope code rest fuel before locals s vs value found same_result is st _ refl _ refl

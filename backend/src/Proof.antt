@@ -22,3 +22,5 @@ pub mod Comparing
 pub mod Helped
 pub mod Convention
 pub mod Answering
+pub mod Passing
+pub mod Returning

@@ -22,7 +22,7 @@ from Wasm.Interpreter use Host, Outcome
 from Wasm.Step use Stack, State
 from Wasm.Syntax use Code, Module
 from WasmBackend.Proof.Control use
-    After, goes_on, hands_back, leaves, may_fault, spent, stops
+    After, goes_on, hands_back, leaves, may_fault, spent, stops, strays
 from WasmBackend.Proof.Reaches use Answers, Reaches, chooses, faulted, faults, nowhere, remembers, widen
 from std.Bool use Bool, cond, false, true
 from std.Logic use inl
@@ -119,6 +119,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (Fits : M
   chosen is choice (goes_on {fuel = fuel} it fits w e) = goes_on {fuel = fuel} (chooses is choice it) fits w e
   chosen is choice (leaves {depth = depth} it fits e) = leaves {depth = depth} (chooses is choice it) fits e
   chosen is choice (hands_back it gives e) = hands_back (chooses is choice it) gives e
+  chosen is choice (strays it gives) = strays (chooses is choice it) gives
 
   remembered : {labels : ℕ → ℕ} {m middle : Memory} {t : Computation} {o : MemoryOp}
       {next : MemoryAnswer o → Computation} {choice : MemoryChoice o} {answer : MemoryAnswer o}
@@ -136,6 +137,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (Fits : M
       leaves {depth = depth} (remembers {choice = c} is does it) fits e
   remembered {choice = c} is does (hands_back it gives e) =
       hands_back (remembers {choice = c} is does it) gives e
+  remembered {choice = c} is does (strays it gives) = strays (remembers {choice = c} is does it) gives
 
   pub reached : {Goal : Memory → Computation → Type 0} {labels : ℕ → ℕ} {m : Memory}
       {t : Computation} {vs : Stack} {rest : Code} {o : Outcome}
