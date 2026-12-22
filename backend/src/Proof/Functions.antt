@@ -47,7 +47,9 @@ use RattleMachine.History
 use RattleDenotation.Denotation as Den
 use WasmBackend.Bodies as B
 from WasmBackend.Proof.Assigning use IsDoneBy
-from WasmBackend.Proof.Direct use Linked, Others, calling_by
+from WasmBackend.Proof.Direct use Linked, calling_by
+from WasmBackend.Proof.Indirect use Tabled, others_hold
+from Wasm.Step use entry_in
 from RattleMini.Item use function_item
 from Wasm.Syntax use function_in, own
 from WasmBackend.Bodies use first_own
@@ -275,10 +277,9 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
       (placed : (callee : RattleLanguage.Value.Callee) (index : ℕ) → places (function_item callee) ≡ some index
           → function_in wasm (first_own + index)
             ≡ some (own (B.function_code cf stack_limit setting.program.declarations setting.program.functions callee)))
-      -- What is still assumed: the calls through a method, a pointer or a table.
-      (others : (this : Activation) (t depth : ℕ) (result : Concrete)
-          → Others h wasm target (answers (suc depth)) this touched t helps (Gives this result) (suc depth)
-              stack_limit result IsFor) where
+      -- What the link step gives for the table: the entry at each function's number is its code.
+      (entries : (callee : RattleLanguage.Value.Callee) (index : ℕ) → places (function_item callee) ≡ some index
+          → entry_in wasm index ≡ some (first_own + index)) where
     -- What compiling the function gave.
     pub record Compiled (context : Context) (mf : Function) (fw : W.Function) : Type 0 where
       pub result : Concrete
@@ -369,6 +370,17 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
         (fw, placed callee index (rw (← same_places) is_placed),
           rw (code_type callee) refl, rw (code_type callee) refl,
           λ values result'. (callee, values, result', refl, refl))
+
+    -- The calls through a method, a pointer or a table go through the table to the same code.
+    pub tabled : (this : Activation) → this.places ≡ places
+        → (t depth : ℕ) (result : Concrete)
+        → Tabled h wasm target (answers (suc depth)) this touched t helps (Gives this result) (suc depth)
+            stack_limit result IsFor
+    tabled this same_places t depth result callee index is_placed =
+        let at : places (function_item callee) ≡ some index = rw (← same_places) is_placed in
+        (entries callee index at,
+          λ f is_own.
+            ap W.type_of (some-injective _ _ (sym is_own ∙ placed callee index at)) ∙ code_type callee)
 
     -- ---- A compiled function
 
@@ -519,7 +531,9 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
                     (suc depth) stack_limit c.result IsFor
                     (calling_by h wasm target (answers (suc depth)) this touched t helps (Gives this c.result)
                       (suc depth) stack_limit c.result IsFor (linked this refl t depth c.result)
-                      (others this t depth c.result))
+                      (others_hold h wasm target (answers (suc depth)) this touched t helps (Gives this c.result)
+                        (suc depth) stack_limit c.result IsFor (linked this refl t depth c.result)
+                        (tabled this refl t depth c.result)))
                     callees;
                 returns = returns_ok h wasm target (answers (suc depth)) this touched t helps (suc depth)
                     stack_limit c.result same_result;
