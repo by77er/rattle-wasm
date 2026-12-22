@@ -5,7 +5,7 @@
 // calls `main` and exits with what it returns (WasmBackend.Program's `entry`). Its
 // system calls are those of `rattle interpret`: read, write, report, exit_group, clock_gettime and
 // nanosleep, with a clock that only sleeping moves, so that runs can be compared; and clock_getres, which
-// gives 1 ns as Linux does on x86-64 (`tests/wasm/clocks.rt`).
+// gives 1 ns as Linux does on x86-64 (`tests/wasm/clocks`).
 
 const stackBottom = 65536n;
 const image = stackBottom + 1024n * 1024n;

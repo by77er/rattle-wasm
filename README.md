@@ -155,10 +155,14 @@ which every claim allows, so you still need to run a program to know that it mak
 ## Testing
 
 Eight programs in `tests/wasm` (fib, shapes, dispatch, failing, collections, numbers, widening and
-clocks) give the same output and the same ending in Rattle's x86-64 executable and in Node, Wasmtime,
-`workerd` and Chrome, panics and 128-bit arithmetic included. All but `clocks` also match Rattle's
-interpreter, which has no `clock_getres`. `clocks` calls two system calls whose names share their first
-eight bytes, which once were all that the host saw of a name.
+clocks) are written in plain Rattle, each a crate `tests/wasm/NAME` with its `main.rt` and `proofs/`,
+and verified by the stock compiler. `tools/verified-tests.sh` verifies them, takes the MIR that each
+verdict verified, and compiles that, plain and with `OPTIMIZE=1`. Each gives the same output and the
+same ending in Rattle's x86-64 executable and in Node, Wasmtime, `workerd` and Chrome, an abort and
+128-bit arithmetic included. All but `clocks` also match Rattle's interpreter, which has no
+`clock_getres`. `clocks` calls two system calls whose names share their first eight bytes, which once
+were all that the host saw of a name. A program that can't be written in plain Rattle would keep its
+Rust-dialect form in `tests/wasm/legacy`; none needs to.
 
 Errors planted in the backend's code are refused by the proof: of 46 in the word, byte-loop, statement,
 call, storage and link code, the statement-level proofs refuse 45, and the full check the last. So are

@@ -1,10 +1,11 @@
-#![dialect(Rust)]
 // The heap: vectors, strings and boxes.
+#![targets("x86_64-linux")]
 
+#[unconfined]
 fn main() {
-    let mut squares = Vec::new();
+    let mut squares: Vec<u64> = Vec::new();
     for i in 0..1000u64 {
-        squares.push(i * i);
+        squares.push(i.wrapping_mul(i));
     }
     let sum: u64 = squares.iter().sum();
     let mut text = String::new();
