@@ -31,7 +31,9 @@ from std.Bool use cond
 from RattleMachine.History use View, learn, same_location, set_messages
 from RattleLanguage.Bytes use from_offset, in_range, is_inside, overlap
 from RattleLanguage.Options use any
-from std.Bool use not
+from std.Bool use not, ◌||◌
+from RattleMachine.World use atomic_answer, may_write, needs_a_number, perform_atomic, reads, written
+from RattleLanguage.Options use is_some
 from RattleLanguage.Value use uninit
 from RattleLanguage.Proofs.Options use index_in_bounds
 from RattleMemory.Memory use store_bytes
@@ -424,3 +426,91 @@ written_good {memory} {after} {history} target pointer size id bytes new message
         recorded_good access good
           (subst (Keeps memory after) same_clear
             (change_keeps (changes target (store pointer size size bytes) tt memory after tt does)))
+
+-- ---- An atomic
+
+mod _ (target : Target) (o : AtomicOp) (pointer : Pointer) (size : ℕ) (trace : List Event) where
+  -- The machine's atomic reads bytes whose answer is ours.
+  abbrev pub AtomicAgrees : Result (AtomicAnswer o × Memory) → Result (Bytes × World) → Type 0
+  AtomicAgrees (done r) machine =
+      (bytes : Bytes) × (later : History) × Good r.1 later × (r.0 ≡ atomic_answer o bytes)
+      × (machine ≡ done (bytes, world_of r.1 later trace))
+  AtomicAgrees undefined machine = machine ≡ undefined
+  AtomicAgrees impossible _ = Unit {0}
+
+  pub atomic_core : {memory : Memory} {history : History}
+      → Good memory history
+      → AtomicAgrees (atomic_alone target o pointer size memory)
+          (perform_atomic target 0 o pointer size 0 (world_of memory history trace))
+  atomic_core {memory} {history} good =
+      by_result (load_bytes memory pointer size size)
+        (λ current loaded. rw (loaded) (by_option (block_id pointer)
+          (λ id is_id.
+            let (found, rest, messages_are, bytes_are) =
+              latest_message {pointer = pointer} {size = size} good loaded is_id in
+            let acquired = cond (reads o) (learn 0 found.view history) history in
+            let acquired_good : Good memory acquired = cond_good (reads o) found.view good in
+            let reading : Access =
+              record { location = place_of id pointer size; writes = false; is_atomic = true } in
+            let writing : Access =
+              record { location = place_of id pointer size; writes = true; is_atomic = true } in
+            rw (is_id, messages_are, bytes_are)
+              (by_test (not (needs_a_number o) || is_some (read_number target.endianness size current))
+                (λ fine. rw (fine)
+                  (by_test (may_write o)
+                    (λ checks. rw (checks)
+                      (by_result (store_bytes memory pointer size size current)
+                        (λ _ may. rw (rw (is_id) at may)
+                          (by_option (written target.endianness o size current)
+                            (λ bytes writes.
+                              rw (writes, records writing acquired_good)
+                                (by_result (store_bytes memory pointer size size bytes)
+                                  (λ after stored.
+                                    rw (rw (is_id) at stored)
+                                      (current, _,
+                                        written_good target pointer size id bytes
+                                          (record {
+                                            access = length history.accesses;
+                                            bytes = overwrite (range 0 size) bytes λ _. uninit;
+                                            view = (recorded writing acquired).views 0;
+                                            is_update = reads o;
+                                          })
+                                          (record { access = found.access; bytes = current; view = found.view; is_update = found.is_update } ∷ rest)
+                                          acquired_good is_id stored refl,
+                                        refl, refl))
+                                  (λ stored. rw (rw (is_id) at stored) refl)
+                                  (λ stored. rw (rw (is_id) at stored) tt)))
+                            (λ keeps.
+                              rw (keeps, records reading acquired_good)
+                                (current, recorded reading acquired,
+                                  recorded_good reading acquired_good (change_keeps unchanged), refl, refl))))
+                        (λ may. rw (rw (is_id) at may) refl)
+                        (λ may. rw (rw (is_id) at may) tt)))
+                    (λ reads_only. rw (reads_only)
+                      (by_option (written target.endianness o size current)
+                        (λ bytes writes.
+                          rw (writes, records writing acquired_good)
+                            (by_result (store_bytes memory pointer size size bytes)
+                              (λ after stored.
+                                rw (rw (is_id) at stored)
+                                  (current, _,
+                                    written_good target pointer size id bytes
+                                          (record {
+                                            access = length history.accesses;
+                                            bytes = overwrite (range 0 size) bytes λ _. uninit;
+                                            view = (recorded writing acquired).views 0;
+                                            is_update = reads o;
+                                          })
+                                          (record { access = found.access; bytes = current; view = found.view; is_update = found.is_update } ∷ rest)
+                                      acquired_good is_id stored refl,
+                                    refl, refl))
+                              (λ stored. rw (rw (is_id) at stored) refl)
+                              (λ stored. rw (rw (is_id) at stored) tt)))
+                        (λ keeps.
+                          rw (keeps, records reading acquired_good)
+                            (current, recorded reading acquired,
+                              recorded_good reading acquired_good (change_keeps unchanged), refl, refl))))))
+                (λ wrong. rw (wrong) refl)))
+          (λ no_id. rw (no_id) refl)))
+        (λ loaded. rw (loaded) refl)
+        (λ loaded. rw (loaded) tt)
