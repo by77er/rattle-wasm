@@ -512,7 +512,8 @@ mod _ {this : Activation} (h : Heap) (bytes : ℕ → ℕ) {scope : Scope this}
             with_others_changes scratched memory new grows in_frame
               (subst ExposedAreReal is_set
                 (set_keeps_real h.memory id block new_block points.1
-                  (λ is_exposed. frame.is_laid_out.exposed_are_real id block points.1 is_exposed)
+                  (λ is_exposed. (frame.is_laid_out.exposed_are_real id block points.1).0 is_exposed)
+                  (frame.is_laid_out.exposed_are_real id block points.1).1
                   frame.is_laid_out.exposed_are_real))
               (subst (λ m. Ready this.setting this.image this.places m new) is_set
                 (ready_set this.setting this.image this.places id block new_block

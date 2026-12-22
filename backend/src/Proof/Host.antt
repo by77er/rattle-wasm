@@ -1,0 +1,148 @@
+-- What the backend assumes of its host: the only assumption of the theorem about the host's calls.
+--
+-- The module imports six functions (`WasmBackend.Bodies.Host`). Overflowing and panicking end the
+-- program, and are `Entering.Stops`. The other four are here. Mapping, unmapping and remapping are
+-- stated on the WebAssembly memory alone: a mapping is fresh, past all the memory that the host had
+-- given before, so it is clear of every block of MIR's, whatever MIR's memory is. Unmapping gives
+-- nothing back. A system call is answered as the program's row for its name allows
+-- (`RattleDenotation.Platform.SystemCall`), for the request that MIR makes from the same bytes,
+-- whatever came before it in the trace.
+--
+-- `portable/host.mjs` and `portable/host.wat` grow the memory for each mapping, copy for a remapping
+-- and unmap nothing. A host that refuses every mapping and answers every call with an error that the
+-- row allows meets the contract (`refusing_meets`).
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Platform use Buffer, Event, OpenCall, SystemCall
+from RattleFunction.Processor use Setting
+from RattleIntegers.Integer use modulo, ℤ
+from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Options use all, traverse
+from RattleLanguage.Target use signed_word, x86_64
+from RattleLanguage.Value use Value, bool, byte, fits, int, ptr
+from RattleMemory.Memory use Memory, has_address
+from RattleMemory.Result use done
+from Wasm.Interpreter use Host, Reply
+from Wasm.Memory use page_size
+use Wasm.Memory as WM
+use Wasm.Step as WS
+from Wasm.Syntax use i64_of
+from WasmBackend.Bodies use call_number, calls_system, host_index, maps, remaps, unmaps
+from WasmBackend.Proof.Alone use exchange_of, start_call_alone
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length, replicate, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, reverse_aux, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- ---- Words
+
+-- The word that the code passes for a scalar operand.
+abbrev pub word_of : Value → Option ℕ
+word_of (bool b) = some (cond b 1 0)
+word_of (int _ n) = some (modulo n (2 ^ 64))
+word_of (ptr pointer) = some (pointer.address % 2 ^ 64)
+word_of _ = none
+
+-- A system call's arguments as the host gets them, the last pushed first: six words, then the
+-- call's number.
+abbrev pub call_arguments : (number : ℕ) (words : List ℕ) → List Wasm.Syntax.Value
+call_arguments number words =
+    reverse_aux (map i64_of (take 6 (words ++ replicate 6 0))) [ i64_of number ]
+
+-- ---- Memory
+
+-- A fresh mapping of `size` bytes at `address`: at a page, past the memory that the host was given,
+-- inside the memory that it gives back, and below 2^32. The bytes that the host had stay.
+pub record Fresh (old new : WM.Memory) (address size : ℕ) : Type 0 where
+  pub not_null : 0 < address
+  pub at_page : address % page_size ≡ 0
+  pub past : old.pages * page_size ≤ address
+  pub inside : address + size ≤ new.pages * page_size
+  pub small : new.pages * page_size < 2 ^ 32
+  pub keeps : (a : ℕ) → a < old.pages * page_size → new.bytes a ≡ old.bytes a
+
+-- MIR's memory has the host's bytes, wherever MIR has a byte.
+abbrev pub HasBytesOf : Memory → WM.Memory → Type 0
+HasBytesOf memory wasm =
+    (id : ℕ) (block : RattleMemory.Memory.Block) (address n : ℕ) (provenance : RattleLanguage.Value.Provenance)
+    → native.List.get_elem? memory id ≡ some block
+    → has_address block address ≡ true
+    → block.contents address ≡ byte n provenance
+    → wasm.bytes address ≡ n
+
+-- The bytes once each received list is written at the start of its buffer, in order.
+abbrev pub written_in : (bytes : ℕ → ℕ) → List Buffer → (received : List (List ℕ)) → ℕ → ℕ
+written_in bytes [] _ = bytes
+written_in bytes (buffer ∷ rest) received =
+    let new = get_or received 0 [] in
+    written_in
+      (λ a. cond (in_range (range buffer.start.address (length new)) a)
+        (get_or new (a - buffer.start.address) 0) (bytes a))
+      rest (drop 1 received)
+
+-- What a reply may write, as Rattle's machine has it (`World.fill_buffers`): no more lists than
+-- buffers, none longer than its buffer, and only bytes.
+abbrev pub fits_in : List Buffer → (received : List (List ℕ)) → Bool
+fits_in [] received = eqb (length received) 0
+fits_in (buffer ∷ rest) received =
+    let new = get_or received 0 [] in
+    leb (length new) buffer.size && all (λ n. ltb n 256) new && fits_in rest (drop 1 received)
+
+-- ---- The contract
+
+pub record HostContract (h : Host) (setting : Setting) : Type 0 where
+  -- `size` bytes of new pages, all zero; or 0, and nothing changes.
+  pub maps : (history : List WS.Event) (wasm : WM.Memory) (size : ℕ) → size < 2 ^ 64
+      → (h history (host_index maps) [ i64_of size ] wasm
+          ≡ some (record { results = [ i64_of 0 ]; received = wasm }))
+        ⊎ ((address : ℕ) × (received : WM.Memory)
+          × (h history (host_index maps) [ i64_of size ] wasm
+              ≡ some (record { results = [ i64_of address ]; received = received }))
+          × Fresh wasm received address size
+          × ((a : ℕ) → address ≤ a → a < address + size → received.bytes a ≡ 0))
+
+  -- Unmapping gives back nothing: 0, and nothing changes.
+  pub unmaps : (history : List WS.Event) (wasm : WM.Memory) (address size : ℕ)
+      → address < 2 ^ 64 → size < 2 ^ 64
+      → h history (host_index unmaps) [ i64_of size, i64_of address ] wasm
+        ≡ some (record { results = [ i64_of 0 ]; received = wasm })
+
+  -- The first `size` bytes at `address` move to a fresh mapping of `new_size` bytes (the rest of
+  -- which MIR leaves uninitialized); or 0, and nothing changes.
+  pub remaps : (history : List WS.Event) (wasm : WM.Memory) (address size new_size : ℕ)
+      → address < 2 ^ 64 → size < 2 ^ 64 → new_size < 2 ^ 64
+      → (h history (host_index remaps) [ i64_of new_size, i64_of size, i64_of address ] wasm
+          ≡ some (record { results = [ i64_of 0 ]; received = wasm }))
+        ⊎ ((moved : ℕ) × (received : WM.Memory)
+          × (h history (host_index remaps) [ i64_of new_size, i64_of size, i64_of address ] wasm
+              ≡ some (record { results = [ i64_of moved ]; received = received }))
+          × Fresh wasm received moved new_size
+          × ((i : ℕ) → i < size → i < new_size → received.bytes (moved + i) ≡ wasm.bytes (address + i)))
+
+  -- A system call, by its number and the words of its first six operands. Whatever MIR's memory
+  -- is, if it has the host's bytes, the request that MIR makes (sending the host's byte for each
+  -- uninitialized one) is answered as the row allows: a call that exits gets no reply, and the
+  -- program ends; any other gets a result and what fills its buffers, allowed after any trace.
+  pub calls_system : (history : List WS.Event) (wasm : WM.Memory) (memory : Memory) (name : String)
+      (number : ℕ) (operands : List Value) (words : List ℕ) (row : SystemCall) (opened : OpenCall)
+      → setting.program.system_calls name ≡ some row
+      → call_number name ≡ some number
+      → traverse word_of (take 6 operands) ≡ some words
+      → HasBytesOf memory wasm
+      → start_call_alone x86_64 (some row) name operands wasm.bytes memory ≡ done opened
+      → (row.exits ≡ true → h history (host_index calls_system) (call_arguments number words) wasm ≡ none)
+        × (row.exits ≡ false
+          → (received : List (List ℕ)) × (result : ℤ) × (bytes : ℕ → ℕ)
+            × (h history (host_index calls_system) (call_arguments number words) wasm
+                ≡ some (record {
+                  results = [ i64_of (modulo result (2 ^ 64)) ];
+                  received = record { pages = wasm.pages; bytes = bytes };
+                }))
+            × (fits (signed_word x86_64) result ≡ true)
+            × ((trace : List Event) → row.allows trace (exchange_of opened received result) ≡ true)
+            × (fits_in opened.filled received ≡ true)
+            × ((a : ℕ) → bytes a ≡ written_in wasm.bytes opened.filled received a))
