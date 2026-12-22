@@ -558,7 +558,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
             places_fit = places_fit;
           }
 
-          abbrev this_of : (has_room : setting.stack.start + c.plan.size ≤ entry.pointer) → Activation
+          abbrev this_of : (has_room : setting.stack.start + c.plan.size + 80 ≤ entry.pointer) → Activation
           this_of has_room = activation_of setting image places thread planned entry has_room
 
           abbrev t : ℕ
@@ -575,7 +575,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
               to_memory (lift (through_body h wasm stops target setting image places {arguments = arguments} {f = mf} {context = context} typed body
                 (rw is_none (Reaches.faults (root-node _)))))
 
-          exit_of : (has_room : setting.stack.start + c.plan.size ≤ entry.pointer) (after : Memory)
+          exit_of : (has_room : setting.stack.start + c.plan.size + 80 ≤ entry.pointer) (after : Memory)
               (v : RattleLanguage.Value.Value) (s : State) (inner : Stack)
               (ret : Returned (this_of has_room) c.result (outermost (this_of has_room)) after v s inner)
               → Exit setting image places entry after s.store ret.word v
@@ -591,7 +591,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
             has_result = rw (← same_result) ret.has_result;
           }
 
-          from_after : (has_room : setting.stack.start + c.plan.size ≤ entry.pointer) {labels : ℕ → ℕ}
+          from_after : (has_room : setting.stack.start + c.plan.size + 80 ≤ entry.pointer) {labels : ℕ → ℕ}
               {o : Outcome}
               → After h wasm platform (answers (suc depth))
                   (StandsIn (this_of has_room) (outermost (this_of has_room)) touched t)
@@ -633,7 +633,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
           unfolding answers_at
           at_start = pauses
 
-          after_body : (has_room : setting.stack.start + c.plan.size ≤ entry.pointer) (s1 : State)
+          after_body : (has_room : setting.stack.start + c.plan.size + 80 ≤ entry.pointer) (s1 : State)
               → Stands (this_of has_room) (outermost (this_of has_room)) touched t entry.start.memory
                   (get_elem? arguments) s1
               → s1.store.history ≡ store.history

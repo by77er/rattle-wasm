@@ -335,3 +335,54 @@ The fix keeps the proof, because the module doesn't change. The runner would cal
 `--no-liftoff`. `portable/run.mjs` is shared, so it is left as it is here. Browsers choose their
 own tiers. A fix in the module itself would also keep the proof: the theorem holds for any run of
 the optimizer, so a budget that doesn't inline loops into `main` would do. That hasn't been tried.
+
+## A second set: verified plain Rattle (`bench/verified`)
+
+`bench/verified` holds five of these programs in plain Rattle, with their helpers proved
+`#[never_panics]` by the stock Rattle verifier (collatz is left out: it can't be proved). Their adds and
+multiplies are proved not to overflow, so they compile to bare instructions with no checks; the
+Rust-dialect set above checks each one, as Rust's debug builds do. So **the Rust-dialect set compares
+with `rust-checked`, and the verified set with release Rust**. Bounds checks remain in both.
+`tools/verified.sh` verifies each, compiles the MIR that its verdict verified (`rattle verdict --mir`)
+with `OPTIMIZE=1` as `vfib`, `vsieve`, …, and builds the x86-64 reference; the backend's theorem covers
+them unchanged, since it takes `IsVerified` of the crates as a hypothesis. All five agree in x86-64,
+Node, Wasmtime, workerd and Chrome; Rattle's interpreter runs out of steps on each. Details:
+`bench/verified/README.md`.
+
+Median of 5 runs, Wasmtime, both sets in the same run (`heavy mid 2`, load 3.9–4.5). Raw:
+`bench/times/verified.tsv`.
+
+| | Rust release | Rust checked | Rust-dialect, ours | **verified, ours** | dialect / Rust checked | verified / Rust release |
+|---|---|---|---|---|---|---|
+| fib | 0.507 | 0.863 | 2.433 | **1.620** | 2.8× | 3.2× |
+| sieve | 0.432 | 0.460 | 1.628 | **1.831** | 3.5× | 4.2× |
+| sort | 0.600 | 0.605 | 1.680 | **1.287** | 2.8× | 2.1× |
+| mandel | 0.498 | 0.499 | 1.086 | **2.081** | 2.2× | 4.2× |
+| trees | 0.442 | 0.452 | 1.309 | **1.309** | 2.9× | 3.0× |
+
+`fib` and `sort` gain from bare arithmetic; `mandel` and `sieve` are slower in their verified form, for
+reasons not yet found. The verified programs differ in more than their checks (`mandel` calls `escape`
+over `MaybeNan<f64>`; `sieve` fills its vector with `push`), so the two sets are not a pure measure of
+what the checks cost.
+
+## 22 Dec, one session: every set together
+
+Wasmtime 52, median of 5 runs (seconds), load 2–4, all in one session. Ours is `OPTIMIZE=1`:
+Rattle's MIR passes, then our proved sinking and check passes, with promoted homes, f64 locals, the
+bound for checked multiplication by a constant and 6-parameter calls. "Verified" is the plain-Rattle
+set in `bench/verified/`, whose overflow freedom Rattle proves, built from the MIR its verdict wrote.
+fib's Rust-dialect build is named `benchfib`, because `tests/wasm/fib.rt` takes the name `fib`.
+
+| bench | Rust release | Rust checked | ours (Rust dialect) | ours (verified) | Rattle x86-64 |
+|---|---|---|---|---|---|
+| collatz | 0.669 | 1.133 | 1.135 | — (doesn't verify) | 0.921 |
+| fib | 0.497 | 0.852 | 2.262 (2.451 before the calls change) | 1.375 | 0.710 |
+| sieve | 0.430 | 0.457 | 1.580 | 1.787 | 0.487 |
+| sort | 0.590 | 0.609 | 1.645 | 1.306 | 0.664 |
+| mandel | 0.509 | 0.513 | 1.068 | 2.107 | 0.603 |
+| trees | 0.448 | 0.453 | 1.307 | 1.319 | 0.216 |
+
+The verified sieve and mandel are not yet the same programs as their Rust-dialect counterparts (sieve
+fills its vector by pushing; mandel calls a separate `escape` over `MaybeNan<f64>`), so their column
+measures more than the checks; see `bench/verified/README.md`. Every program here prints the same in
+x86-64, Node, Wasmtime, `workerd` and Chrome; Rattle's interpreter runs out of steps on all of them.

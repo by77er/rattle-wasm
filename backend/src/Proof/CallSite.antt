@@ -23,7 +23,7 @@ from RattleDenotation.Operations use Invocation
 from RattleFunction.Agreement use IsWellFormed
 from RattleLanguage.Types use Concrete
 from RattleLanguage.Value use Callee
-from RattleMini.Frames use Home
+from RattleMini.Frames use Home, spare_depth
 from RattleMini.Objects use size
 from RattleMini.Statements.Calls use is_word
 from RattleMiniProof.Objects.Layouts use is_type_size
@@ -201,7 +201,7 @@ mod _ {this : Activation} {scope : Scope this} {memory : Memory} {bytes : ℕ �
         subst (λ d. Holds d (encoding_in this memory) value (bytes_from word bytes))
           this.same_declarations behind.holds)
 
--- The words of the six argument slots: those of the first six passed, then zeros.
+-- The words of the argument slots: those of the first ones passed, then zeros.
 pub pad_map : (f : Passed → ℕ) → f (a_number 0) ≡ 0 → (n : ℕ) (passed : List Passed) (k : ℕ)
     → map f (take n (passed ++ replicate k (a_number 0))) ≡ take n (map f passed ++ replicate k 0)
 unfolding replicate
@@ -211,6 +211,26 @@ pad_map _ _ (suc _) [] zero = refl
 pad_map f zero_ok (suc n) [] (suc k) =
     ap (λ x. x ∷ map f (take n (replicate k (a_number 0)))) zero_ok
     ∙ ap (λ l. 0 ∷ l) (pad_map f zero_ok n [] k)
+
+-- An element among the first `n`.
+pub take_at : {A : Type 0} (n : ℕ) (l : List A) (j : ℕ) → j < n → get_elem? (take n l) j ≡ get_elem? l j
+take_at zero _ _ never = absurd (omega only never)
+take_at (suc _) [] _ _ = refl
+take_at (suc _) (_ ∷ _) zero _ = refl
+take_at (suc n) (_ ∷ l) (suc j) small = take_at n l j (omega only small)
+
+-- An element past the first `n`.
+pub dropped_at : {A : Type 0} (n j : ℕ) (l : List A) → get_elem? (drop n l) j ≡ get_elem? l (n + j)
+dropped_at zero j l = ap (get_elem? l) (omega only)
+dropped_at (suc n) j [] = refl
+dropped_at (suc n) j (x ∷ rest) =
+    let same : suc (n + j) ≡ suc n + j = omega only in
+    dropped_at n j rest ∙ ap (get_elem? (x ∷ rest)) same
+
+-- The fifth and sixth words, which go to the callee's spare slots.
+pub middle_at : {A : Type 0} (l : List A) (j : ℕ) → j < 2
+    → get_elem? (take 2 (drop 4 l)) j ≡ get_elem? l (4 + j)
+middle_at l j small = take_at 2 (drop 4 l) j small ∙ dropped_at 4 j l
 
 mod _ (this : Activation) (scope : Scope this) (touched : List History.Access) (t : ℕ) where
   -- The callee starts in the caller's memory and bytes, with its arguments where the convention
@@ -222,13 +242,15 @@ mod _ (this : Activation) (scope : Scope this) (touched : List History.Access) (
       → ArePassed this scope memory st.bytes values passed
       → ((j : ℕ) (it : Passed) → get_elem? (drop 6 passed) j ≡ some it
           → load 8 (frame_pointer this - this.plan.size + 8 * j) st.bytes ≡ word_for this st.bytes it)
+      → ((j : ℕ) (it : Passed) → get_elem? (take 2 (drop 4 passed)) j ≡ some it
+          → load 8 (callee_pointer this - spare_depth (4 + j)) st.bytes ≡ word_for this st.bytes it)
       → IsHome this home
       → size this.context.declarations result ≡ some home.size
       → this.plan.limit + 8 * (length passed - 6) ≤ this.plan.size
       → Entry this.setting this.image this.places (Invocation.call callee values result) memory s.store
           (i64_of (callee_pointer this) ∷ i64_of (home_address this home)
-            ∷ map i64_of (take 6 (map (word_for this st.bytes) passed ++ replicate 6 0)))
-  entry_at_call {memory} {locals} {s} st callee values passed home result are_passed spills facts sized fits =
+            ∷ map i64_of (take 4 (map (word_for this st.bytes) passed ++ replicate 4 0)))
+  entry_at_call {memory} {locals} {s} st callee values passed home result are_passed spills spares facts sized fits =
       let order = is_ordered this in
       let words = map (word_for this st.bytes) passed in
       let count : length words ≡ length passed = length_map _ passed in
@@ -268,6 +290,13 @@ mod _ (this : Activation) (scope : Scope this) (touched : List History.Access) (
               (rw (← drop_map (word_for this st.bytes) 6 passed) found) in
             subst (λ a. load 8 a st.bytes ≡ word) (omega only (low.0, order.has_frame))
               (spills index it is_it ∙ sym same);
+        in_spares = λ index word four six found.
+            let (it, is_it, same) = map_at (word_for this st.bytes) passed index word found in
+            let back : 4 + (index - 4) ≡ index = omega only four in
+            let is_middle : get_elem? (take 2 (drop 4 passed)) (index - 4) ≡ some it =
+              middle_at passed (index - 4) (omega only six) ∙ ap (get_elem? passed) back ∙ is_it in
+            subst (λ k. load 8 (callee_pointer this - spare_depth k) st.bytes ≡ word) back
+              (spares (index - 4) it is_middle ∙ sym same);
         small_words = λ index word found.
             let (it, _, same) = map_at (word_for this st.bytes) passed index word found in
             rw same (passed_is_small this st.bytes it);
@@ -304,6 +333,8 @@ mod _ (this : Activation) (scope : Scope this) (touched : List History.Access) (
     pub are_passed : ArePassed this scope memory st.bytes values passed
     pub spills : (j : ℕ) (it : Passed) → get_elem? (drop 6 passed) j ≡ some it
         → load 8 (frame_pointer this - this.plan.size + 8 * j) st.bytes ≡ word_for this st.bytes it
+    pub spares : (j : ℕ) (it : Passed) → get_elem? (take 2 (drop 4 passed)) j ≡ some it
+        → load 8 (callee_pointer this - spare_depth (4 + j)) st.bytes ≡ word_for this st.bytes it
     pub facts : IsHome this home
     pub fits : this.plan.limit + 8 * (length passed - 6) ≤ this.plan.size
 
@@ -313,12 +344,12 @@ mod _ (this : Activation) (scope : Scope this) (touched : List History.Access) (
   abbrev pub params_of : {memory : Memory} {locals : Locals} {s : State} → AtCall memory locals s → List W.Value
   params_of c =
       i64_of (callee_pointer this) ∷ i64_of (home_address this c.home)
-      ∷ map i64_of (take 6 (map (word_for this c.st.bytes) c.passed ++ replicate 6 0))
+      ∷ map i64_of (take 4 (map (word_for this c.st.bytes) c.passed ++ replicate 4 0))
 
   abbrev pub entry_of : {memory : Memory} {locals : Locals} {s : State} (c : AtCall memory locals s)
       → Entry this.setting this.image this.places (invocation_of c) memory s.store (params_of c)
   entry_of c =
-      entry_at_call c.st c.callee c.values c.passed c.home c.home.type c.are_passed c.spills c.facts
+      entry_at_call c.st c.callee c.values c.passed c.home c.home.type c.are_passed c.spills c.spares c.facts
         c.facts.has_size c.fits
 
   -- The callee's stack is below the caller's scratch.

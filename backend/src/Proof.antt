@@ -85,6 +85,8 @@ pub mod PlatformLoader
 pub mod PlatformClaim
 pub mod Sinking
 pub mod Sunk
+pub mod Checking
+pub mod Checked
 pub mod PlatformOptimized
 pub mod Whole
 pub mod Theorem

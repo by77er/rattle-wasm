@@ -1,4 +1,4 @@
--- A compiled function's prologue: the frame check, the result's address and the first six words
+-- A compiled function's prologue: the frame check, the result's address and the first four words
 -- kept in the frame, and each argument copied to its home.
 --
 -- After the bootstrap's `Control/Entering` (bootstrap/proof/src/Control/Entering/Opening.antt and
@@ -203,7 +203,7 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ) where
 
   mod _ {i : Invocation} {memory : Memory} {store : Store} {params : List W.Value}
       (planned : Planned i) (entry : Entry setting image places i memory store params)
-      (has_room : setting.stack.start + planned.plan.size ≤ entry.pointer) where
+      (has_room : setting.stack.start + planned.plan.size + 80 ≤ entry.pointer) where
     pub lent : is_word (result_of i) ≡ false
         → (entry.start.top ≤ entry.result)
           × ((n a : ℕ) → size setting.program.declarations (result_of i) ≡ some n
@@ -402,7 +402,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (this : Activation)
 
   -- What the prologue has done once it has kept the first `count` words.
   mod _ (words : List ℕ) (locals : List W.Value)
-      (has_words : (index w : ℕ) → index < 6 → get_elem? words index ≡ some w
+      (has_words : (index w : ℕ) → index < 4 → get_elem? words index ≡ some w
           → get_elem? locals (argument_local index) ≡ some (i64_of w))
       (small_words : (index w : ℕ) → get_elem? words index ≡ some w → w < 2 ^ 64) where
     pub record Opened (count : ℕ) (s : State) : Type 0 where
@@ -412,11 +412,14 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (this : Activation)
       pub has_result : load 8 (frame_pointer this - result_depth) bytes ≡ this.result
       pub spilled : (index w : ℕ) → index < count → get_elem? words index ≡ some w
           → load 8 (frame_pointer this - spare_depth index) bytes ≡ w
+      -- Below the first four spare slots, the bytes are as the caller left them: the fifth and
+      -- sixth words.
+      pub low_kept : (a : ℕ) → a + 48 < frame_pointer this → bytes a ≡ this.start.bytes a
       pub shows : Shows (scene_of this hp bytes are) s
       pub same_locals : s.locals ≡ locals
 
     pub keeps_all : (frame : CodeFrame) (stack_limit : ℕ) (context : Context) (plan : Plan) (temporary : ℕ)
-        → (index count : ℕ) → index + count ≤ 6 → index + count ≤ length words
+        → (index count : ℕ) → index + count ≤ 4 → index + count ≤ length words
         → (s : State) → Opened index s → (vs : Stack)
         → (s' : State) × Leads h wasm s vs (keep_arguments frame stack_limit context plan temporary index count) s' vs
           × Opened (index + count) s'
@@ -460,6 +463,9 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (this : Activation)
                       some-injective _ _ (sym is_w ∙ rw (← same) found) in
                     rw (same, ← same_word) (omega only (load-stored 8 address w opened.bytes, small))
               ];
+          low_kept = λ a low.
+              stored_elsewhere 8 address w opened.bytes a (omega only (low, six, is_deep))
+              ∙ opened.low_kept a low;
           shows = shows1;
           same_locals = opened.same_locals;
         } in
@@ -492,6 +498,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (this : Activation)
               stored_elsewhere 8 address this.result this.start.bytes a (omega only (outside, is_deep));
           has_result = omega only (load-stored 8 address this.result this.start.bytes, small);
           spilled = λ _ _ never. absurd (omega only never);
+          low_kept = λ a low. stored_elsewhere 8 address this.result this.start.bytes a (omega only (low, is_deep));
           shows = shows1;
           same_locals = same_locals;
         })

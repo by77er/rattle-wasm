@@ -1,0 +1,55 @@
+// Allocation: build and walk binary trees of boxes, as in the binary-trees benchmark. Plain Rattle, with `make`
+// and `check` proved never to panic.
+#![targets("x86_64-linux")]
+
+use std::marker::Model;
+
+#[derive(Drop)]
+struct Node {
+    left: Option<Box<Node>>,
+    right: Option<Box<Node>>,
+}
+
+impl Model for Node {
+    ghost Value = { specs.Tree };
+    ghost Node = { λ left right. specs.node left right };
+    ghost any = { specs.tip };
+}
+
+#[never_panics]
+fn make(depth: u32) -> Box<Node>
+    ensures { specs.size result ≡ specs.full depth }
+{
+    if depth == 0 {
+        Box::new(Node { left: None, right: None })
+    } else {
+        Box::new(Node { left: Some(make(depth - 1)), right: Some(make(depth - 1)) })
+    }
+}
+
+#[never_panics]
+fn check(node: &Node) -> u64
+    requires { specs.size node.now < 2 ^ 64 }
+    ensures { result ≡ specs.size node.now }
+{
+    let mut count = 1;
+    if let Some(left) = &node.left {
+        count += check(left);
+    }
+    if let Some(right) = &node.right {
+        count += check(right);
+    }
+    count
+}
+
+#[unconfined]
+fn main() {
+    let mut total: u64 = 0;
+    let mut round: u32 = 0;
+    while round < 200 {
+        let tree = make(16);
+        total += check(&tree);
+        round += 1;
+    }
+    println!("{}", total);
+}

@@ -1,0 +1,11 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.trees.crate.given use main-given
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌
+from std.Path use ◌≡◌
+
+abbrev pub main {𝓁} : main-given {𝓁, _}
+main = record {
+  loop-round = λ now. (now.total ≤ now.round * 131071) × (now.round ≤ 200);
+}

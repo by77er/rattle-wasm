@@ -3,8 +3,9 @@
 -- After the bootstrap's calling convention through a descriptor (`Rattle.x64_refinement.specs.
 -- Convention`, `signature_by word_passing`; Apache-2.0, Anthropic PBC): every argument takes one word,
 -- itself or its address, and a result that is not a word goes to an address in the caller's frame.
--- What goes is the processor: the frame pointer, the result's address and the first six words are
--- the callee's first WebAssembly locals, and the rest are just above its frame, at the bottom of the
+-- What goes is the processor: the frame pointer, the result's address and the first four words are
+-- the callee's first WebAssembly locals, the fifth and sixth are in its spare slots, below its frame
+-- pointer, and the rest are just above its frame, at the bottom of the
 -- caller's. The callee keeps the caller's private bytes as RattleFunction's frames say
 -- (`MayBecome`, `Start`).
 
@@ -21,6 +22,7 @@ from RattleLanguage.Types use Concrete
 from RattleLanguage.Value use Provenance, Value
 from RattleMemory.Memory use Memory
 from RattleMini.Item use Places
+from RattleMini.Frames use spare_depth
 from RattleMini.Statements.Calls use is_word
 from RattleMiniProof.Host use Describes
 from Wasm.Memory use page_size
@@ -98,12 +100,15 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) where
     pub same_count : length words ≡ length (arguments_of i)
     pub are_words : (pointer < 2 ^ 47) × (result < 2 ^ 64)
     pub is_aligned : pointer % 16 ≡ 0
-    pub has_params : params ≡ i64_of pointer ∷ i64_of result ∷ map i64_of (take 6 (words ++ replicate 6 0))
+    pub has_params : params ≡ i64_of pointer ∷ i64_of result ∷ map i64_of (take 4 (words ++ replicate 4 0))
     pub has_top : start.top ≡ pointer + 16 + 8 * (length words - 6)
     pub is_inside : start.top ≤ end_of setting.stack
     pub spilled : (index word : ℕ)
         → get_elem? (drop 6 words) index ≡ some word
         → load 8 (pointer + 16 + 8 * index) start.bytes ≡ word
+    pub in_spares : (index word : ℕ) → 4 ≤ index → index < 6
+        → get_elem? words index ≡ some word
+        → load 8 (pointer - spare_depth index) start.bytes ≡ word
     pub small_words : (index word : ℕ) → get_elem? words index ≡ some word → word < 2 ^ 64
     pub arguments : (index word : ℕ) (value : Value)
         → get_elem? (arguments_of i) index ≡ some value

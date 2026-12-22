@@ -1,0 +1,23 @@
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌
+from RattleGenerated.Prelude use Option, None, Some
+
+-- A node, or no node where a child would be.
+pub data Tree : Type 0 where
+  tip : Tree
+  fork : Tree → Tree → Tree
+
+abbrev pub sub : Option Tree → Tree
+sub None = tip
+sub (Some it) = it
+
+abbrev pub node : Option Tree → Option Tree → Tree
+node left right = fork (sub left) (sub right)
+
+unfoldable pub size : Tree → ℕ
+size tip = 0
+size (fork left right) = 1 + size left + size right
+
+-- The number of nodes in a full tree of this depth.
+unfoldable pub full : ℕ → ℕ
+full zero = 1
+full (suc depth) = 1 + full depth + full depth

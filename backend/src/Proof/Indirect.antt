@@ -203,12 +203,12 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
         × ((f : W.Function) → function_in wasm (first_own + index) ≡ some (own f)
             → f.type ≡ function_type 0)
 
-  -- The eight words, pushed in order, are the callee's parameters.
-  takes_params : (params vs : Stack) → length params ≡ 8
-      → split 8 (reverse_aux params vs) ≡ some (reverse_aux params [], vs)
+  -- The six words, pushed in order, are the callee's parameters.
+  takes_params : (params vs : Stack) → length params ≡ 6
+      → split 6 (reverse_aux params vs) ≡ some (reverse_aux params [], vs)
   takes_params params vs len =
       subst (λ n. split n (reverse_aux params vs) ≡ some (reverse_aux params [], vs))
-        {y = 8} (omega only len) (split_pushed params [] vs)
+        {y = 6} (omega only len) (split_pushed params [] vs)
 
   back_again : (params : Stack) → reverse (reverse_aux params []) ≡ params
   back_again params = reverse_reverse_aux params [] [] ∙ append_nil params
@@ -217,9 +217,9 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
 
   by_call : (s : State) (memory : Memory) (i : Invocation) (x : ℕ) (f : W.Function)
       → function_in wasm x ≡ some (own f)
-      → length f.type.parameters ≡ 8 → length f.type.results ≡ 1
+      → length f.type.parameters ≡ 6 → length f.type.results ≡ 1
       → IsFor x f i
-      → (params : Stack) → length params ≡ 8 → (vs : Stack) (rest : Code) (fuel : ℕ)
+      → (params : Stack) → length params ≡ 6 → (vs : Stack) (rest : Code) (fuel : ℕ)
       → Through h wasm answers IsFor memory s i params vs rest fuel
           (run h wasm fuel s (reverse_aux params vs) (one (W.call x) then rest))
   unfolding run perform after_call
@@ -281,9 +281,9 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
       → entry_in wasm index ≡ some (first_own + index)
       → function_in wasm (first_own + index) ≡ some (own f)
       → Wasm.Step.same_type f.type type ≡ true
-      → length f.type.parameters ≡ 8 → length f.type.results ≡ 1
+      → length f.type.parameters ≡ 6 → length f.type.results ≡ 1
       → IsFor (first_own + index) f i
-      → (params : Stack) → length params ≡ 8 → (vs : Stack) (rest : Code) (fuel more : ℕ)
+      → (params : Stack) → length params ≡ 6 → (vs : Stack) (rest : Code) (fuel more : ℕ)
       → more ≤ fuel
       → Through h wasm answers IsFor memory s i params vs rest fuel
           (run h wasm more s (i64_of index ∷ reverse_aux params vs)

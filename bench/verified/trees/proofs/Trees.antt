@@ -1,0 +1,112 @@
+-- The sizes of the trees that `make` builds and `check` counts.
+from RattleGenerated.Prelude use ThisTarget
+mod Trees ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleGenerated.Prelude use Option, None, Some
+from Rattle.trees.crate.needs use
+    check-check-in-Some-requires-goal, check-check-requires-goal, check-overflow_add-count-goal,
+    check-overflow_add-count-in-Some-goal, check-returns-goal, main-check-requires-goal,
+    main-loop-round-preserved-goal, main-overflow_add-total-goal, make-returns-goal
+from Rattle.trees.specs use Tree, full, node, size, sub
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+size_of_node : (left right : Option Tree) → size (node left right) ≡ 1 + size (sub left) + size (sub right)
+unfolding size
+size_of_node _ _ = refl
+
+size_tip : size (sub None) ≡ 0
+unfolding size
+size_tip = refl
+
+full_zero : full 0 ≡ 1
+unfolding full
+full_zero = refl
+
+full_pred : (d : ℕ) → ¬ (d ≡ 0) → full d ≡ 1 + full (d - 1) + full (d - 1)
+unfolding full
+full_pred zero h = absurd (h refl)
+full_pred (suc d) _ =
+    let e : suc d - 1 ≡ d = omega in
+    ap (λ m. 1 + full m + full m) (sym e)
+
+full_16 : full 16 ≡ 131071
+unfolding full
+full_16 = refl
+
+pub make-returns {𝓁} : make-returns-goal {𝓁}
+make-returns known = elim known.if-depth-eq0.branch [
+    inl way ↦
+      let built = ap size (way.value-is ∙ way.new.ensures.value) ∙ size_of_node None None in
+      let depth : full known.args.depth ≡ 1 = ap full way.if-depth-eq0.is ∙ full_zero in
+      omega only (built, depth, size_tip)
+  | inr way ↦
+      let built = ap size (way.value-is ∙ way.new-else-depth-eq0.ensures.value)
+          ∙ size_of_node (Some way.make.result) (Some way.make-else-depth-eq0.result) in
+      omega only (built, way.make.ensures.value, way.make-else-depth-eq0.ensures.value,
+        full_pred known.args.depth way.if-depth-eq0.is)
+  ]
+
+pub check-check-requires {𝓁} : check-check-requires-goal {𝓁}
+check-check-requires known =
+    let whole = ap size known.fields_of-node.is ∙ size_of_node known.fields_of-node.left known.fields_of-node.right in
+    let child = ap size (known.deref-left.ensures.value ∙ sym (ap sub known.in-Some.is)) in
+    omega only (whole, child, known.requires)
+
+pub check-overflow_add-count {𝓁} : check-overflow_add-count-goal {𝓁}
+check-overflow_add-count known =
+    let whole = ap size known.fields_of-node.is ∙ size_of_node known.fields_of-node.left known.fields_of-node.right in
+    let child = ap size (known.deref-left.ensures.value ∙ sym (ap sub known.in-Some.is)) in
+    omega only (whole, child, known.requires, known.check.ensures.value)
+
+pub check-check-in-Some-requires {𝓁} : check-check-in-Some-requires-goal {𝓁}
+check-check-in-Some-requires known =
+    let whole = ap size known.fields_of-node.is ∙ size_of_node known.fields_of-node.left known.fields_of-node.right in
+    let child = ap size (known.deref-right.ensures.value ∙ sym (ap sub known.in-Some-right.is)) in
+    omega only (whole, child, known.requires)
+
+pub check-overflow_add-count-in-Some {𝓁} : check-overflow_add-count-in-Some-goal {𝓁}
+check-overflow_add-count-in-Some known =
+    let whole = ap size known.fields_of-node.is ∙ size_of_node known.fields_of-node.left known.fields_of-node.right in
+    let child = ap size (known.deref-right.ensures.value ∙ sym (ap sub known.in-Some-right.is)) in
+    let left : known.after-match-left.count ≡ 1 + size (sub known.fields_of-node.left) =
+        elim known.after-match-left.branch [
+          inl way ↦
+            omega only (way.count-is, way.count.is, way.check.ensures.value,
+              ap size (way.deref-left.ensures.value ∙ sym (ap sub way.in-Some.is)))
+        | inr way ↦ omega only (way.count-is, ap size (ap sub way.in-None.is) ∙ size_tip)
+        ] in
+    omega only (whole, child, left, known.requires, known.check-in-Some.ensures.value)
+
+pub check-returns {𝓁} : check-returns-goal {𝓁}
+check-returns known =
+    let whole = ap size known.fields_of-node.is ∙ size_of_node known.fields_of-node.left known.fields_of-node.right in
+    let left : known.after-match-left.count ≡ 1 + size (sub known.fields_of-node.left) =
+        elim known.after-match-left.branch [
+          inl way ↦
+            omega only (way.count-is, way.count.is, way.check.ensures.value,
+              ap size (way.deref-left.ensures.value ∙ sym (ap sub way.in-Some.is)))
+        | inr way ↦ omega only (way.count-is, ap size (ap sub way.in-None.is) ∙ size_tip)
+        ] in
+    elim known.after-match-right.branch [
+      inl way ↦
+        omega only (whole, left, way.count-is, way.count.is, way.check-in-Some.ensures.value,
+          ap size (way.deref-right.ensures.value ∙ sym (ap sub way.in-Some-right.is)))
+    | inr way ↦ omega only (whole, left, way.count-is, ap size (ap sub way.in-None-right.is) ∙ size_tip)
+    ]
+
+pub main-check-requires {𝓁} : main-check-requires-goal {𝓁}
+main-check-requires known =
+    omega only (ap size known.deref-tree.ensures.value ∙ known.make-tree.ensures.value ∙ full_16)
+
+pub main-overflow_add-total {𝓁} : main-overflow_add-total-goal {𝓁}
+main-overflow_add-total known =
+    omega only (ap size known.deref-tree.ensures.value ∙ known.make-tree.ensures.value ∙ full_16,
+      known.check.ensures.value, known.loop-round.invariant, known.loop-round-test.is)
+
+pub main-loop-round-preserved {𝓁} : main-loop-round-preserved-goal {𝓁}
+main-loop-round-preserved known =
+    let counted = ap size known.deref-tree.ensures.value ∙ known.make-tree.ensures.value ∙ full_16 in
+    (omega only (counted, known.check.ensures.value, known.loop-round.invariant, known.total.is, known.round.is),
+     omega only (known.loop-round.invariant, known.loop-round-test.is, known.round.is))

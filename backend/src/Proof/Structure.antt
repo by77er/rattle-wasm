@@ -663,7 +663,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       by_simply none _ is_code =
           by_float (B.float_code (cfQ this.promoted) stack_limit this.context this.plan t to rvalue) refl is_code
   leaf_case : (statement : Statement) → IsControl statement ≡ false → P statement
-  unfolding run_statement B.function_call B.call_target B.spilled B.all_passed
+  unfolding run_statement B.function_call B.call_target B.spilled B.all_passed B.spared
   leaf_case (assign to rvalue) _ = assign_case to rvalue
   leaf_case (call to name arguments) _ = λ scope top depth exits labels code matches at_top found.
       by_around h wasm platform answers this touched t helps Gives limit stack_limit result this.promoted

@@ -16,6 +16,7 @@ from RattleMini.Statements.Calls use Passed, a_number
 use RattleMachine.History
 from RattleMiniProof.Invariant use Heap
 from RattleMiniProof.Machine.Meaning use after
+from RattleMiniProof.Activation.Changes use same_load
 from RattleMiniProof.Machine.Words use after_has_bytes
 from RattleTrees.Tree use Tree, pure, root, trigger, ◌>>=◌
 from RattleTrees.Proofs.Tree use root-bind, root-node
@@ -34,7 +35,8 @@ from Wasm.Step use Stack, State
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, i64_of, ◌then◌
 from std.Bool use Bool, false, true
-from WasmBackend.Bodies use spilled
+from WasmBackend.Bodies use spared, spilled
+from RattleMini.Frames use spare_depth
 from WasmBackend.Words use command_code
 from WasmBackend.Proof.Assigning use stays_well_formed
 from WasmBackend.Proof.Commands use Does, command_runs, reshow
@@ -46,7 +48,7 @@ from WasmBackend.Proof.Laying use SameAbove
 from WasmBackend.Proof.Passing use word_for
 from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Trace, Answers, Reaches, calls
 from WasmBackend.Proof.Runs use Leads
-from WasmBackend.Proof.Spilling use AreInside, spills, spills_code, spills_run
+from WasmBackend.Proof.Spilling use AreInside, Spared, spares, spares_code, spares_run, spills, spills_code, spills_run
 from WasmBackend.Proof.Statements use from_some
 from WasmBackend.Proof.WordCode use Helps, code_frame
 from RattleDenotation.Denotation use Flow
@@ -132,6 +134,12 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (Fits
   called is answer (hands_back it gives heard e) = hands_back (calls is answer it) gives heard e
   called is answer (strays it gives) = strays (calls is answer it) gives
 
+-- At most `n` elements are taken.
+pub take_short : {A : Type 0} (n : ℕ) (l : List A) → length (take n l) ≤ n
+take_short zero _ = omega
+take_short (suc _) [] = omega
+take_short (suc n) (_ ∷ l) = omega only (take_short n l)
+
 -- ---- The words past the sixth, spilled
 
 mod _ (h : Host) (wasm : Module) (this : Activation) (scope : Scope this) (touched : List History.Access)
@@ -200,6 +208,74 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (scope : Scope this) (touch
             subst (λ a. load 8 a new ≡ word_for this st.bytes it) at (spilt.holds j it found);
       }
 
+
+  -- The fifth and sixth words, in the callee's spare slots.
+  pub record SparedTo {memory : Memory} {locals : Locals} {s : State}
+      (st : Stands this scope touched t memory locals s) (passed : List Passed) (vs : Stack) : Type 0 where
+    pub state : State
+    pub leads :
+        Leads h wasm s vs (spared (code_frame (the_frame this)) stack_limit this.plan.size 4 passed) state vs
+    pub stands : Stands this scope touched t memory locals state
+    pub keeps : (a : ℕ) → frame_pointer this ≤ a + this.plan.size → stands.bytes a ≡ st.bytes a
+    pub holds : (j : ℕ) (it : Passed) → get_elem? passed j ≡ some it
+        → load 8 (callee_pointer this - spare_depth (4 + j)) stands.bytes ≡ word_for this st.bytes it
+
+  pub spares_stand : {memory : Memory} {locals : Locals} {s : State}
+      (st : Stands this scope touched t memory locals s) (passed : List Passed)
+      → AreInside this passed
+      → length passed ≤ 2
+      → (vs : Stack)
+      → SparedTo st passed vs
+  spares_stand {memory} {locals} {s} st passed inside short vs =
+      let hp : Heap = record { memory = memory; touched = touched } in
+      let rights = rights_in this hp in
+      let order = is_ordered this in
+      let room = this.has_room in
+      let c = spares this.plan.size 4 passed in
+      let spared_run =
+        spares_run this scope memory st.frame.is_laid_out st.well_formed hp refl this.plan.size 4 passed
+          st.bytes inside (omega only short) refl in
+      let does =
+        from_some {P = Does h wasm (the_frame this) this.fits rights helps c t}
+          (command_code (code_frame (the_frame this)) t c)
+          (spares_code (code_frame (the_frame this)) stack_limit t this.plan.size 4 passed refl)
+          (command_runs h wasm (the_frame this) this.fits rights helps t c) in
+      let did = does st.bytes st.well_formed.has_bytes spared_run.can_run s st.shows st.room vs in
+      let new = after (the_frame this) c st.bytes in
+      let changes : (a : ℕ) → (new a ≡ st.bytes a) ⊎ IsScratch this scope a = λ a.
+        let cases : ((a + this.plan.size + 80 < frame_pointer this)
+            ⊎ (frame_pointer this ≤ a + this.plan.size + 32 + 8 * 4))
+            ⊎ ((frame_pointer this ≤ a + this.plan.size + 80) × (a + this.plan.size + 32 + 8 * 4 < frame_pointer this)) =
+          omega in
+        elim cases [
+          | inl apart ↦ inl (spared_run.keeps a apart)
+          | inr within ↦ inr (inl (omega only (within, room, order.has_reserve, order.has_frame,
+              order.has_plan, scope.has_top)))
+        ] in
+      record {
+        state = did.state;
+        leads = did.leads;
+        stands = record {
+          bytes = new;
+          well_formed =
+              stays_well_formed new st.well_formed
+                (after_has_bytes (the_frame this) c st.bytes st.well_formed.has_bytes)
+                λ a. elim (changes a) [
+                  | inl same ↦ inl same
+                  | inr scratch ↦ inr (is_unreachable st.frame.is_laid_out st.well_formed a (inr scratch))
+                ];
+          frame = with_scratch st.frame st.well_formed new changes;
+          seen = touched;
+          shows = reshow h wasm (the_frame this) this.fits rights helps did.shows;
+          room = did.room;
+        };
+        keeps = λ a high. spared_run.keeps a (inr (omega only high));
+        holds = λ j it found.
+            let at : frame_pointer this - (this.plan.size + 16 + spare_depth (4 + j))
+                ≡ callee_pointer this - spare_depth (4 + j) = omega only (room) in
+            subst (λ a. load 8 a new ≡ word_for this st.bytes it) at (spared_run.holds j it found);
+      }
+
 -- ---- What the call does, from the state at the call
 
 mod _ (h : Host) (wasm : Module) (answers : Answers) (IsFor : ℕ → W.Function → Invocation → Type 0) where
@@ -248,21 +324,24 @@ slots_length z (suc n) k (_ ∷ xs) le = ap suc (slots_length z n k xs (omega on
 slots_length z (suc n) (suc k) [] le = ap suc (slots_length z n k [] (omega only le))
 slots_length _ (suc _) zero [] le = absurd (omega only le)
 
--- Code joined in five pieces, then the rest.
-pub joined : (a b c d e k1 k2 rest : Code)
-    → (a then (b then (c then (d then (e then (k1 then k2)))))) then rest
-      ≡ (a then (b then (c then (d then e)))) then (k1 then (k2 then rest))
-joined a b c d e k1 k2 rest =
+-- Code joined in six pieces, then the rest.
+pub joined : (a b c d e f k1 k2 rest : Code)
+    → (a then (b then (c then (d then (e then (f then (k1 then k2))))))) then rest
+      ≡ (a then (b then (c then (d then (e then f))))) then (k1 then (k2 then rest))
+joined a b c d e f k1 k2 rest =
+    let tail = k1 then (k2 then rest) in
     then-then a _ rest
     ∙ ap (λ x. a then x) (then-then b _ rest
       ∙ ap (λ x. b then x) (then-then c _ rest
         ∙ ap (λ x. c then x) (then-then d _ rest
           ∙ ap (λ x. d then x) (then-then e _ rest
-            ∙ ap (λ x. e then x) (then-then k1 k2 rest)))))
-    ∙ sym (then-then a _ (k1 then (k2 then rest))
-      ∙ ap (λ x. a then x) (then-then b _ (k1 then (k2 then rest))
-        ∙ ap (λ x. b then x) (then-then c _ (k1 then (k2 then rest))
-          ∙ ap (λ x. c then x) (then-then d e (k1 then (k2 then rest))))))
+            ∙ ap (λ x. e then x) (then-then f _ rest
+              ∙ ap (λ x. f then x) (then-then k1 k2 rest))))))
+    ∙ sym (then-then a _ tail
+      ∙ ap (λ x. a then x) (then-then b _ tail
+        ∙ ap (λ x. b then x) (then-then c _ tail
+          ∙ ap (λ x. c then x) (then-then d _ tail
+            ∙ ap (λ x. d then x) (then-then e f tail)))))
 
 -- ---- The call statement
 
@@ -279,7 +358,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
     pub through : (callee : Callee) → read_callee this.context locals name ≡ some callee
         → (values : List Value) (result' : Concrete) (how : Code) (params : List W.Value)
         → call_target cf stack_limit word (length values) ≡ some how
-        → length params ≡ 8
+        → length params ≡ 6
         → (vs : Stack) (rest : Code) (fuel : ℕ)
         → Through h wasm answers IsFor memory s (Invocation.call callee values result') params vs rest fuel
             (run h wasm fuel s (reverse_aux params vs) (how then rest))
@@ -434,12 +513,13 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           vs rest
           (run h wasm fuel s vs
             ((writes then spilled cf stack_limit this.plan.size 0 (drop 6 laid.passed)
+              then spared cf stack_limit this.plan.size 4 (take 2 (drop 4 laid.passed))
               then callee_frame cf stack_limit this.plan
               then W.local_get fp_local ⨾ number_code home.depth then W.binary W.i64 W.sub ⨾ done
               then all_passed cf stack_limit (padded laid.passed) then how
               then kept_code h wasm this scope touched t helps stack_limit home)
             then rest))
-  unfolding word_code RattleMiniProof.Machine.Meaning.CanCompute RattleMiniProof.Machine.Meaning.value all_passed spills_stand
+  unfolding word_code RattleMiniProof.Machine.Meaning.CanCompute RattleMiniProof.Machine.Meaning.value all_passed spills_stand spares_stand
   runs_call calling callees {scope} {labels} to name arguments top at_top home is_home word is_word_code
         laid is_laid writes is_writes fits how is_how rest fuel before locals s vs st heard within callee
         is_callee values are_read =
@@ -478,23 +558,36 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       let spilt =
         spills_stand h wasm this scope touched t stack_limit helps st1 (drop 6 laid.passed) dropped_inside
           dropped_fits vs in
-      let st2 = spilt.stands in
-      let s2 = spilt.state in
+      -- The fifth and sixth words.
+      let middle = take 2 (drop 4 laid.passed) in
+      let middle_inside = take_inside this 2 (drop 4 laid.passed) (drop_inside this 4 laid.passed inside) in
+      let spared_to =
+        spares_stand h wasm this scope touched t stack_limit helps spilt.stands middle middle_inside
+          (take_short 2 (drop 4 laid.passed)) vs in
+      let st2 = spared_to.stands in
+      let s2 = spared_to.state in
+      let above2 : SameAbove this st2.bytes spilt.stands.bytes =
+        λ a high. spared_to.keeps a (omega only (high, order.has_plan)) in
+      let above1 : SameAbove this st2.bytes st1.bytes = λ a high. above2 a high ∙ spilt.same_above a high in
       let c : AtCall this scope touched t before.memory locals s2 = record {
         st = st2;
         callee = callee;
         values = values;
         passed = laid.passed;
         home = home;
-        are_passed = still_passed this scope before.memory values laid.passed spilt.same_above laid_ok.passed;
+        are_passed = still_passed this scope before.memory values laid.passed above1 laid_ok.passed;
         spills = λ j it found.
-            spilt.holds j it found
-            ∙ sym (same_word this it (inside_at this (drop 6 laid.passed) dropped_inside j it found)
-                spilt.same_above);
+            same_load 8 _ st2.bytes spilt.stands.bytes
+              (λ a lo _. spared_to.keeps a (omega only (lo, order.has_frame, order.has_plan)))
+            ∙ spilt.holds j it found
+            ∙ sym (same_word this it (inside_at this (drop 6 laid.passed) dropped_inside j it found) above1);
+        spares = λ j it found.
+            spared_to.holds j it found
+            ∙ sym (same_word this it (inside_at this middle middle_inside j it found) above2);
         facts = facts;
         fits = fits;
       } in
-      -- The callee's frame, the result's place and the first six words.
+      -- The callee's frame, the result's place and the first four words.
       let low = st2.well_formed.is_mapped (stack_pointer this)
         (grind_qf only (order.has_reserve, order.has_frame, order.has_return, order.is_inside)) in
       let push_frame =
@@ -512,33 +605,34 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           (i64_of (callee_pointer this) ∷ vs) in
       let push_words =
         pushes_all h wasm this helps st2 stack_limit (padded laid.passed)
-          (take_inside this 6 (laid.passed ++ replicate 6 (a_number 0)) (pad_inside this laid.passed 6 inside))
+          (take_inside this 4 (laid.passed ++ replicate 4 (a_number 0)) (pad_inside this laid.passed 4 inside))
           (i64_of (home_address this home) ∷ i64_of (callee_pointer this) ∷ vs) in
-      let words_are : map i64_of (take 6 (map (word_for this st2.bytes) laid.passed ++ replicate 6 0))
+      let words_are : map i64_of (take 4 (map (word_for this st2.bytes) laid.passed ++ replicate 4 0))
           ≡ map (λ it. i64_of (word_for this st2.bytes it)) (padded laid.passed) =
-        ap (map i64_of) (sym (pad_map (word_for this st2.bytes) refl 6 laid.passed 6))
+        ap (map i64_of) (sym (pad_map (word_for this st2.bytes) refl 4 laid.passed 4))
         ∙ map_map (word_for this st2.bytes) i64_of (padded laid.passed) in
       let prefix =
         leads_as h wasm refl
           (ap (λ l. reverse_aux l (i64_of (home_address this home) ∷ i64_of (callee_pointer this) ∷ vs))
             (sym words_are))
           (leads_then h wasm did.leads
-            (leads_then h wasm spilt.leads
-              (leads_then h wasm push_frame (leads_then h wasm push_result push_words)))) in
+            (leads_then h wasm spilt.leads (leads_then h wasm spared_to.leads
+              (leads_then h wasm push_frame (leads_then h wasm push_result push_words))))) in
       -- The call.
       let by = calling scope before.memory locals s2 st2 name word is_word_code in
       let how_ok : call_target cf stack_limit word (length values) ≡ some how =
         subst (λ n. call_target cf stack_limit word n ≡ some how) count is_how in
-      let length_ok : length (params_of this scope touched t c) ≡ 8 =
+      let length_ok : length (params_of this scope touched t c) ≡ 6 =
         ap (λ n. suc (suc n))
-          (length_map i64_of (take 6 (map (word_for this st2.bytes) laid.passed ++ replicate 6 0))
-          ∙ slots_length 0 6 6 (map (word_for this st2.bytes) laid.passed) (omega only)) in
+          (length_map i64_of (take 4 (map (word_for this st2.bytes) laid.passed ++ replicate 4 0))
+          ∙ slots_length 0 4 4 (map (word_for this st2.bytes) laid.passed) (omega only)) in
       let kept = kept_code h wasm this scope touched t helps stack_limit home in
       let tree =
         trigger (inr (Invocation.call callee values home.type))
           >>= finish_with this.context (local_types this.f) locals to in
       subst (λ code. ThenIn scope labels before tree vs rest (run h wasm fuel s vs code))
         (sym (joined writes (spilled cf stack_limit this.plan.size 0 (drop 6 laid.passed))
+          (spared cf stack_limit this.plan.size 4 (take 2 (drop 4 laid.passed)))
           (callee_frame cf stack_limit this.plan) (W.local_get fp_local ⨾ number_code home.depth then one (W.binary W.i64 W.sub))
           (all_passed cf stack_limit (padded laid.passed)) how kept rest))
         (elim (prefix.goes (how then (kept then rest)) fuel) [

@@ -1,0 +1,5 @@
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+pub mod Partition
+pub from Rattle.sort.crate.proofs.Partition use
+    partition-loop-i-init, partition-loop-i-preserved, partition-loop-v-2-init, partition-loop-v-2-preserved,
+    partition-loop-v-preserved

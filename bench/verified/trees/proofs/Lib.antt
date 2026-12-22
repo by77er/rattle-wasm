@@ -1,0 +1,6 @@
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+pub mod Trees
+pub from Rattle.trees.crate.proofs.Trees use
+    make-returns, check-check-requires, check-overflow_add-count, check-check-in-Some-requires,
+    check-overflow_add-count-in-Some, check-returns, main-check-requires, main-loop-round-preserved,
+    main-overflow_add-total

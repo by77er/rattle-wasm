@@ -1,0 +1,19 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.sieve.crate.given use count_primes-given, main-given
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌, ◌<◌
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub count_primes {𝓁} : count_primes-given {𝓁, _}
+count_primes = record {
+  loop-i = λ now. (length now.composite ≡ now.i) × (now.i ≤ now.limit);
+  loop-p = λ now. (length now.composite ≡ now.limit) × (now.count + 1 ≤ now.p) × (now.count ≤ now.limit);
+  loop-m = λ now. (length now.composite ≡ now.limit) × (now.count ≤ now.p) × (now.p < now.limit);
+}
+
+abbrev pub main {𝓁} : main-given {𝓁, _}
+main = record {
+  loop-round = λ now. (now.total ≤ now.round * 1000200) × (now.round ≤ 200);
+}

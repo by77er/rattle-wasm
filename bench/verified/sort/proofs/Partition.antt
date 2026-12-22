@@ -1,0 +1,197 @@
+-- Hoare's partition: why each scan stops inside the range, and why what it returns splits the range.
+from RattleGenerated.Prelude use ThisTarget
+mod Partition ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from RattleGenerated.Prelude use Some, ◌⊎◌
+from Rattle.sort.crate.needs use
+    partition-loop-i-init-goal, partition-loop-i-preserved-goal, partition-loop-v-2-init-goal,
+    partition-loop-v-2-preserved-goal, partition-loop-v-preserved-goal
+from Rattle.sort.specs use AtLeast, AtMost, Back, Scan, Top, middle
+from native.List use
+    get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-set-ne, get_or-set_same, length,
+    length-set, set
+from native.Nat use eq-or-lt_of_le
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+lt_or_ge : (m n : ℕ) → (m < n) ⊎ (n ≤ m)
+lt_or_ge zero zero = inr omega
+lt_or_ge zero (suc _) = inl omega
+lt_or_ge (suc _) zero = inr omega
+lt_or_ge (suc m) (suc n) = elim (lt_or_ge m n) [ inl h ↦ inl (omega only h) | inr h ↦ inr (omega only h) ]
+
+-- An element that `get_elem?` finds is what `get_or` gives.
+read : (xs : List ℕ) (k v : ℕ) → get_elem? xs k ≡ Some v → get_or xs k 0 ≡ v
+read xs k v e = elim (lt_or_ge k (length xs)) [
+    inl h ↦ grind_qf only (get_elem?-eq-get_or xs 0 h, e)
+  | inr h ↦ absurd (grind_qf only (get_elem?-eq-none xs h, e))
+  ]
+
+-- Places whose elements differ are different places.
+apart : (xs : List ℕ) (a b : ℕ) → get_or xs a 0 < get_or xs b 0 → a ≤ b → a < b
+apart xs a b lt h = elim (eq-or-lt_of_le h) [
+    inl e ↦ absurd (omega only (subst (λ m. get_or xs a 0 < get_or xs m 0) (sym e) lt))
+  | inr l ↦ l
+  ]
+
+grow_most : (xs : List ℕ) (p lo i i' : ℕ) → i' ≡ i + 1 → AtMost xs p lo i → get_or xs i 0 ≤ p
+    → AtMost xs p lo i'
+grow_most xs p lo i i' e most here k a b =
+    let ki : k ≤ i = omega only (b, e) in
+    elim (eq-or-lt_of_le ki) [
+      inl same ↦ subst (λ m. get_or xs m 0 ≤ p) (sym same) here
+    | inr l ↦ most k a l
+    ]
+
+grow_least : (xs : List ℕ) (p j j' top : ℕ) → j ≡ j' + 1 → AtLeast xs p (j + 1) top → p ≤ get_or xs j 0
+    → AtLeast xs p (j' + 1) top
+grow_least xs p j j' top e least here k a b =
+    let jk : j ≤ k = omega only (a, e) in
+    elim (eq-or-lt_of_le jk) [
+      inl same ↦ subst (λ m. p ≤ get_or xs m 0) same here
+    | inr l ↦ least k (omega only l) b
+    ]
+
+swap_most : (xs : List ℕ) (p lo i j a b i' : ℕ) → i < j → j < length xs → i' ≡ i + 1
+    → AtMost xs p lo i → a ≤ p → AtMost (set (set xs i a) j b) p lo i'
+swap_most xs p lo i j a b i' ij jn e most small k lk ki =
+    let ki' : k ≤ i = omega only (ki, e) in
+    let outer = get_or-set-ne (set xs i a) j k b 0 (λ same. omega only (same, ki', ij)) in
+    elim (eq-or-lt_of_le ki') [
+      inl same ↦
+        let at_i = get_or-set_same xs i a 0 (omega only (ij, jn)) in
+        let at_k = subst (λ m. get_or (set xs i a) m 0 ≡ a) (sym same) at_i in
+        omega only (outer, at_k, small)
+    | inr l ↦
+        let inner = get_or-set-ne xs i k a 0 (λ same. omega only (same, l)) in
+        omega only (outer, inner, most k lk l)
+    ]
+
+swap_least : (xs : List ℕ) (p hi i j a b j' : ℕ) → i < j → j < length xs → j ≡ j' + 1
+    → AtLeast xs p (j + 1) (hi + 1) → p ≤ b → AtLeast (set (set xs i a) j b) p (j' + 1) (hi + 1)
+swap_least xs p hi i j a b j' ij jn e least big k jk khi =
+    let jk' : j ≤ k = omega only (jk, e) in
+    elim (eq-or-lt_of_le jk') [
+      inl same ↦
+        let at_j = get_or-set_same (set xs i a) j b 0 (omega only (length-set xs i a, jn)) in
+        let at_k = subst (λ m. get_or (set (set xs i a) j b) m 0 ≡ b) same at_j in
+        omega only (at_k, big)
+    | inr l ↦
+        let outer = get_or-set-ne (set xs i a) j k b 0 (λ s. omega only (s, l)) in
+        let inner = get_or-set-ne xs i k a 0 (λ s. omega only (s, l, ij)) in
+        omega only (outer, inner, least k (omega only l) khi)
+    ]
+
+top_init : (xs : List ℕ) (p lo hi : ℕ) → lo < hi → hi < length xs → get_or xs (middle lo hi) 0 ≡ p
+    → Top xs (length xs) p lo hi lo hi
+top_init xs p lo hi lohi hin mid =
+    ((refl, lohi, hin, omega, omega, λ k a b. absurd (omega only (a, b)), λ k a b. absurd (omega only (a, b))),
+     inl (refl, refl, mid))
+
+scan_step : (xs : List ℕ) (n p lo hi i j i' : ℕ) → Scan xs n p lo hi i j → get_or xs i 0 < p → i' ≡ i + 1
+    → Scan xs n p lo hi i' j
+scan_step xs n p lo hi i j i' s lt e =
+    let c = s.0 in
+    ((c.0, c.1, c.2, omega only (c.3, e), c.4, grow_most xs p lo i i' e c.5 (omega only lt), c.6),
+     elim s.1 [
+       inl f ↦ inl (f.0, f.1, omega only (e, apart xs i (middle lo hi) (omega only (lt, f.1)) f.2))
+     | inr f ↦
+         let stop = c.6 (j + 1) omega (omega only f.2) in
+         inr (omega only (f.0, e), omega only (e, apart xs i (j + 1) (omega only (lt, stop)) f.1), f.2)
+     ])
+
+back_init : (xs : List ℕ) (n p lo hi i j : ℕ) → Scan xs n p lo hi i j → p ≤ get_or xs i 0
+    → Back xs n p lo hi i j
+back_init xs n p lo hi i j s ge =
+    (s.0, ge, elim s.1 [ inl f ↦ inl (f.1, f.2, omega only (f.0, s.0.1)) | inr f ↦ inr f ])
+
+back_step : (xs : List ℕ) (n p lo hi i j j' : ℕ) → Back xs n p lo hi i j → p < get_or xs j 0 → j' ≡ j - 1
+    → Back xs n p lo hi i j'
+back_step xs n p lo hi i j j' s gt e =
+    let c = s.0 in
+    elim s.2 [
+      inl f ↦
+        let mj = apart xs (middle lo hi) j (omega only (f.0, gt)) f.2 in
+        ((c.0, c.1, c.2, c.3, omega only (c.4, e),
+          c.5, grow_least xs p j j' (hi + 1) (omega only (mj, e)) c.6 (omega only gt)),
+         s.1, inl (f.0, f.1, omega only (mj, e)))
+    | inr f ↦
+        let below = c.5 (i - 1) (omega only f.0) (omega only f.0) in
+        let ij = apart xs (i - 1) j (omega only (below, gt)) (omega only f.1) in
+        ((c.0, c.1, c.2, c.3, omega only (c.4, e),
+          c.5, grow_least xs p j j' (hi + 1) (omega only (ij, f.0, e)) c.6 (omega only gt)),
+         s.1, inr (f.0, omega only (ij, f.0, e), omega only (f.2, e, ij, f.0)))
+    ]
+
+top_step : (xs ys : List ℕ) (n p lo hi i j a b i' j' : ℕ) → Back xs n p lo hi i j → i < j
+    → ys ≡ set (set xs i a) j b → a ≤ p → p ≤ b → i' ≡ i + 1 → j' ≡ j - 1 → Top ys n p lo hi i' j'
+top_step xs ys n p lo hi i j a b i' j' s ij same small big ei ej =
+    let c = s.0 in
+    let jn : j < length xs = omega only (c.4, c.2, c.0) in
+    let len : length ys ≡ n = ap length same ∙ length-set (set xs i a) j b ∙ length-set xs i a ∙ c.0 in
+    let most = swap_most xs p lo i j a b i' ij jn ei c.5 small in
+    let least = swap_least xs p hi i j a b j' ij jn (omega only (ij, ej)) c.6 big in
+    ((len, c.1, c.2, omega only (c.3, ei), omega only (c.4, ej),
+      subst (λ zs. AtMost zs p lo i') (sym same) most,
+      subst (λ zs. AtLeast zs p (j' + 1) (hi + 1)) (sym same) least),
+     inr (omega only (c.3, ei), omega only (ij, ei, ej), omega only (c.4, ij, ej)))
+
+pub partition-loop-i-init {𝓁} : partition-loop-i-init-goal {𝓁}
+partition-loop-i-init known =
+    let xs = known.args.v.old in
+    let found = subst (λ ys. get_elem? ys (middle known.args.lo known.args.hi) ≡ Some known.element-value.value)
+        known.deref-pivot.ensures.value known.element-value.is in
+    top_init xs known.element-value.value known.args.lo known.args.hi known.requires.0 known.requires.1
+      (read xs _ _ found)
+
+pub partition-loop-v-preserved {𝓁} : partition-loop-v-preserved-goal {𝓁}
+partition-loop-v-preserved known =
+    let xs = known.loop-i.v in
+    let found = subst (λ ys. get_elem? ys known.loop-v.i ≡ Some known.element-value-2.value)
+        known.deref.ensures.value known.element-value-2.is in
+    scan_step xs (length known.args.v.old) known.element-value.value known.args.lo known.args.hi
+      known.loop-v.i known.loop-i.j known.i.result known.loop-v.invariant
+      (omega only (read xs _ _ found, known.loop-v-test.is)) known.i.is
+
+pub partition-loop-v-2-init {𝓁} : partition-loop-v-2-init-goal {𝓁}
+partition-loop-v-2-init known =
+    let xs = known.loop-i.v in
+    let found = subst (λ ys. get_elem? ys known.loop-v.i ≡ Some known.element-value-2.value)
+        known.deref.ensures.value known.element-value-2.is in
+    back_init xs (length known.args.v.old) known.element-value.value known.args.lo known.args.hi
+      known.loop-v.i known.loop-i.j known.loop-v.invariant (omega only (read xs _ _ found, known.loop-v-test.is))
+
+pub partition-loop-v-2-preserved {𝓁} : partition-loop-v-2-preserved-goal {𝓁}
+partition-loop-v-2-preserved known =
+    let xs = known.loop-i.v in
+    let found = subst (λ ys. get_elem? ys known.loop-v-2.j ≡ Some known.element-value-3.value)
+        known.deref-2.ensures.value known.element-value-3.is in
+    back_step xs (length known.args.v.old) known.element-value.value known.args.lo known.args.hi
+      known.loop-v.i known.loop-v-2.j known.j.result known.loop-v-2.invariant
+      (omega only (read xs _ _ found, known.loop-v-2-test.is)) known.j.is
+
+pub partition-loop-i-preserved {𝓁} : partition-loop-i-preserved-goal {𝓁}
+partition-loop-i-preserved known =
+    let xs = known.loop-i.v in
+    let i = known.loop-v.i in
+    let j = known.loop-v-2.j in
+    let a = known.element-value-5.value in
+    let b = known.element-value-4.value in
+    let at_j = read xs _ _
+        (subst (λ ys. get_elem? ys j ≡ Some a) known.deref-deref_mut.ensures.value known.element-value-5.is) in
+    let at_i = read xs _ _
+        (subst (λ ys. get_elem? ys i ≡ Some b) known.deref-t.ensures.value known.element-value-4.is) in
+    let stop = read xs _ _
+        (subst (λ ys. get_elem? ys j ≡ Some known.element-value-3.value) known.deref-2.ensures.value
+          known.element-value-3.is) in
+    let first : known.borrow-deref_mut.new ≡ set xs i a =
+        sym known.deref_mut.ensures.after ∙ known.end-value ∙ (λ k. set (known.deref_mut.ensures.before k) i a) in
+    let second : known.borrow-deref_mut-2.new ≡ set (set xs i a) j b =
+        sym known.deref_mut-2.ensures.after ∙ known.end-value-2
+        ∙ (λ k. set ((known.deref_mut-2.ensures.before ∙ first) k) j b) in
+    top_step xs known.borrow-deref_mut-2.new (length known.args.v.old) known.element-value.value known.args.lo
+      known.args.hi i j a b known.i.result known.j.result known.loop-v-2.invariant known.if-i-j.is second
+      (omega only (at_j, stop, known.loop-v-2-test.is)) (omega only (at_i, known.loop-v-2.invariant.1))
+      known.i.is known.j.is

@@ -18,16 +18,20 @@ mkdir -p "$out" && cd "$out"
 step() { echo "$name: $* ($SECONDS s)" >&2; }
 
 step "MIR"
-"$here/tools/mir.sh" "$name" "$file" "$out/whole.mir" > mir.log 2>&1 || { cat mir.log >&2; exit 1; }
+# MIR=FILE takes the whole program's MIR from FILE instead, such as what a verdict wrote with `--mir`
+# (tools/verified.sh), so that the crates compiled are the ones that the verdict verified.
+if [ -n "${MIR:-}" ]; then cp "$MIR" "$out/whole.mir"
+else "$here/tools/mir.sh" "$name" "$file" "$out/whole.mir" > mir.log 2>&1 || { cat mir.log >&2; exit 1; }; fi
 # OPTIMIZE=1 runs Rattle's O3 passes over the whole program first (`listing optimize`: the MIR
 # optimizer, recursion into loops, folding loads of statics, pruning), and the backend compiles
 # what they give. `Proof.PlatformOptimized` then carries the claim of the crates as written over to
 # the module, given that the passes ensure what they say (its header names them). The backend
 # then compiles the functions with their panics' values sunk into the branches that use them
-# (`WasmBackend.Sinking`, computed here), and `module_meets_claim_sunk` covers that too.
+# (`WasmBackend.Sinking`), and with the tests that earlier ones decide dropped (`WasmBackend.Checks`),
+# both computed here, and `module_meets_claim_checked` covers that too.
 indexed='with_inputs indices'
 if [ "${OPTIMIZE:-0}" = 1 ]; then
-  indexed='sunk_indices (with_inputs indices)'
+  indexed='checked_indices (sunk_indices (with_inputs indices))'
   step "optimizing"
   mv whole.mir written.mir
   "$here/ext/tools/listing" optimize "$JOBS" < written.mir > whole.mir 2> optimize.log || { cat optimize.log >&2; exit 1; }
@@ -79,6 +83,7 @@ from RattleMini.Index use source_of
 from RattleMini.Source use Source
 from WasmBackend.Loading use with_inputs
 from WasmBackend.Sinking use sunk_indices
+from WasmBackend.Checks use checked_indices
 
 abbrev pub limits : CompilationConfig
 limits = record { max_type_depth = $depth }

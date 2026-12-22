@@ -1,0 +1,42 @@
+// Floats: the Mandelbrot set's escape times over a grid. Plain Rattle, with the per-point loop in `escape`,
+// proved never to panic. `MaybeNan<f64>` is IEEE arithmetic with no precondition, as the Rust dialect's f64 is.
+#![targets("x86_64-linux")]
+
+use std::num::MaybeNan;
+
+#[never_panics]
+fn escape(cx: MaybeNan<f64>, cy: MaybeNan<f64>) -> u64
+    ensures { result ≤ 400 }
+{
+    let mut x: MaybeNan<f64> = MaybeNan::new(0.0);
+    let mut y: MaybeNan<f64> = MaybeNan::new(0.0);
+    let mut i: u64 = 0;
+    while i < 400 && x * x + y * y <= MaybeNan::new(4.0) {
+        let t = x * x - y * y + cx;
+        y = MaybeNan::new(2.0) * x * y + cy;
+        x = t;
+        i += 1;
+    }
+    i
+}
+
+#[unconfined]
+fn main() {
+    let size: u64 = 1800;
+    let step: MaybeNan<f64> = MaybeNan::new(3.0) / MaybeNan::new(1800.0);
+    let mut total: u64 = 0;
+    let mut cy: MaybeNan<f64> = MaybeNan::new(-1.5);
+    let mut row: u64 = 0;
+    while row < size {
+        let mut cx: MaybeNan<f64> = MaybeNan::new(-2.0);
+        let mut col: u64 = 0;
+        while col < size {
+            total += escape(cx, cy);
+            cx = cx + step;
+            col += 1;
+        }
+        cy = cy + step;
+        row += 1;
+    }
+    println!("{}", total);
+}

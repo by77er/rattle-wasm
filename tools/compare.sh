@@ -10,9 +10,14 @@ name=$1 ref=$here/out/reference/$1 wasm=$here/out/wasm/$1
 ending() { sed -n '1{s/^returned /exited /; s/^exited with status /exited /; s/^signal 4$/aborted/; s/^aborted: UserAbort$/aborted/; s/^panicked$/aborted/; p}' "$1"; }
 x86=$(ending "$ref/x86.ending") interpreted=$(ending "$ref/interpret.ending")
 [ -s "$wasm/$name.wasm" ] || { echo "$name: no module in $wasm"; exit 1; }
-status=0 agreed=()
-[ "$x86" = "$interpreted" ] || echo "$name: note: x86-64 $x86, interpreter $interpreted"
-cmp -s "$ref/x86.stdout" "$ref/interpret.stdout" || echo "$name: note: x86-64 and the interpreter print differently"
+status=0 agreed=() checked="x86-64, the interpreter"
+# The interpreter is a note, not a failure (it lacks some calls and runs out of steps on long runs),
+# but it is named as agreeing only when it does.
+if [ "$x86" != "$interpreted" ]; then
+  echo "$name: note: x86-64 $x86, interpreter ${interpreted:-gave no ending}"; checked="x86-64"
+elif ! cmp -s "$ref/x86.stdout" "$ref/interpret.stdout"; then
+  echo "$name: note: x86-64 and the interpreter print differently"; checked="x86-64"
+fi
 for runtime in ${RUNTIMES:-node wasmtime workerd chrome}; do
   "$here/portable/runtimes.sh" "$runtime" "$wasm/$name.wasm" "$ref/stdin" "$wasm/$runtime"
   got=$(ending "$wasm/$runtime.ending")
@@ -21,5 +26,5 @@ for runtime in ${RUNTIMES:-node wasmtime workerd chrome}; do
     echo "$name: $runtime prints differently from x86-64"; diff "$ref/x86.stdout" "$wasm/$runtime.stdout" | head -4; status=1
   else agreed+=("$runtime"); fi
 done
-[ $status = 1 ] || echo "$name: the same in x86-64, the interpreter, ${agreed[*]} ($x86, $(wc -c < "$ref/x86.stdout") bytes of output)"
+[ $status = 1 ] || echo "$name: the same in $checked, ${agreed[*]} ($x86, $(wc -c < "$ref/x86.stdout") bytes of output)"
 exit $status

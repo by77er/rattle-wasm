@@ -73,20 +73,28 @@ claim. It hasn't crashed, it panics only where the claim allows, `always` and `e
 only for what `main`'s limit allows. The requests and replies are those that the host saw.
 
 For optimized builds (`OPTIMIZE=1`), `backend/src/Proof/PlatformOptimized.antt` carries the claim
-verified of the crates as written over to the module built from the optimized crates:
+verified of the crates as written over to the module built from the optimized crates. The build then
+sinks panics' values into the branches that read them (`WasmBackend.Sinking`) and drops the tests that
+earlier tests decide (`WasmBackend.Checks`), computing both itself, and both are proved passes:
 
 ```
-pub module_meets_claim_optimized {κ μ} :
+pub module_meets_claim_checked {κ μ} :
     {limits : CompilationConfig} {old new : List CrateCode} {it : Indices} {main : FunctionId}
     {claim : Inputs → Claim {κ, μ}}
     → IsVerified x86_64 limits linux_calls linux_loader old main claim
-    → AreRewritten (link x86_64 limits linux_calls old) (link x86_64 limits linux_calls new)
-    → (layout : Layout) (m : Module) (is_module : module_of (Ix.source_of limits it main) layout ≡ some m)
+    → ArePassed main (link x86_64 limits linux_calls old) (link x86_64 limits linux_calls new)
+    → (layout : Layout) (m : Module)
+      (is_module : module_of (Ix.source_of limits (checked_indices (sunk_indices it)) main) layout ≡ some m)
     → AreIndices limits new it main layout.statics
-    → (h : Host) → HostContract h (S.setting (Ix.source_of limits it main) layout m is_module h refl)
+    → (h : Host)
+    → HostContract h
+        (S.setting (Ix.source_of limits (checked_indices (sunk_indices it)) main) layout m is_module h
+          refl)
     → (fuel : ℕ)
-    → WasmKeepsSoFar (Ix.source_of limits it main) layout m is_module h refl (claim no_inputs)
-        (S.runs (Ix.source_of limits it main) layout m is_module h refl fuel)
+    → WasmKeepsSoFar (Ix.source_of limits (checked_indices (sunk_indices it)) main) layout m is_module
+        h refl (claim no_inputs)
+        (S.runs (Ix.source_of limits (checked_indices (sunk_indices it)) main) layout m is_module h refl
+          fuel)
 ```
 
 A run that ends keeps the claim as above. Of a run that runs out of fuel, what MIR's run had done so
@@ -115,9 +123,13 @@ which every claim allows, so you still need to run a program to know that it mak
 - **No arguments and no environment**: the host gives none, so the claim is the one for `no_inputs`.
 - **The crates**: `IsVerified` is a premise. The build doesn't run Rattle's verifier, and the quoting of
   the program's MIR into AnTT (the copy of `listing`, and Rattle's `quote.awk`) is trusted.
-- **The optimizer's postconditions**, for `OPTIMIZE=1` only: `AreRewritten` rests on `IsRewrite` and
-  `Applies`, which Rattle's verified optimizer and `apply` ensure. They aren't checked again here, as
-  Rattle's own `-O3` build trusts them.
+- **The optimizer's postconditions**, for `OPTIMIZE=1` only: `ArePassed` (Rattle's rewrite, recursion,
+  statics and pruning passes, run by `listing optimize`) rests on `IsRewrite` and `Applies`, which
+  Rattle's verified optimizer and `apply` ensure, and on the unverified glue in
+  `tools/listing/optimize.rt` that calls them. They aren't checked again here, as Rattle's own `-O3`
+  build trusts them. Our own two passes after them, sinking panic locations (`Sinking`) and dropping
+  checks that earlier checks decide (`Checks`), are computed in AnTT during the build and proved, so
+  they add nothing to this list.
 - **The encoding**: the theorem is about the module as a syntax tree. Its numbers are written as
   shortest LEB128, with a proved decoder (`Wasm.Leb`). The rest of the encoding, and `tools/bytes.py`,
   which writes the bytes to a file, are trusted.

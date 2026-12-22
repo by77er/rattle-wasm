@@ -1,0 +1,22 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.sort.crate.given use main-given, partition-given
+from Rattle.sort.specs use Back, Scan, Top
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌, ◌<◌
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub partition {𝓁} : partition-given {𝓁, 0}
+partition = record {
+  loop-i = λ now. Top now.v.old (length now.args.v.old) now.pivot now.args.lo now.args.hi now.i now.j;
+  loop-v = λ now. Scan now.v.old (length now.args.v.old) now.pivot now.args.lo now.args.hi now.i now.j;
+  loop-v-2 = λ now. Back now.v.old (length now.args.v.old) now.pivot now.args.lo now.args.hi now.i now.j;
+}
+
+abbrev pub main {𝓁} : main-given {𝓁, _}
+main = record {
+  loop-round = λ now. now.n ≡ 1000000;
+  loop-i = λ now. (length now.v ≡ now.i) × (now.i ≤ now.n) × (now.n ≡ 1000000);
+  loop-k = λ now. (length now.v ≡ now.n) × (now.n ≡ 1000000);
+}

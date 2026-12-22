@@ -169,7 +169,7 @@ entry = record {
   locals = [];
   body =
     number_code exit_number then number_code first_frame then number_code image
-    then number_code 0 then number_code 0 then number_code 0 then number_code 0 then number_code 0
+    then number_code 0 then number_code 0 then number_code 0
     then number_code 0 then W.call first_own ⨾ number_code 0 then number_code 0 then number_code 0 then number_code 0
     then number_code 0 then W.call (host_index calls_system) ⨾ W.drop ⨾ done
 }

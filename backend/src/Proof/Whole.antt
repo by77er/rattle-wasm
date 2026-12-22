@@ -1,6 +1,6 @@
 -- The whole program: the module's entry runs `main` as MIR's program does.
 --
--- The entry pushes `exit_group`'s name and `main`'s eight words, calls `main` (the module's function
+-- The entry pushes `exit_group`'s name and `main`'s six words, calls `main` (the module's function
 -- `first_own`), and asks the host to exit with the word it returns. From the module's first state,
 -- with MIR's first memory as `Launch` says, the run ends as MIR's call of `main` may: it runs out of
 -- fuel, MIR faults (and then anything goes), it traps where MIR aborts, or MIR returns and the entry
@@ -70,8 +70,7 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 abbrev pub pushes : Code
 pushes =
     number_code (exit_number) then number_code first_frame then number_code image
-    then number_code 0 then number_code 0 then number_code 0 then number_code 0 then number_code 0
-    then number_code 0
+    then number_code 0 then number_code 0 then number_code 0 then number_code 0
 
 -- What it does once `main` returns: asks the host to exit.
 abbrev pub exiting : Code
@@ -85,11 +84,11 @@ entry_is = refl
 -- The stack once it has pushed them, and `main`'s words, in WebAssembly's order.
 abbrev pub pushed : Stack
 pushed =
-    i64_of 0 ∷ i64_of 0 ∷ i64_of 0 ∷ i64_of 0 ∷ i64_of 0 ∷ i64_of 0 ∷ i64_of image ∷ i64_of first_frame
+    i64_of 0 ∷ i64_of 0 ∷ i64_of 0 ∷ i64_of 0 ∷ i64_of image ∷ i64_of first_frame
     ∷ i64_of (exit_number % 2 ^ 64) ∷ []
 
 abbrev pub main_words : List W.Value
-main_words = i64_of first_frame ∷ i64_of image ∷ map i64_of (take 6 ([] ++ replicate 6 0))
+main_words = i64_of first_frame ∷ i64_of image ∷ map i64_of (take 4 ([] ++ replicate 4 0))
 
 -- ---- How the program may end
 
@@ -220,6 +219,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     has_top = omega only;
     is_inside = omega only stack_end;
     spilled = λ index word found. absurd (none-ne-some word found);
+    in_spares = λ index word _ _ found. absurd (none-ne-some word found);
     small_words = λ index word found. absurd (none-ne-some word found);
     arguments = λ index word value found. absurd (none-ne-some value found);
     has_result_place = λ not_word. elim result_ok [

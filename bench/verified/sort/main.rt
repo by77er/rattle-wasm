@@ -1,0 +1,67 @@
+// Arrays and calls: a hand-written quicksort of pseudo-random numbers, then a hash of the result.
+// Plain Rattle, with `partition` and `quicksort` proved never to panic.
+#![targets("x86_64-linux")]
+
+// Hoare's partition of v[lo..=hi], with the middle element as the pivot.
+#[never_panics]
+fn partition(v: &mut Vec<u64>, lo: usize, hi: usize) -> usize
+    requires { lo < hi × hi < length v.old }
+    ensures { lo ≤ result × result < hi × length v.new ≡ length v.old }
+{
+    let pivot = v[lo + (hi - lo) / 2];
+    let mut i = lo;
+    let mut j = hi;
+    loop {
+        while v[i] < pivot {
+            i += 1;
+        }
+        while v[j] > pivot {
+            j -= 1;
+        }
+        if i >= j {
+            return j;
+        }
+        let t = v[i];
+        v[i] = v[j];
+        v[j] = t;
+        i += 1;
+        j -= 1;
+    }
+}
+
+#[never_panics]
+fn quicksort(v: &mut Vec<u64>, lo: usize, hi: usize)
+    requires { hi < length v.old }
+    ensures { length v.new ≡ length v.old }
+{
+    if lo < hi {
+        let p = partition(v, lo, hi);
+        quicksort(v, lo, p);
+        quicksort(v, p + 1, hi);
+    }
+}
+
+#[unconfined]
+fn main() {
+    let n: usize = 1000000;
+    let mut hash: u64 = 14695981039346656037;
+    let mut seed: u64 = 42;
+    let mut round = 0;
+    while round < 8 {
+        let mut v: Vec<u64> = Vec::new();
+        let mut i: usize = 0;
+        while i < n {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            v.push(seed >> 20);
+            i += 1;
+        }
+        quicksort(&mut v, 0, n - 1);
+        let mut k: usize = 0;
+        while k < n {
+            hash = (hash ^ v[k]).wrapping_mul(1099511628211);
+            k += 1;
+        }
+        round += 1;
+    }
+    println!("{}", hash);
+}

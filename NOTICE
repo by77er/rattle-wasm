@@ -74,4 +74,4 @@ These are downloaded into ext/, which git ignores, or installed elsewhere, and u
   and others).
 - Node.js: MIT.
 
-The Rust programs in bench/rust are this project's own.
+The Rust programs in bench/rust, and the programs and proofs in bench/verified, are this project's own.

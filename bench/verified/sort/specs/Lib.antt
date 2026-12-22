@@ -1,0 +1,42 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌, ◌≤◌, ◌<◌
+from RattleGenerated.Prelude use ◌⊎◌
+from native.List use get_or, length
+from std.List use List
+from std.Path use ◌≡◌
+
+-- Each element of xs in [from, to) is at most the pivot.
+abbrev pub AtMost : List ℕ → ℕ → ℕ → ℕ → Type 0
+AtMost xs pivot from to = (k : ℕ) → from ≤ k → k < to → get_or xs k 0 ≤ pivot
+
+-- Each element of xs in [from, to) is at least the pivot.
+abbrev pub AtLeast : List ℕ → ℕ → ℕ → ℕ → Type 0
+AtLeast xs pivot from to = (k : ℕ) → from ≤ k → k < to → pivot ≤ get_or xs k 0
+
+abbrev pub middle : ℕ → ℕ → ℕ
+middle lo hi = lo + (hi - lo) / 2
+
+-- What holds throughout Hoare's partition of xs[lo..=hi]: the elements below i are at most the pivot, and those
+-- above j at least it.
+abbrev pub Common : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Common xs n pivot lo hi i j =
+    (length xs ≡ n) × (lo < hi) × (hi < n) × (lo ≤ i) × (j ≤ hi) × AtMost xs pivot lo i
+    × AtLeast xs pivot (j + 1) (hi + 1)
+
+-- At the top of the loop. In the first turn nothing has moved, and the pivot's own place stops both scans; in
+-- each later turn the two elements just swapped stop them.
+abbrev pub Top : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Top xs n pivot lo hi i j =
+    Common xs n pivot lo hi i j
+    × ((i ≡ lo × j ≡ hi × get_or xs (middle lo hi) 0 ≡ pivot) ⊎ (lo < i × i ≤ j + 1 × j < hi))
+
+-- In the scan up with i.
+abbrev pub Scan : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Scan xs n pivot lo hi i j =
+    Common xs n pivot lo hi i j
+    × ((j ≡ hi × get_or xs (middle lo hi) 0 ≡ pivot × i ≤ middle lo hi) ⊎ (lo < i × i ≤ j + 1 × j < hi))
+
+-- In the scan down with j, once i has stopped.
+abbrev pub Back : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Back xs n pivot lo hi i j =
+    Common xs n pivot lo hi i j × (pivot ≤ get_or xs i 0)
+    × ((get_or xs (middle lo hi) 0 ≡ pivot × i ≤ middle lo hi × middle lo hi ≤ j) ⊎ (lo < i × i ≤ j + 1 × j < hi))

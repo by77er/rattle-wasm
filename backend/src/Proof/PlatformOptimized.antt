@@ -34,6 +34,11 @@
 -- (`WasmBackend.Sinking`), sinking them itself from the optimized crates' indices, so it adds
 -- nothing to what is trusted.
 --
+-- `module_meets_claim_checked`, the theorem for OPTIMIZE=1 builds, adds one more after it
+-- (`IsCheckedTo`, proved in `Proof.Checked`): the build compiles the sunk functions with the tests
+-- that earlier tests decide dropped (`WasmBackend.Checks`), checking them itself from the sunk
+-- indices, so it adds nothing to what is trusted either.
+--
 -- What is trusted, then, is `ArePassed`, and behind it exactly what Rattle's own -O3 build trusts
 -- (`compiler/backend/build/src/rewrites.rt`, `optimize.rt` and `recur.rt`): the postconditions of
 -- verified functions of Rattle's, for the values that `listing optimize` gets from them.
@@ -110,6 +115,8 @@ from WasmBackend.Loading use AreIndices, no_inputs
 from WasmBackend.Sinking use sunk_crates, sunk_indices
 from WasmBackend.Program use Layout, module_of
 from WasmBackend.Proof.Sunk use IsSunkTo, sinking_composes, sunk_are_indices, sunk_to
+from WasmBackend.Checks use checked_crates, checked_indices
+from WasmBackend.Proof.Checked use IsCheckedTo, checking_composes, checked_are_indices, checked_to
 from WasmBackend.Proof.Host use HostContract
 from WasmBackend.Proof.PlatformEnds use
     EndsAs, EndsAsClaimed, EndsOnly, EndsWithin, among_calls, can_show, from_correct
@@ -618,6 +625,7 @@ pub data IsPass (main : FunctionId) (old new : Program) : Type 0 where
   folds : IsFoldedTo old new → IsPass main old new
   prunes : IsPrunedTo main old new → IsPass main old new
   sinks : IsSunkTo old new → IsPass main old new
+  checks : IsCheckedTo old new → IsPass main old new
 
 -- Any number of them, one after another.
 pub data ArePassed (main : FunctionId) : Program → Program → Type 0 where
@@ -642,6 +650,7 @@ step_calls (recurs one) = ap calls_of one.same_rest
 step_calls (folds one) = ap calls_of one.same_rest
 step_calls (prunes one) = ap calls_of one.same_rest
 step_calls (sinks one) = ap calls_of one.same_rest
+step_calls (checks one) = ap calls_of one.same_rest
 
 same_calls : {main : FunctionId} {old new : Program} → ArePassed main old new
     → new.system_calls ≡ old.system_calls
@@ -666,6 +675,9 @@ step_replaces {main} {old} {new} (prunes one) _ =
 step_replaces {main} {old} {new} (sinks one) ignores =
     subst (λ p. Replaces old p main) (sym one.same_rest)
       (sinking_composes launched old new.functions (main_call main) one.sunk (λ _. refl) ignores)
+step_replaces {main} {old} {new} (checks one) ignores =
+    subst (λ p. Replaces old p main) (sym one.same_rest)
+      (checking_composes launched old new.functions (main_call main) one.checked (λ _. refl) ignores)
 
 -- The original starts too: the same way, if only functions change; else as Rattle's proof of
 -- pruning finds, where a start that faults at once counts.
@@ -677,6 +689,8 @@ step_starts {main} {first = first} (rewrites one) it =
 step_starts {main} {first = first} (recurs one) it =
     (first, subst (λ p. Starts (as_loaded launched p) (main_call main) first) one.same_rest it)
 step_starts {main} {first = first} (sinks one) it =
+    (first, subst (λ p. Starts (as_loaded launched p) (main_call main) first) one.same_rest it)
+step_starts {main} {first = first} (checks one) it =
     (first, subst (λ p. Starts (as_loaded launched p) (main_call main) first) one.same_rest it)
 step_starts {main} {first = first} (folds one) it =
     (first, subst (λ p. Starts (as_loaded launched p) (main_call main) first) one.same_rest it)
@@ -887,3 +901,31 @@ module_meets_claim_sunk {new = new} verified runs layout m is_module are h contr
     module_meets_claim_optimized {new = sunk_crates new} verified
       (then_pass runs (sinks (sunk_to x86_64 _ linux_calls new)))
       layout m is_module (sunk_are_indices are) h contract fuel
+
+-- The same, where the build compiles the sunk functions with the tests that earlier tests decide
+-- dropped (`WasmBackend.Checks`): it checks the functions of the sunk indices, and they are the
+-- indices of the sunk crates with their functions checked, which link to the sunk program with its
+-- functions checked (`Proof.Checked`), one more pass after sinking. This is what OPTIMIZE=1 builds.
+pub module_meets_claim_checked {κ μ} :
+    {limits : CompilationConfig} {old new : List CrateCode} {it : Indices} {main : FunctionId}
+    {claim : Inputs → Claim {κ, μ}}
+    → IsVerified x86_64 limits linux_calls linux_loader old main claim
+    → ArePassed main (link x86_64 limits linux_calls old) (link x86_64 limits linux_calls new)
+    → (layout : Layout) (m : Module)
+      (is_module :
+        module_of (Ix.source_of limits (checked_indices (sunk_indices it)) main) layout ≡ some m)
+    → AreIndices limits new it main layout.statics
+    → (h : Host)
+    → HostContract h
+        (S.setting (Ix.source_of limits (checked_indices (sunk_indices it)) main) layout m is_module h
+          refl)
+    → (fuel : ℕ)
+    → WasmKeepsSoFar (Ix.source_of limits (checked_indices (sunk_indices it)) main) layout m is_module
+        h refl (claim no_inputs)
+        (S.runs (Ix.source_of limits (checked_indices (sunk_indices it)) main) layout m is_module h refl
+          fuel)
+module_meets_claim_checked {new = new} verified runs layout m is_module are h contract fuel =
+    module_meets_claim_optimized {new = checked_crates (sunk_crates new)} verified
+      (then_pass (then_pass runs (sinks (sunk_to x86_64 _ linux_calls new)))
+        (checks (checked_to x86_64 _ linux_calls (sunk_crates new))))
+      layout m is_module (checked_are_indices (sunk_are_indices are)) h contract fuel

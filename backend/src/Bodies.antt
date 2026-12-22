@@ -128,16 +128,18 @@ trap_host _ = overflows
 
 -- ---- Functions' types
 
--- How many of a call's words go as WebAssembly's arguments: the rest go on the stack.
+-- How many of a call's words go as WebAssembly's arguments: the fifth and sixth go to the callee's
+-- spare slots (`spared`), and the rest on the stack.
 abbrev pub in_arguments : (count : ℕ) → ℕ
-in_arguments count = min count 6
+in_arguments count = min count 4
 
--- Every function takes eight words, whatever its count: the frame pointer, the result's address and
--- six argument slots, with zeros in those a call does not use. So a call always matches its callee's
+-- Every function takes six words, whatever its count: the frame pointer, the result's address and
+-- four argument slots, with zeros in those a call does not use. So a call always matches its callee's
 -- type, even when MIR's call has the wrong number of arguments (then MIR faults, and anything may
--- happen) or the callee has no body.
+-- happen) or the callee has no body. Six, not the eight of x86-64's registers: a WebAssembly
+-- engine passes few arguments in registers, and calls of more than four words are rare.
 abbrev pub function_type : (count : ℕ) → FunctionType
-function_type _ = record { parameters = words 8; results = words 1 }
+function_type _ = record { parameters = words 6; results = words 1 }
 
 abbrev pub result_local : ℕ
 result_local = 1
@@ -146,11 +148,15 @@ abbrev pub argument_local : (index : ℕ) → ℕ
 argument_local index = 2 + index
 
 abbrev pub first_temporary : (count : ℕ) → ℕ
-first_temporary _ = 8
+first_temporary _ = 6
 
--- The six argument slots: the first six words, then zeros.
+-- The four argument slots: the first four words, then zeros.
 abbrev pub padded : List Passed → List Passed
-padded passed = take 6 (passed ++ replicate 6 (a_number 0))
+padded passed = take 4 (passed ++ replicate 4 (a_number 0))
+
+-- A frame has room below it for the callee's spare slots that a call fills (`spared`).
+abbrev pub margin : ℕ
+margin = 80
 
 -- ---- Floats, which a word holds as their bits
 
@@ -256,6 +262,15 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       then W.binary W.i64 W.sub ⨾ as_address then passed_code first
       then W.store W.i64 W.bits64 0 ⨾ spilled size (suc index) rest
 
+  -- The fifth and sixth words go to the callee's spare slots, where its prologue keeps the first
+  -- four: the callee's frame pointer is `size + 16` below the caller's.
+  unfoldable pub spared : (size index : ℕ) → List Passed → Code
+  spared _ _ [] = done
+  spared size index (first ∷ rest) =
+      W.local_get frame_pointer ⨾ number_code (size + 16 + spare_depth index)
+      then W.binary W.i64 W.sub ⨾ as_address then passed_code first
+      then W.store W.i64 W.bits64 0 ⨾ spared size (suc index) rest
+
   -- The callee's frame pointer.
   abbrev pub callee_frame : Plan → Code
   callee_frame plan =
@@ -288,6 +303,7 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       how ← call_target target (length laid.passed)
       some (writes
           then spilled plan.size 0 (drop 6 laid.passed)
+          then spared plan.size 4 (take 2 (drop 4 laid.passed))
           then callee_frame plan
           then W.local_get frame_pointer ⨾ number_code result.depth then W.binary W.i64 W.sub ⨾ done
           then all_passed (padded laid.passed)
@@ -338,13 +354,13 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
         then W.local_get (argument_local index) ⨾ W.store W.i64 W.bits64 0
         ⨾ keep_arguments (suc index) count
 
-    -- It overflows unless the frame and the words it passes fit above the stack's limit.
+    -- It overflows unless the frame, the words it passes and the `margin` fit above the stack's limit.
     unfoldable pub prologue : (parameters : ℕ) → Option Code
     prologue parameters = do
       receive ← receive_all plan parameters
       code ← command_code frame temporary receive
       some (
-          W.local_get frame_pointer ⨾ number_code (plan.size + stack_limit)
+          W.local_get frame_pointer ⨾ number_code (plan.size + margin + stack_limit)
           then W.compare W.i64 (W.lt W.unsigned) ⨾ W.if W.plain (stops overflows) done
           ⨾ W.local_get frame_pointer ⨾ number_code result_depth
           then W.binary W.i64 W.sub ⨾ as_address then W.local_get result_local
