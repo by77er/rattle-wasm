@@ -2,7 +2,7 @@
 -- function of its own as `f0`, `f1` and so on, the memory as `m` and the globals as `g0`, `g1` and
 -- so on. It takes the host's functions `0`, `1` and so on from `host`.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌
 from Wasm.Step use same_type, ty_of
 from Wasm.Syntax use
     BinaryOp, Code, Comparison, Conversion, FloatBinaryOp, FloatComparison, FloatTy, FloatUnaryOp,
@@ -16,7 +16,8 @@ from Wasm.Syntax use
     or, over, plus, popcnt, promote, rem, return, rotl, rotr, select, shl, shr, signed, sqrt, store,
     store_float, sub, times, to_float, to_int, trunc, truncate, truncate_saturating, unary, unequal,
     unreachable, unsigned, wrap_i64, xor, ◌⨾◌
-from native.Bool use leb, ltb
+from Wasm.Leb use s32, s33, s64, u32
+from native.Bool use ltb
 from native.List use length
 from std.Bool use Bool, cond, false
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -25,25 +26,9 @@ from std.Option use Option, none, some
 abbrev Bytes : Type 0
 Bytes = List ℕ
 
--- LEB128. The fuel is the most bytes that it can take.
-unsigned_leb : (fuel n : ℕ) → Bytes
-unsigned_leb zero _ = []
-unsigned_leb (suc fuel) n =
-    cond (ltb n 128) [ n ] ((128 + n % 128) ∷ unsigned_leb fuel (n / 128))
-
--- Of the number that these bits are in two's complement. It always takes as many bytes as the type
--- may need, which the format allows, so no sign has to be found.
-signed_leb : (count width bits : ℕ) → Bytes
-signed_leb zero _ _ = []
-signed_leb (suc zero) _ bits = [ bits % 128 ]
-signed_leb (suc (suc more)) width bits =
-    (128 + bits % 128) ∷ signed_leb (suc more) width (bits / 128)
-
-abbrev extended : (width to bits : ℕ) → ℕ
-extended width to bits = cond (leb (2 ^ (width - 1)) bits) (bits + (2 ^ to - 2 ^ width)) bits
-
+-- Every integer is LEB128 in its shortest form (`Wasm.Leb`, which proves that it decodes back).
 pub number : ℕ → Bytes
-number = unsigned_leb 10
+number = u32
 
 abbrev vector : (count : ℕ) → Bytes → Bytes
 vector count items = number count ++ items
@@ -173,8 +158,8 @@ conversion (to_float f32) = [ 0xbe ]
 conversion (to_float f64) = [ 0xbf ]
 
 constant : Value → Bytes
-constant (i32_of bits) = 0x41 ∷ signed_leb 5 32 (extended 32 35 bits)
-constant (i64_of bits) = 0x42 ∷ signed_leb 10 64 (extended 64 70 bits)
+constant (i32_of bits) = 0x41 ∷ s32 bits
+constant (i64_of bits) = 0x42 ∷ s64 bits
 constant (float_of f32 bits) = 0x43 ∷ little_endian 4 bits
 constant (float_of f64 bits) = 0x44 ∷ little_endian 8 bits
 
@@ -185,9 +170,9 @@ mod _ (types : FunctionType → ℕ) where
   block_type type = elim type.parameters [
     | [] ↦ elim type.results [
       | [] ↦ [ 0x40 ]
-      | only ∷ more ↦ elim more [ [] ↦ [ ty_code only ] | _ ∷ _ ↦ signed_leb 5 35 (types type) ]
+      | only ∷ more ↦ elim more [ [] ↦ [ ty_code only ] | _ ∷ _ ↦ s33 (types type) ]
     ]
-    | _ ∷ _ ↦ signed_leb 5 35 (types type)
+    | _ ∷ _ ↦ s33 (types type)
   ]
 
   mutual
