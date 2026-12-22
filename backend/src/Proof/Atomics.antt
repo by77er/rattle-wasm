@@ -8,18 +8,24 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Machine use stored
 from Rattle.x64_refinement.specs.Convention use Holds, padded, word_bytes
-from Rattle.x64_refinement.specs.Lemmas.Values use holds_moves, holds_unit, value_size, word_bytes-stored
-from RattleDenotation.Context use has_type
-from RattleDenotation.Denotation use Flow, finish_with, normally, write
+from Rattle.x64_refinement.specs.Lemmas.Values use
+    holds_moves, holds_of_represents, holds_unit, value_size, word_bytes-stored
+from RattleDenotation.Context use as_number, has_type, performs
+from RattleDenotation.Intrinsics use as_callee, intrinsic_action
+use RattleDenotation.Operations as Ops
+from RattleDenotation.Denotation use Flow, finish_with, normally, run_action, write
 use RattleDenotation.Denotation as Den
 from RattleDenotation.Expressions use Locals, update
+use RattleDenotation.Expressions as Meaning
 from RattleFunction.Agreement use is_private
 use RattleLanguage.Syntax as Syn
 from RattleLanguage.Syntax use Operand, local_types
+from RattleLanguage.Options use bind, traverse
 from RattleLanguage.Proofs.Options use bind_found, only_if_found
 from RattleLanguage.Target use Target
-from RattleLanguage.Value use Value, unit
+from RattleLanguage.Value use Pointer, Value, bool, ptr, unit
 from RattleMemory.Memory use Memory
+from RattleMemory.Result use Result, done, impossible, undefined
 from RattleMini.Frames use Home
 from RattleMini.Words use skip
 from RattleMiniProof.Control.Passing use stored_elsewhere
@@ -42,15 +48,17 @@ from WasmBackend.Proof.Frame use
     Activation, Described, HasValue, Scope, Stands, encoding_in, rights_in, scene_of, the_frame
 from WasmBackend.Proof.Homes use
     IsScratch, frame_is_writable, home_address, home_facts, is_ordered, is_unreachable, with_value
-from WasmBackend.Proof.Moves use At, Computation, along, arrives, reached, regrouped, stepping, unless_fault
-from WasmBackend.Proof.Reaches use Answers, fence_step
+from WasmBackend.Proof.Moves use
+    At, Computation, along, arrives, faulting, if_found, if_passes, no_action, reached, regrouped, stepping, unless_fault
+from WasmBackend.Proof.Alone use futex_word
+from WasmBackend.Proof.Reaches use Answers, fence_step, spawn_step, wait_misuses, wait_step, wake_step
 from WasmBackend.Proof.Reading use is_for_x86
 from WasmBackend.Proof.Returned use keeps_word, stored_has_bytes, stored_in, stored_same
 from WasmBackend.Proof.Runs use Leads, leads_straight, leads_then
 from WasmBackend.Proof.Statements use done_by
 from WasmBackend.Proof.WordCode use Helps, Shows, code_frame
 from native.List use get_elem?, set
-from std.Bool use true
+from std.Bool use Bool, false, true
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use some, some-injective
@@ -290,3 +298,128 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
                         (omega only (more_le, within))
                         is
                 ])))
+
+  -- ---- Wait, wake and spawn: the code gives 0 at once
+
+  abbrev k_of : Locals → Syn.Local → Value → Computation
+  k_of locals to v = finish_with this.context (local_types this.f) locals to v >>= λ flow. pure flow
+
+  -- The futex word is read, and the thread may wake at once; or the read faults.
+  waiting_at : (before : Memory) (locals : Locals) (to : Syn.Local) (pointer : Pointer) (x : ℕ)
+      (ht : Bool) (r : Result ℕ)
+      → futex_word target pointer before ≡ r
+      → At target (KeepGoal before locals to unit) before
+          (run_action (performs (Ops.on_world (Ops.wait pointer x ht)) λ _. some unit)
+            >>= k_of locals to)
+  waiting_at before locals to pointer x ht (done held) is =
+      along target (node-bind _ (k_of locals to)) (
+        stepping (wait_step (root-node _) is) (
+          along target (pure-bind unit (k_of locals to)) (finishing before locals to unit)))
+  waiting_at _ locals to _ _ _ undefined is =
+      along target (node-bind _ (k_of locals to)) (faulting (wait_misuses (root-node _) is))
+  waiting_at _ _ _ _ _ _ impossible never = absurd (grind_qf only never)
+
+  waits_at : (before : Memory) (locals : Locals) (to : Syn.Local) (values : List Value)
+      → At target (KeepGoal before locals to unit) before
+          (run_action (intrinsic_action this.context Syn.wait values) >>= k_of locals to)
+  waits_at before locals to [ ptr pointer, e ] =
+      if_found target (k_of locals to) (as_number Syn.u32 e) _ λ x _.
+        waiting_at before locals to pointer x false (futex_word target pointer before) refl
+  waits_at before locals to [ ptr pointer, e, ns ] =
+      if_found target (k_of locals to) (as_number Syn.u64 ns) _ λ _ _.
+        if_found target (k_of locals to) (as_number Syn.u32 e) _ λ x _.
+          waiting_at before locals to pointer x true (futex_word target pointer before) refl
+  waits_at _ locals to _ = no_action target (k_of locals to)
+
+  wakes_at : (before : Memory) (locals : Locals) (to : Syn.Local) (values : List Value)
+      → At target (KeepGoal before locals to unit) before
+          (run_action (intrinsic_action this.context Syn.wake values) >>= k_of locals to)
+  wakes_at before locals to [ ptr pointer ] =
+      along target (node-bind _ (k_of locals to)) (
+        stepping (wake_step (root-node _)) (
+          along target (pure-bind unit (k_of locals to)) (finishing before locals to unit)))
+  wakes_at before locals to [ ptr pointer, n ] =
+      if_found target (k_of locals to) (as_number Syn.u32 n) _ λ count _.
+        along target (node-bind _ (k_of locals to)) (
+          stepping (wake_step (root-node _)) (
+            along target (pure-bind unit (k_of locals to)) (finishing before locals to unit)))
+  wakes_at _ locals to _ = no_action target (k_of locals to)
+
+  spawns_at : (before : Memory) (locals : Locals) (to : Syn.Local) (values : List Value)
+      → At target (KeepGoal before locals to (bool false)) before
+          (run_action (intrinsic_action this.context Syn.spawn values) >>= k_of locals to)
+  spawns_at before locals to [ entry, ptr argument, size ] =
+      if_found target (k_of locals to) (as_callee entry) _ λ callee _.
+        if_found target (k_of locals to) (as_number Syn.u64 size) _ λ n _.
+          along target (node-bind _ (k_of locals to)) (
+            stepping (spawn_step (root-node _)) (
+              along target (pure-bind (bool false) (k_of locals to))
+                (finishing before locals to (bool false))))
+  spawns_at _ locals to _ = no_action target (k_of locals to)
+
+  -- What `special` gives for these three: 0, kept in the target's home.
+  gives_zero : (name : Syn.Intrinsic) (to : ℕ) (operands : List Operand) (code : Code)
+      → bind (this.plan.home to) (λ home. some (number_code 0 then keep cf stack_limit t home)) ≡ some code
+      → (home : Home) × (this.plan.home to ≡ some home)
+        × ((number_code 0 then keep cf stack_limit t home) ≡ code)
+  gives_zero _ to _ _ found =
+      let (home, is_home, same) = bind_found (this.plan.home to) _ found in
+      (home, is_home, some-injective _ _ same)
+
+  abbrev Statement_of : Syn.Local → Syn.Rvalue → Locals → Computation
+  Statement_of to rvalue locals =
+      Den.run_statement this.context (local_types this.f) (Syn.assign to rvalue) locals
+
+  pub follows_wait : (labels : ℕ → ℕ) (to : ℕ) (operands : List Operand) (code : Code)
+      → B.special cf stack_limit this.context this.plan t to (Syn.intrinsic Syn.wait operands) ≡ some code
+      → Follows h wasm target answers (Stands this scope touched t) Gives limit labels
+          (Statement_of to (Syn.intrinsic Syn.wait operands)) code
+  follows_wait labels to operands code found =
+      let (home, is_home, same) = gives_zero Syn.wait to operands code found in
+      subst (Follows h wasm target answers (Stands this scope touched t) Gives limit labels
+          (Statement_of to (Syn.intrinsic Syn.wait operands)))
+        same
+        (keeps_follows labels (Statement_of to (Syn.intrinsic Syn.wait operands)) to home unit 0 is_home
+          (λ m. holds_unit this.context.declarations (is_for_x86 {this = this}) (Described this) m _)
+          omega
+          λ locals before.
+            regrouped target _ _ (λ flow. pure flow) (
+              if_passes target (k_of locals to) this.context.declarations.target.has_threads _ λ _.
+              if_found target (k_of locals to) (traverse (Meaning.read this.context locals) operands) _ λ values _. waits_at before locals to values))
+
+  pub follows_wake : (labels : ℕ → ℕ) (to : ℕ) (operands : List Operand) (code : Code)
+      → B.special cf stack_limit this.context this.plan t to (Syn.intrinsic Syn.wake operands) ≡ some code
+      → Follows h wasm target answers (Stands this scope touched t) Gives limit labels
+          (Statement_of to (Syn.intrinsic Syn.wake operands)) code
+  follows_wake labels to operands code found =
+      let (home, is_home, same) = gives_zero Syn.wake to operands code found in
+      subst (Follows h wasm target answers (Stands this scope touched t) Gives limit labels
+          (Statement_of to (Syn.intrinsic Syn.wake operands)))
+        same
+        (keeps_follows labels (Statement_of to (Syn.intrinsic Syn.wake operands)) to home unit 0 is_home
+          (λ m. holds_unit this.context.declarations (is_for_x86 {this = this}) (Described this) m _)
+          omega
+          λ locals before.
+            regrouped target _ _ (λ flow. pure flow) (
+              if_passes target (k_of locals to) this.context.declarations.target.has_threads _ λ _.
+              if_found target (k_of locals to) (traverse (Meaning.read this.context locals) operands) _ λ values _. wakes_at before locals to values))
+
+  -- A thread that can't start: `false`, whose word is 0.
+  pub follows_spawn : (labels : ℕ → ℕ) (to : ℕ) (operands : List Operand) (code : Code)
+      → B.special cf stack_limit this.context this.plan t to (Syn.intrinsic Syn.spawn operands) ≡ some code
+      → Follows h wasm target answers (Stands this scope touched t) Gives limit labels
+          (Statement_of to (Syn.intrinsic Syn.spawn operands)) code
+  follows_spawn labels to operands code found =
+      let (home, is_home, same) = gives_zero Syn.spawn to operands code found in
+      subst (Follows h wasm target answers (Stands this scope touched t) Gives limit labels
+          (Statement_of to (Syn.intrinsic Syn.spawn operands)))
+        same
+        (keeps_follows labels (Statement_of to (Syn.intrinsic Syn.spawn operands)) to home (bool false) 0
+          is_home
+          (λ m. holds_of_represents this.context.declarations (is_for_x86 {this = this}) (Described this) m 0
+            (bool false) refl)
+          omega
+          λ locals before.
+            regrouped target _ _ (λ flow. pure flow) (
+              if_passes target (k_of locals to) this.context.declarations.target.has_threads _ λ _.
+              if_found target (k_of locals to) (traverse (Meaning.read this.context locals) operands) _ λ values _. spawns_at before locals to values))
