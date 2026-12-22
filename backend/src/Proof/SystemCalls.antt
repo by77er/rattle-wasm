@@ -23,7 +23,24 @@ from RattleMiniProof.Objects.Claims use IsOf
 from RattleMiniProof.Objects.Typing use encoding_of
 use WasmBackend.Bodies as B
 from WasmBackend.Proof.Host use word_of
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
+from RattleLanguage.Bytes use Bytes, Range, from_list, from_offset, in_range, overlap, overwrite, range
+from RattleLanguage.Layout.Scalars use is_byte
+from RattleLanguage.Value use BlockId, Byte, Pointer, byte, no_provenance, uninit
+from RattleLanguage.Options use all, any
+from RattleMemory.Memory use Block, access, has_address, load_bytes, store_bytes
+from RattleMemory.Result use Result, done, impossible, undefined
+from RattleFunction.Proofs.Blocks use PointsInto
+from RattleDenotation.Platform use Buffer
+from WasmBackend.Proof.Host use written_in
+from native.List use drop, get_elem?, get_or, set
+from std.Option use none-ne-some
+from RattleFunction.Agreement use Agree, IsWellFormed, MayBecome, has_byte, is_private, is_real, own_part
+from RattleFunction.Proofs.Blocks use Changes, any_at, by_equality, by_test, set_changes
+from RattleFunction.Proofs.Frame use Grows, change_agrees, change_grows
+from WasmBackend.Proof.Exposed use ExposedAreReal, set_keeps_real
+from WasmBackend.Proof.Areas use Ready, ready_set
+from WasmBackend.Proof.Accesses use set_other, set_same, store_is_writable, stored_well_formed
 from std.List use List, [], map, reverse_aux, ◌++◌, ◌∷◌
 from native.List use length, length-append, length-map, length-replicate, length-take, replicate, take
 from RattleLanguage.Options use traverse
@@ -366,3 +383,257 @@ arguments_count number words =
     ∙ ap (λ n. n + 1) (length-map (take 6 (words ++ replicate 6 0)) i64_of
         ∙ length-take 6 (words ++ replicate 6 0) ∙ ap (min 6) (length-append words (replicate 6 0)))
     ∙ omega only (length-replicate {A = ℕ} 6 0)
+
+-- ## What a reply writes
+--
+-- MIR's fill (`Alone.fill_alone`) stores each received list at the start of its buffer, in a block
+-- that it may write; the host writes the same bytes (`Host.written_in`). Only blocks' contents
+-- change, so MIR's memory keeps its shape, and its bytes change only where a buffer is.
+
+-- After `RattleFunction.Proofs.Moves.not_in_holes` (Copyright 2026 Anthropic PBC, Apache-2.0),
+-- which is private there.
+outside_holes : (part : Range) (holes : List Range) (address : ℕ)
+    → in_range part address ≡ true
+    → any (overlap part) holes ≡ false
+    → any (λ hole. in_range hole address) holes ≡ false
+outside_holes _ [] _ _ _ = refl
+outside_holes part (hole ∷ rest) address is_in apart =
+    grind_qf only (is_in, apart, outside_holes part rest address is_in (grind_qf only apart))
+
+-- As `Accesses.any_set`, which is private there.
+any_same : {A : Type 0} (test : A → Bool) (list : List A) (index : ℕ) (old new : A)
+    → get_elem? list index ≡ some old
+    → test new ≡ test old
+    → any test (set list index new) ≡ any test list
+any_same _ [] _ old _ found _ = absurd (none-ne-some old found)
+any_same test (first ∷ rest) zero old new found same =
+    ap (λ b. b || any test rest) (same ∙ sym (ap test (some-injective _ _ found)))
+any_same test (first ∷ rest) (suc index) old new found same =
+    ap (λ b. test first || b) (any_same test rest index old new found same)
+
+-- The bytes of a list of numbers.
+from_numbers : (new : List ℕ) (i : ℕ) → i < length new
+    → from_list (map (λ n. byte n no_provenance) new) i ≡ byte (get_or new i 0) no_provenance
+from_numbers [] _ never = absurd (omega only never)
+from_numbers (n ∷ _) zero _ = refl
+from_numbers (_ ∷ rest) (suc i) inside = from_numbers rest i (omega only inside)
+
+numbers_are_bytes : (new : List ℕ)
+    → all is_byte (map (λ n. byte n no_provenance) new) ≡ true
+    → (i : ℕ) → get_or new i 0 < 256
+numbers_are_bytes [] _ _ = omega
+numbers_are_bytes (n ∷ _) are zero = grind_qf only are
+numbers_are_bytes (_ ∷ rest) are (suc i) = numbers_are_bytes rest (grind_qf only are) i
+
+-- A pointer into a block is where an access finds it.
+found_at : (memory : Memory) (pointer : Pointer) (size : ℕ) (id : BlockId) (block : Block)
+    → PointsInto memory pointer size (id, block)
+    → access memory pointer size ≡ done (id, block)
+unfolding access
+found_at memory pointer size id block points = grind_qf only (points.0, points.1, points.2, points.3)
+
+-- What a load reads, from where it points.
+loaded_at : (memory : Memory) (pointer : Pointer) (size : ℕ) (id : BlockId) (block : Block)
+    (loaded : Bytes)
+    → 0 < size
+    → PointsInto memory pointer size (id, block)
+    → load_bytes memory pointer size 1 ≡ done loaded
+    → (i : ℕ) → i < size → loaded i ≡ block.contents (pointer.address + i)
+unfolding load_bytes
+loaded_at memory pointer size id block loaded positive points loads i inside =
+    let is_found = found_at memory pointer size id block points in
+    let same : overwrite (range 0 size) (from_offset pointer.address block.contents) (λ _. uninit) ≡ loaded =
+      grind_qf only (loads, is_found, positive) in
+    let at : overwrite (range 0 size) (from_offset pointer.address block.contents) (λ _. uninit) i
+          ≡ block.contents (pointer.address + i) =
+      grind_qf only inside in
+    sym (ap (λ (f : Bytes). f i) same) ∙ at
+
+-- The bytes once one list is written at `start`.
+abbrev pub put : (bytes : ℕ → ℕ) (start : ℕ) (new : List ℕ) → ℕ → ℕ
+put bytes start new a = cond (in_range (range start (length new)) a) (get_or new (a - start) 0) (bytes a)
+
+-- Bytes that agree at an address agree there once the same lists are written.
+pub written_same : (f g : ℕ → ℕ) (buffers : List Buffer) (received : List (List ℕ)) (a : ℕ)
+    → f a ≡ g a → written_in f buffers received a ≡ written_in g buffers received a
+written_same _ _ [] _ _ same = same
+written_same f g (buffer ∷ rest) received a same =
+    let new = get_or received 0 [] in
+    written_same (put f buffer.start.address new) (put g buffer.start.address new) rest (drop 1 received) a
+      (ap (λ x. cond (in_range (range buffer.start.address (length new)) a)
+          (get_or new (a - buffer.start.address) 0) x) same)
+
+mod _ (this : Activation) (before : Memory) (old : ℕ → ℕ) where
+  -- MIR's memory and bytes, as writing some buffers leaves them: what the host may make of MIR's
+  -- memory, with the same bytes of blocks, and all that a frame needs of memory.
+  pub record Filled (m : Memory) (b : ℕ → ℕ) : Type 0 where
+    pub becomes : MayBecome this.setting (λ _. true) before old m b
+    pub same_has : (a : ℕ) → any (has_byte a) m ≡ any (has_byte a) before
+    pub well_formed : IsWellFormed this.setting m b
+    pub agree : Agree (Described this) m b
+    pub exposed_are_real : ExposedAreReal m
+    pub locals_ready : Ready this.setting this.image this.places m b
+
+  mod _ {m m' : Memory} {b : ℕ → ℕ} (filled : Filled m b) (pointer : Pointer) (size : ℕ)
+      (new : List ℕ) (loaded : Bytes) (id : BlockId) (block : Block)
+      (positive : 0 < size)
+      (short : length new ≤ size)
+      (are_bytes : (i : ℕ) → get_or new i 0 < 256)
+      (loads : load_bytes m pointer size 1 ≡ done loaded)
+      (points : PointsInto m pointer size (id, block))
+      (writable : block.writable ≡ true) where
+    abbrev bytes_of : Bytes
+    bytes_of =
+        overwrite (range 0 (length (map (λ n. byte n no_provenance) new)))
+          (from_list (map (λ n. byte n no_provenance) new)) loaded
+
+    abbrev nb : Block
+    nb = record block { contents = overwrite (range pointer.address size) bytes_of block.contents }
+
+    abbrev b' : ℕ → ℕ
+    b' = put b pointer.address new
+
+    found : get_elem? m id ≡ some block
+    found = points.1
+
+    real : is_real block ≡ true
+    real = (filled.exposed_are_real id block found).1 (grind_qf only points.2)
+
+    has_in : (a : ℕ) → in_range (range pointer.address size) a ≡ true → has_byte a block ≡ true
+    has_in a inside =
+        grind_qf only (real, points.2, inside, outside_holes (range pointer.address size) block.holes a inside points.3)
+
+    differs : (a : ℕ) → (b' a ≡ b a) ⊎ (in_range (range pointer.address size) a ≡ true)
+    differs a =
+        by_test (in_range (range pointer.address (length new)) a)
+          (λ inside. inr (grind_qf only (inside, short)))
+          λ outside. inl (rw outside refl)
+
+    changes : Changes m id nb (set m id nb)
+    changes = set_changes m id block nb found
+
+    grows : Grows this.setting m (set m id nb)
+    grows = change_grows {setting = this.setting} changes λ it f.
+        let is : block ≡ it = some-injective _ _ (sym found ∙ f) in
+        (ap (λ (bl : Block). bl.kind) is, ap (λ (bl : Block). bl.addresses) is)
+
+    bytes_small : (a : ℕ) → b' a < 256
+    bytes_small a =
+        by_test (in_range (range pointer.address (length new)) a)
+          (λ inside. rw inside (are_bytes (a - pointer.address)))
+          λ outside. rw outside (filled.well_formed.has_bytes a)
+
+    same_has_here : (a : ℕ) → any (has_byte a) (set m id nb) ≡ any (has_byte a) m
+    same_has_here a = any_same (has_byte a) m id block nb found refl
+
+    well_formed : IsWellFormed this.setting (set m id nb) b'
+    well_formed =
+        stored_well_formed id block nb.contents b' found filled.well_formed bytes_small λ a.
+          elim (differs a) [
+            | inl same ↦ inl same
+            | inr inside ↦
+                inr (inl (any_at (λ (bl : Block). has_byte a bl && bl.writable) m id block found
+                  (grind_qf only (has_in a inside, writable))))
+          ]
+
+    exposed : ExposedAreReal (set m id nb)
+    exposed =
+        set_keeps_real m id block nb found (λ e. (filled.exposed_are_real id block found).0 e)
+          (λ l. (filled.exposed_are_real id block found).1 (grind_qf only l)) filled.exposed_are_real
+
+    ready : Ready this.setting this.image this.places (set m id nb) b'
+    ready =
+        ready_set this.setting this.image this.places id block nb filled.locals_ready found refl refl
+          (λ _ has. has) λ a. elim (differs a) [
+            | inl same ↦ inl same
+            | inr inside ↦ inr (grind_qf only (has_in a inside))
+          ]
+
+    -- The new contents of the block, inside the part that the fill stores.
+    contents_inside : (a : ℕ) → in_range (range pointer.address size) a ≡ true
+        → Encodes (Described this) m (nb.contents a) (b' a)
+    contents_inside a inside =
+        let i = a - pointer.address in
+        let at : nb.contents a ≡ bytes_of i = rw inside refl in
+        by_test (in_range (range pointer.address (length new)) a)
+          (λ written.
+            let is_new : bytes_of i ≡ byte (get_or new i 0) no_provenance =
+              grind_qf only (written, length-map new (λ n. byte n no_provenance))
+              ∙ from_numbers new i (grind_qf only written) in
+            rw (at, is_new, written) (refl, tt))
+          λ kept.
+            let to_loaded : bytes_of i ≡ loaded i =
+              grind_qf only (kept, inside, length-map new (λ n. byte n no_provenance)) in
+            let is_old : bytes_of i ≡ block.contents a =
+              to_loaded
+              ∙ loaded_at m pointer size id block loaded positive points loads i (grind_qf only inside)
+              ∙ ap block.contents (grind_qf only inside) in
+            rw (at, is_old, kept) (filled.agree id block a found (has_in a inside))
+
+    contents_at : (a : ℕ) → has_byte a nb ≡ true → Encodes (Described this) m (nb.contents a) (b' a)
+    contents_at a has =
+        by_test (in_range (range pointer.address size) a)
+          (λ inside. contents_inside a inside)
+          λ outside.
+            let same_bytes : b' a ≡ b a = grind_qf only (outside, short) in
+            rw (outside, same_bytes) (filled.agree id block a found has)
+
+    elsewhere : (other : BlockId) (it : Block) (a : ℕ)
+        → ¬ (other ≡ id)
+        → get_elem? m other ≡ some it
+        → has_byte a it ≡ true
+        → b a ≡ b' a
+    elsewhere other it a apart got has =
+        elim (differs a) [
+          | inl same ↦ sym same
+          | inr inside ↦
+              absurd (apart
+                (filled.well_formed.are_disjoint other id a
+                  (grind_qf only (got, has, found, has_in a inside))))
+        ]
+
+    agree : Agree (Described this) (set m id nb) b'
+    agree = change_agrees changes (Described this) b b' grows filled.agree contents_at elsewhere
+
+    same_kept : (other : BlockId) (it : Block) → get_elem? m other ≡ some it
+        → (now : Block) × (get_elem? (set m id nb) other ≡ some now)
+          × (now.kind ≡ it.kind) × (now.addresses ≡ it.addresses)
+    same_kept other it got =
+        by_equality other id
+          (λ same.
+            let is : block ≡ it = some-injective _ _ (sym found ∙ ap (get_elem? m) (sym same) ∙ got) in
+            (nb, ap (get_elem? (set m id nb)) same ∙ set_same m id block nb found,
+              ap (λ (bl : Block). bl.kind) is, ap (λ (bl : Block). bl.addresses) is))
+          λ apart. (it, set_other m id other nb apart ∙ got, refl, refl)
+
+    same_own : (other : BlockId) → own_part this.setting (set m id nb) other ≡ own_part this.setting m other
+    same_own other =
+        by_equality other id
+          (λ same. rw (same, set_same m id block nb found, found, real) refl)
+          λ apart. rw (set_other m id other nb apart) refl
+
+    becomes : MayBecome this.setting (λ _. true) before old (set m id nb) b'
+    becomes = record {
+      same_addresses = λ other it got visible.
+          let (mid, got_mid, kind, addresses) = filled.becomes.same_addresses other it got visible in
+          let (now, got_now, kind2, addresses2) = same_kept other mid got_mid in
+          (now, got_now, kind2 ∙ kind, addresses2 ∙ addresses);
+      same_stack_blocks = λ other. same_own other ∙ filled.becomes.same_stack_blocks other;
+      same_private_bytes = λ a kept private.
+          let private_m : is_private this.setting m a ≡ true = grind_qf only (private, filled.same_has a) in
+          elim (differs a) [
+            | inl same ↦ same ∙ filled.becomes.same_private_bytes a kept private
+            | inr inside ↦
+                absurd (grind_qf only (private_m, any_at (has_byte a) m id block found (has_in a inside)))
+          ];
+    }
+
+    pub filled_step : Filled (set m id nb) b'
+    filled_step = record {
+      becomes = becomes;
+      same_has = λ a. same_has_here a ∙ filled.same_has a;
+      well_formed = well_formed;
+      agree = agree;
+      exposed_are_real = exposed;
+      locals_ready = ready;
+    }
