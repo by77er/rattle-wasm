@@ -20,6 +20,7 @@ use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, i64_of, ◌then◌, ◌⨾◌
 use WasmBackend.Bodies as B
 from WasmBackend.Bodies use first_temporary, in_arguments
+from WasmBackend.Proof.Calls use slots_length
 from WasmBackend.Proof.Assigning use stays_well_formed
 from WasmBackend.Proof.Commands use Does, Room, command_runs, reshow
 from WasmBackend.Proof.Convention use Entry, arguments_of
@@ -35,7 +36,7 @@ from WasmBackend.Proof.Statements use from_some
 from WasmBackend.Proof.WordCode use Helps, Shows
 from WasmBackend.Words use Frame as CodeFrame, command_code
 from WasmCompiler.Straight use Goes, goes_within
-from native.List use get_elem?, length, take
+from native.List use get_elem?, length, replicate, take
 from Rattle.assembler.specs.Machine use load
 from RattleMini.Frames use result_depth
 from RattleMiniProof.Control.Entering.Slots use same_count
@@ -64,15 +65,15 @@ take_length (suc n) [] = omega only
 take_length (suc n) (_ ∷ l) = omega only (take_length n l)
 
 -- A word among the first six is the local after the frame pointer and the result's address.
-pub word_local : (a b : W.Value) (words : List ℕ) (zeros : List W.Value) (index w : ℕ)
+pub word_local : (a b : W.Value) (words pad : List ℕ) (zeros : List W.Value) (index w : ℕ)
     → index < 6 → get_elem? words index ≡ some w
-    → get_elem? ((a ∷ b ∷ map i64_of (take 6 words)) ++ zeros) (2 + index) ≡ some (i64_of w)
-word_local a b words zeros index w six found =
+    → get_elem? ((a ∷ b ∷ map i64_of (take 6 (words ++ pad))) ++ zeros) (2 + index) ≡ some (i64_of w)
+word_local a b words pad zeros index w six found =
     let same : 2 + index ≡ suc (suc index) = omega only in
-    ap (get_elem? ((a ∷ b ∷ map i64_of (take 6 words)) ++ zeros)) same ∙ in_taken 6 words index six found
+    ap (get_elem? ((a ∷ b ∷ map i64_of (take 6 (words ++ pad))) ++ zeros)) same ∙ in_taken 6 words index six found
   where
     in_taken : (n : ℕ) (l : List ℕ) (j : ℕ) → j < n → get_elem? l j ≡ some w
-        → get_elem? (map i64_of (take n l) ++ zeros) j ≡ some (i64_of w)
+        → get_elem? (map i64_of (take n (l ++ pad)) ++ zeros) j ≡ some (i64_of w)
     in_taken zero _ _ never _ = absurd (omega only never)
     in_taken (suc n) [] _ _ never = absurd (cc only never)
     in_taken (suc n) (x ∷ _) zero _ is = ap (λ y. some (i64_of y)) (some-injective _ _ is)
@@ -120,13 +121,14 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
         then (W.local_get result_local ⨾ W.store W.i64 W.bits64 0 ⨾ W.done))
       then (keep_arguments cf stack_limit planned.context planned.plan t 0 (in_arguments count) then cmd)
 
-  length_locals : length locals0 ≡ 2 + min 6 (length entry.words) + 3
+  length_locals : length locals0 ≡ 2 + 6 + 3
   unfolding native.List.replicate
   length_locals =
       rw entry.has_params (
-        length_append (i64_of entry.pointer ∷ i64_of entry.result ∷ map i64_of (take 6 entry.words))
+        length_append (i64_of entry.pointer ∷ i64_of entry.result ∷ map i64_of (take 6 (entry.words ++ replicate 6 0)))
           (map zero_of (B.locals_of cf stack_limit count))
-        ∙ omega only (take_length 6 entry.words, CallSiteLengths.length_map i64_of (take 6 entry.words),
+        ∙ omega only (slots_length 0 6 6 entry.words (omega only),
+            CallSiteLengths.length_map i64_of (take 6 (entry.words ++ replicate 6 0)),
             CallSiteLengths.length_map zero_of (B.locals_of cf stack_limit count)))
 
   passes : (has_room : setting.stack.start + planned.plan.size ≤ entry.pointer)
@@ -153,7 +155,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
       } in
       let has_words : (index w : ℕ) → index < 6 → get_elem? entry.words index ≡ some w
           → get_elem? locals0 (argument_local index) ≡ some (i64_of w) =
-        λ index w six found. rw entry.has_params (word_local _ _ entry.words _ index w six found) in
+        λ index w six found. rw entry.has_params (word_local _ _ entry.words _ _ index w six found) in
       let has_result : get_elem? locals0 result_local ≡ some (i64_of this.result) =
         rw entry.has_params refl in
       let (lead1, op0) =

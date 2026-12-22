@@ -56,7 +56,7 @@ from WasmBackend.Words use
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_elem?, length, replicate, take
 from std.Bool use Bool, false, true, ◌&&◌
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 
 -- ---- What the host supplies
@@ -111,12 +111,16 @@ trap_host _ = overflows
 
 -- ---- Functions' types
 
--- How many words go as WebAssembly's arguments.
+-- How many of a call's words go as WebAssembly's arguments: the rest go on the stack.
 abbrev pub in_arguments : (count : ℕ) → ℕ
 in_arguments count = min count 6
 
+-- Every function takes eight words, whatever its count: the frame pointer, the result's address and
+-- six argument slots, with zeros in those a call does not use. So a call always matches its callee's
+-- type, even when MIR's call has the wrong number of arguments (then MIR faults, and anything may
+-- happen) or the callee has no body.
 abbrev pub function_type : (count : ℕ) → FunctionType
-function_type count = record { parameters = words (2 + in_arguments count); results = words 1 }
+function_type _ = record { parameters = words 8; results = words 1 }
 
 abbrev pub result_local : ℕ
 result_local = 1
@@ -125,7 +129,11 @@ abbrev pub argument_local : (index : ℕ) → ℕ
 argument_local index = 2 + index
 
 abbrev pub first_temporary : (count : ℕ) → ℕ
-first_temporary count = 2 + in_arguments count
+first_temporary _ = 8
+
+-- The six argument slots: the first six words, then zeros.
+abbrev pub padded : List Passed → List Passed
+padded passed = take 6 (passed ++ replicate 6 (a_number 0))
 
 -- ---- Floats, which a word holds as their bits
 
@@ -223,7 +231,7 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
           then spilled plan.size 0 (drop 6 laid.passed)
           then callee_frame plan
           then W.local_get frame_pointer ⨾ number_code result.depth then W.binary W.i64 W.sub ⨾ done
-          then all_passed (take 6 laid.passed)
+          then all_passed (padded laid.passed)
           then how
           then elim (is_word result.type) [ true ↦ keep temporary result | false ↦ one W.drop ])
 

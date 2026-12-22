@@ -3,7 +3,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Expressions use Locals
-from RattleMini.Statements.Calls use Passed
+from RattleMini.Statements.Calls use Passed, a_number
 use RattleMachine.History
 from RattleMemory.Memory use Memory
 from Wasm.Interpreter use Host
@@ -38,7 +38,7 @@ from WasmBackend.Proof.Passing use IsInside, pushes_passed, word_for
 from WasmBackend.Proof.Runs use Leads, leads_done, leads_then
 from WasmBackend.Proof.Spilling use AreInside
 from WasmBackend.Proof.WordCode use Helps, code_frame
-from native.List use drop, get_elem?, length, take
+from native.List use drop, get_elem?, length, replicate, take
 from std.List use List, [], map, reverse, reverse_aux, ◌++◌, ◌∷◌
 from std.Option use some, some-injective
 from std.Bool use Bool, false, true
@@ -201,6 +201,17 @@ mod _ {this : Activation} {scope : Scope this} {memory : Memory} {bytes : ℕ �
         subst (λ d. Holds d (encoding_in this memory) value (bytes_from word bytes))
           this.same_declarations behind.holds)
 
+-- The words of the six argument slots: those of the first six passed, then zeros.
+pub pad_map : (f : Passed → ℕ) → f (a_number 0) ≡ 0 → (n : ℕ) (passed : List Passed) (k : ℕ)
+    → map f (take n (passed ++ replicate k (a_number 0))) ≡ take n (map f passed ++ replicate k 0)
+unfolding replicate
+pad_map _ _ zero _ _ = refl
+pad_map f zero_ok (suc n) (first ∷ rest) k = ap (λ l. f first ∷ l) (pad_map f zero_ok n rest k)
+pad_map _ _ (suc _) [] zero = refl
+pad_map f zero_ok (suc n) [] (suc k) =
+    ap (λ x. x ∷ map f (take n (replicate k (a_number 0)))) zero_ok
+    ∙ ap (λ l. 0 ∷ l) (pad_map f zero_ok n [] k)
+
 mod _ (this : Activation) (scope : Scope this) (touched : List History.Access) (t : ℕ) where
   -- The callee starts in the caller's memory and bytes, with its arguments where the convention
   -- puts them.
@@ -216,7 +227,7 @@ mod _ (this : Activation) (scope : Scope this) (touched : List History.Access) (
       → this.plan.limit + 8 * (length passed - 6) ≤ this.plan.size
       → Entry this.setting this.image this.places (Invocation.call callee values result) memory s.store
           (i64_of (callee_pointer this) ∷ i64_of (home_address this home)
-            ∷ map i64_of (take 6 (map (word_for this st.bytes) passed)))
+            ∷ map i64_of (take 6 (map (word_for this st.bytes) passed ++ replicate 6 0)))
   entry_at_call {memory} {locals} {s} st callee values passed home result are_passed spills facts sized fits =
       let order = is_ordered this in
       let words = map (word_for this st.bytes) passed in
@@ -299,7 +310,7 @@ mod _ (this : Activation) (scope : Scope this) (touched : List History.Access) (
   abbrev pub params_of : {memory : Memory} {locals : Locals} {s : State} → AtCall memory locals s → List W.Value
   params_of c =
       i64_of (callee_pointer this) ∷ i64_of (home_address this c.home)
-      ∷ map i64_of (take 6 (map (word_for this c.st.bytes) c.passed))
+      ∷ map i64_of (take 6 (map (word_for this c.st.bytes) c.passed ++ replicate 6 0))
 
   abbrev pub entry_of : {memory : Memory} {locals : Locals} {s : State} (c : AtCall memory locals s)
       → Entry this.setting this.image this.places (invocation_of c) memory s.store (params_of c)

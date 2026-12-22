@@ -12,7 +12,7 @@ from RattleDenotation.Operations use Call, Invocation, Op
 from RattleLanguage.Target use Target
 from RattleLanguage.Value use Value
 from RattleMemory.Memory use Memory
-from RattleMini.Statements.Calls use Passed
+from RattleMini.Statements.Calls use Passed, a_number
 use RattleMachine.History
 from RattleMiniProof.Invariant use Heap
 from RattleMiniProof.Machine.Meaning use after
@@ -61,7 +61,7 @@ from RattleMini.Operands use callee_code
 from RattleMini.Words use Word
 from WasmBackend.Bodies use call_target
 from Wasm.Step use Store
-from native.List use take
+from native.List use replicate, take
 from WasmBackend.Proof.Convention use Entry
 from WasmBackend.Proof.Answering use Ends
 from RattleDenotation.Context use has_type
@@ -81,7 +81,8 @@ from RattleLanguage.Syntax use Operand
 from RattleMini.Frames use Home
 from RattleMini.Statements.Calls use Laid, lay
 from RattleMini.Words use below
-from WasmBackend.Bodies use all_passed, callee_frame
+from WasmBackend.Bodies use all_passed, callee_frame, padded
+from WasmBackend.Proof.CallSite use pad_map
 from WasmBackend.Words use number_code, one, word_code
 from WasmBackend.Words use frame_pointer as fp_local
 from WasmBackend.Proof.CallSite use callee_pointer, length_map, map_map, passed_count, passed_inside, pushes_all, take_map
@@ -225,6 +226,22 @@ mod _ (this : Activation) where
   drop_inside (suc _) [] _ = tt
   drop_inside (suc n) (_ ∷ l) (_, others) = drop_inside n l others
 
+  pub pad_inside : (l : List Passed) (k : ℕ) → AreInside this l
+      → AreInside this (l ++ replicate k (a_number 0))
+  unfolding replicate
+  pad_inside [] zero _ = tt
+  pad_inside [] (suc k) _ = (tt, pad_inside [] k tt)
+  pad_inside (_ ∷ l) k (inside, others) = (inside, pad_inside l k others)
+
+-- Six slots, whatever the words: the first ones, then the padding.
+pub slots_length : {A : Type 0} (z : A) (n k : ℕ) (xs : List A) → n ≤ k
+    → length (take n (xs ++ replicate k z)) ≡ n
+unfolding replicate
+slots_length _ zero _ _ _ = refl
+slots_length z (suc n) k (_ ∷ xs) le = ap suc (slots_length z n k xs (omega only le))
+slots_length z (suc n) (suc k) [] le = ap suc (slots_length z n k [] (omega only le))
+slots_length _ (suc _) zero [] le = absurd (omega only le)
+
 -- Code joined in five pieces, then the rest.
 pub joined : (a b c d e k1 k2 rest : Code)
     → (a then (b then (c then (d then (e then (k1 then k2)))))) then rest
@@ -256,7 +273,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
     pub through : (callee : Callee) → read_callee this.context locals name ≡ some callee
         → (values : List Value) (result' : Concrete) (how : Code) (params : List W.Value)
         → call_target cf stack_limit word (length values) ≡ some how
-        → length params ≡ 2 + length (take 6 values)
+        → length params ≡ 8
         → (vs : Stack) (rest : Code) (fuel : ℕ)
         → Through h wasm answers IsFor memory s (Invocation.call callee values result') params vs rest fuel
             (run h wasm fuel s (reverse_aux params vs) (how then rest))
@@ -401,7 +418,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
             ((writes then spilled cf stack_limit this.plan.size 0 (drop 6 laid.passed)
               then callee_frame cf stack_limit this.plan
               then W.local_get fp_local ⨾ number_code home.depth then W.binary W.i64 W.sub ⨾ done
-              then all_passed cf stack_limit (take 6 laid.passed) then how
+              then all_passed cf stack_limit (padded laid.passed) then how
               then kept_code h wasm this scope touched t helps stack_limit home)
             then rest))
   unfolding word_code RattleMiniProof.Machine.Meaning.CanCompute RattleMiniProof.Machine.Meaning.value all_passed spills_stand
@@ -475,13 +492,13 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
           (omega only (facts.is_inside, order.has_frame, order.has_plan))
           (i64_of (callee_pointer this) ∷ vs) in
       let push_words =
-        pushes_all h wasm this helps st2 stack_limit (take 6 laid.passed)
-          (take_inside this 6 laid.passed inside)
+        pushes_all h wasm this helps st2 stack_limit (padded laid.passed)
+          (take_inside this 6 (laid.passed ++ replicate 6 (a_number 0)) (pad_inside this laid.passed 6 inside))
           (i64_of (home_address this home) ∷ i64_of (callee_pointer this) ∷ vs) in
-      let words_are : map i64_of (take 6 (map (word_for this st2.bytes) laid.passed))
-          ≡ map (λ it. i64_of (word_for this st2.bytes it)) (take 6 laid.passed) =
-        ap (map i64_of) (take_map (word_for this st2.bytes) 6 laid.passed)
-        ∙ map_map (word_for this st2.bytes) i64_of (take 6 laid.passed) in
+      let words_are : map i64_of (take 6 (map (word_for this st2.bytes) laid.passed ++ replicate 6 0))
+          ≡ map (λ it. i64_of (word_for this st2.bytes it)) (padded laid.passed) =
+        ap (map i64_of) (sym (pad_map (word_for this st2.bytes) refl 6 laid.passed 6))
+        ∙ map_map (word_for this st2.bytes) i64_of (padded laid.passed) in
       let prefix =
         leads_as h wasm refl
           (ap (λ l. reverse_aux l (i64_of (home_address this home) ∷ i64_of (callee_pointer this) ∷ vs))
@@ -493,11 +510,10 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
       let by = calling scope before locals s2 st2 name word is_word_code in
       let how_ok : call_target cf stack_limit word (length values) ≡ some how =
         subst (λ n. call_target cf stack_limit word n ≡ some how) count is_how in
-      let length_ok : length (params_of this scope touched t c) ≡ 2 + length (take 6 values) =
-        omega only (length_map i64_of (take 6 (map (word_for this st2.bytes) laid.passed)),
-          ap length (take_map (word_for this st2.bytes) 6 laid.passed),
-          length_map (word_for this st2.bytes) (take 6 laid.passed),
-          length-take 6 laid.passed, length-take 6 values, count) in
+      let length_ok : length (params_of this scope touched t c) ≡ 8 =
+        ap (λ n. suc (suc n))
+          (length_map i64_of (take 6 (map (word_for this st2.bytes) laid.passed ++ replicate 6 0))
+          ∙ slots_length 0 6 6 (map (word_for this st2.bytes) laid.passed) (omega only)) in
       let kept = kept_code h wasm this scope touched t helps stack_limit home in
       let tree =
         trigger (inr (Invocation.call callee values home.type))
@@ -505,7 +521,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
       subst (λ code. ThenIn scope labels before tree vs rest (run h wasm fuel s vs code))
         (sym (joined writes (spilled cf stack_limit this.plan.size 0 (drop 6 laid.passed))
           (callee_frame cf stack_limit this.plan) (W.local_get fp_local ⨾ number_code home.depth then one (W.binary W.i64 W.sub))
-          (all_passed cf stack_limit (take 6 laid.passed)) how kept rest))
+          (all_passed cf stack_limit (padded laid.passed)) how kept rest))
         (elim (prefix.goes (how then (kept then rest)) fuel) [
           | inl ran_out ↦ spent ran_out
           | inr (fuel2, le2, is2) ↦
