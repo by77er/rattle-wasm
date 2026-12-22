@@ -35,4 +35,8 @@ pub mod Prologue
 pub mod Functions
 pub mod Direct
 pub mod Claims
+pub mod Aggregates
+pub mod Scalars
+pub mod Callees
+pub mod Tables
 pub mod Linking

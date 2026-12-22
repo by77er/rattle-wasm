@@ -83,15 +83,7 @@ abbrev pub IsAssignment : Statement → Bool
 IsAssignment (Syn.assign _ _) = true
 IsAssignment _ = false
 
-mod _ (target : Target) (this : Activation) (scope : Scope this) where
-  abbrev pub Evaluates : Rvalue → Type 1
-  Evaluates rvalue =
-      (local : Local) (home : Home) (command : Command)
-      → this.plan.home local ≡ some home
-      → evaluate this.context this.plan this.places local (object_of home) rvalue ≡ some command
-      → Yields target this scope (λ locals. run_action (Mir.evaluate this.context locals rvalue))
-          command home
-
+mod _ {this : Activation} {scope : Scope this} where
   pub sets_home :
       {locals : Locals} {h : Heap} {bytes : ℕ → ℕ}
       (now : Poised this scope locals h bytes) (local : Local) (home : Home) (result : Number)
@@ -122,6 +114,16 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) where
           (subst⁻¹ (AllIn (rights_in this h).may_write (home_address this home)) same
             (can_write_home now home facts))
           given)
+
+
+mod _ (target : Target) (this : Activation) (scope : Scope this) where
+  abbrev pub Evaluates : Rvalue → Type 1
+  Evaluates rvalue =
+      (local : Local) (home : Home) (command : Command)
+      → this.plan.home local ≡ some home
+      → evaluate this.context this.plan this.places local (object_of home) rvalue ≡ some command
+      → Yields target this scope (λ locals. run_action (Mir.evaluate this.context locals rvalue))
+          command home
 
   -- An rvalue that the backend computes as a number.
   pub by_computing : (rvalue : Rvalue) (local : Local) (home : Home) (command : Command)

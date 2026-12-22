@@ -181,9 +181,12 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ) where
     pub is_planned : IsPlanFor context (local_types f) plan
     pub has_result_type : concrete context f.result ≡ some (result_of i)
     pub small_thread : thread < 2 ^ 64
+    pub stack_low : end_of setting.stack < 2 ^ 32
+    pub image_not_null : 0 < image
+    pub has_tables : RattleMiniProof.Host.HasTables setting.program.declarations setting.image image places
     pub places_fit : (item : Item) (offset : ℕ)
         → places item ≡ some offset
-        → offset < 2 ^ 31 × image + offset < 2 ^ 47
+        → offset < 2 ^ 31 × image + offset + 8 < 2 ^ 32
 
   mod _ {i : Invocation} {memory : Memory} {store : Store} {params : List W.Value}
       (planned : Planned i) (entry : Entry setting image places i memory store params)
@@ -222,11 +225,16 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ) where
       fits = record {
         pointer = entry.are_words.0;
         thread = planned.small_thread;
-        places = planned.places_fit;
+        places = λ item offset found.
+          let fit = planned.places_fit item offset found in (fit.0, omega only fit.1);
       };
       has_room = has_room;
       is_below = omega only entry.has_top;
       is_inside = entry.is_inside;
+      stack_low = planned.stack_low;
+      image_not_null = planned.image_not_null;
+      has_tables = planned.has_tables;
+      places_low = λ item offset found. (planned.places_fit item offset found).1;
       result_type = result_of i;
       has_result_type = planned.has_result_type;
       result_is_lent = lent;

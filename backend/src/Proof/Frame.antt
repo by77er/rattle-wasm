@@ -7,7 +7,7 @@
 -- the entry's registers gave there is a field here. Temporaries are WebAssembly locals, so no bytes of
 -- the frame are scratch.
 
-from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌, ◌+◌
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌, ◌+◌, ◌^◌
 from Rattle.assembler.specs.Machine use load
 from Rattle.x64_refinement.specs.Convention use Holds, bytes_from
 from RattleDenotation.Context use Context, concrete, has_type
@@ -28,7 +28,7 @@ from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use BlockId, Provenance, Value
 from RattleMemory.Memory use Block, Memory
 from RattleMini.Frames use Home, Plan, image_depth, result_depth
-from RattleMini.Item use Places
+from RattleMini.Item use Item, Places
 from RattleMiniProof.Host use Describes
 from RattleMiniProof.Invariant use Heap, IsPlanFor
 from RattleMiniProof.Machine.Meaning use Frame, Rights
@@ -76,6 +76,14 @@ pub record Activation : Type 1 where
   pub has_room : setting.stack.start + plan.size ≤ pointer
   pub is_below : pointer + 16 ≤ start.top
   pub is_inside : start.top ≤ end_of setting.stack
+  -- WebAssembly's memory is under 4 GiB, and the stack is in it.
+  pub stack_low : end_of setting.stack < 2 ^ 32
+  -- No datum is at address 0, which MIR keeps for null.
+  pub image_not_null : 0 < image
+  -- Every datum's address, and the word after it, fit in the memory.
+  -- The type tables that the image holds for MIR: descriptors, methods, layouts.
+  pub has_tables : RattleMiniProof.Host.HasTables setting.program.declarations setting.image image places
+  pub places_low : (item : Item) (offset : ℕ) → places item ≡ some offset → image + offset + 8 < 2 ^ 32
   -- The function's result type, and the caller's place for a result that is not a word, which the
   -- caller lends it.
   pub result_type : Concrete
