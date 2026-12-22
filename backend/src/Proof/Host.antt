@@ -112,8 +112,9 @@ pub record HostContract (h : Host) (setting : Setting) : Type 0 where
       → h history (host_index unmaps) [ i64_of size, i64_of address ] wasm
         ≡ some (record { results = [ i64_of 0 ]; received = wasm })
 
-  -- The first `size` bytes at `address` move to a fresh mapping of `new_size` bytes (the rest of
-  -- which MIR leaves uninitialized); or 0, and nothing changes.
+  -- The first `size` bytes at `address` move to a fresh mapping of `new_size` bytes, the rest of
+  -- which is zero, as a fresh page is (MIR leaves it uninitialized, but its bytes must be bytes);
+  -- or 0, and nothing changes.
   pub remaps : (history : List WS.Event) (wasm : WM.Memory) (address size new_size : ℕ)
       → address < 2 ^ 64 → size < 2 ^ 64 → new_size < 2 ^ 64
       → (h history (host_index remaps) [ i64_of new_size, i64_of size, i64_of address ] wasm
@@ -122,7 +123,8 @@ pub record HostContract (h : Host) (setting : Setting) : Type 0 where
           × (h history (host_index remaps) [ i64_of new_size, i64_of size, i64_of address ] wasm
               ≡ some (record { results = [ i64_of moved ]; received = received }))
           × Fresh wasm received moved new_size
-          × ((i : ℕ) → i < size → i < new_size → received.bytes (moved + i) ≡ wasm.bytes (address + i)))
+          × ((i : ℕ) → i < size → i < new_size → received.bytes (moved + i) ≡ wasm.bytes (address + i))
+          × ((i : ℕ) → size ≤ i → i < new_size → received.bytes (moved + i) ≡ 0))
 
   -- A system call, by its number and the words of its first six operands. Whatever MIR's memory
   -- is, if it has the host's bytes, the request that MIR makes (sending the host's byte for each
