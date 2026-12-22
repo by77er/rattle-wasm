@@ -1168,3 +1168,74 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                         (sym (pure-bind (ptr q) (k_of locals to)))
                         (answering st to home is_home pushed exit (pointer_small this before q) pushes calls within)))))
         ]
+
+  -- `to = remap_pages(a, b, c)`: the code passes the three words and calls the host, which
+  -- refuses or moves the pages; MIR's world gives the same answer, and `to` holds it.
+  pub follows_remap : (labels : ℕ → ℕ) (to : ℕ) (a b c : Operand) (code : Code)
+      → B.special cf stack_limit this.context this.plan t to (Syn.intrinsic Syn.remap_pages [ a, b, c ])
+        ≡ some code
+      → Follows h wasm platform answers (Stands this scope touched t) Gives limit labels
+          (Statement_of to (Syn.intrinsic Syn.remap_pages [ a, b, c ])) code
+  unfolding WasmBackend.Bodies.host_call all_passed as_word native.List.replicate
+  follows_remap labels to a b c code found rest fuel here locals s vs st within =
+      let before = here.memory in
+      let (home, is_home, found1) = bind_found (this.plan.home to) _ found in
+      let (passed, is_passed, found2) =
+        bind_found (traverse (as_word this.context this.plan) [ a, b, c ]) _ found1 in
+      let (pa, pb, pc, same_passed, is_a, is_b, is_c) =
+        traverse_three (as_word this.context this.plan) a b c passed is_passed in
+      let main = all_passed cf stack_limit [ pa, pb, pc ] then (W.call 5 ⨾ keep cf stack_limit t home) in
+      let same_code : main ≡ code =
+        ap (λ (ps : List Passed). all_passed cf stack_limit ps then (W.call 5 ⨾ keep cf stack_limit t home))
+          (sym same_passed)
+        ∙ some-injective _ _ found2 in
+      let wa = word_for this st.bytes pa in
+      let wb = word_for this st.bytes pb in
+      let wc = word_for this st.bytes pc in
+      let Words : Pointer → ℕ → ℕ → Type 0 = λ pointer size ns.
+        (IsInside this pa × IsInside this pb × IsInside this pc)
+        × (wa ≡ pointer.address) × (wb ≡ size) × (wc ≡ ns) in
+      let at : At target (Request Words before locals to) before
+            (Statement_of to (Syn.intrinsic Syn.remap_pages [ a, b, c ]) locals >>=ᵗ λ flow. pure flow) =
+        regrouped target _ _ (λ flow. pure flow) (
+          if_passes target (k_of locals to) this.context.declarations.target.has_mapping _ λ _.
+          if_found target (k_of locals to) (traverse (Meaning.read this.context locals) [ a, b, c ]) _
+            λ values read.
+              requests before locals to values λ pointer old new size ns is_values is_size is_ns.
+                let (va, vb, vc, same_values, read_a, read_b, read_c) =
+                  traverse_three (Meaning.read this.context locals) a b c values read in
+                let eq_a : va ≡ ptr pointer = cc only (sym same_values ∙ is_values) in
+                let eq_b : vb ≡ old = cc only (sym same_values ∙ is_values) in
+                let eq_c : vc ≡ new = cc only (sym same_values ∙ is_values) in
+                let fa = word_found this a pa va is_a read_a st.frame st.well_formed.has_bytes in
+                let fb = word_found this b pb vb is_b read_b st.frame st.well_formed.has_bytes in
+                let fc = word_found this c pc vc is_c read_c st.frame st.well_formed.has_bytes in
+                ((fa.0, fb.0, fc.0),
+                  pointer_word this pointer wa (passed_is_small this st.bytes pa)
+                    (subst (λ v. IsInWord this before v wa) eq_a fa.1),
+                  usize_word this old size wb (passed_is_small this st.bytes pb) is_size
+                    (subst (λ v. IsInWord this before v wb) eq_b fb.1),
+                  usize_word this new ns wc (passed_is_small this st.bytes pc) is_ns
+                    (subst (λ v. IsInWord this before v wc) eq_c fc.1))) in
+      subst (λ cd. Then labels here (Statement_of to (Syn.intrinsic Syn.remap_pages [ a, b, c ]) locals) vs rest
+          (run h wasm fuel s vs (cd then rest)))
+        same_code
+        (subst (λ tr. Then labels here tr vs rest (run h wasm fuel s vs (main then rest)))
+          (bind-pure (Statement_of to (Syn.intrinsic Syn.remap_pages [ a, b, c ]) locals))
+          (reached h wasm platform answers (Stands this scope touched t) Gives limit at
+            λ m' t' goal trace'.
+              let (pointer, size, ns, ((ia, ib, ic), is_wa, is_wb, is_wc), same_m, f, same_t, f_none, f_some) =
+                goal in
+              subst (λ m. Then labels (now_of m trace') t' vs rest (run h wasm fuel s vs (main then rest)))
+                (sym same_m)
+                (subst (λ tr. Then labels (now_of before trace') tr vs rest (run h wasm fuel s vs (main then rest)))
+                  (sym same_t)
+                  (elim (contract.remaps s.store.history s.store.memory wa wb wc (passed_is_small this st.bytes pa)
+                      (passed_is_small this st.bytes pb) (passed_is_small this st.bytes pc)) [
+                    | inl replied ↦
+                        refused st within to home is_home pa pb pc (ia, ib, ic) pointer size ns is_wa is_wb is_wc
+                          f f_none f_some trace' replied
+                    | inr (moved, received, replied, fresh, copied, zeros) ↦
+                        moves st within to home is_home pa pb pc (ia, ib, ic) pointer size ns is_wa is_wb is_wc
+                          f f_none f_some trace' moved received replied fresh copied zeros
+                  ]))))
