@@ -227,7 +227,7 @@ mod _ (Describes : Provenance → Type 0) (memory : Memory) (address : ℕ)
       let is_exposed : found.1.exposed ≡ true = grind_qf only passes in
       rest (to_block found.0)
         (subst⁻¹ (λ i. block_is is_real memory i ≡ true) is_index
-          (ap is_some_real has_block ∙ real index found.1 has_block is_exposed))
+          (ap is_some_real has_block ∙ (real index found.1 has_block).0 is_exposed))
 
   -- The pointer that a cast from this address finds has a public provenance.
   pub cast_is : P (cast_pointer address (find_block (exposes address) 0 memory))

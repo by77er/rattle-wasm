@@ -2,8 +2,12 @@
 -- from an address finds has a public provenance. MIR's first memory holds only statics, which are
 -- reachable; a new block is not exposed; and a change that keeps a block's flag and addresses keeps
 -- it. Exposing a block keeps it when the block is reachable, as a pointer that MIR holds is.
+--
+-- And no live block starts at address 0, since MIR allocates none there (`RattleMemory.Memory.allocate`)
+-- and every static has its place. So a block that isn't reachable is in the stack's shadow, far
+-- above the WebAssembly memory, and a fresh mapping below 2^32 is clear of it.
 
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌<◌
 from RattleFunction.Agreement use block_is, is_real
 from RattleFunction.Proofs.Blocks use Changes, by_equality, set_changes, unknown_block
 from RattleLanguage.Value use BlockId, Pointer
@@ -14,49 +18,56 @@ from std.Logic use inl, inr
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
+-- A live block starts past address 0.
+abbrev pub IsPlaced : Block → Type 0
+IsPlaced block = block.live ≡ true → 0 < block.addresses.start
+
 abbrev pub ExposedAreReal : Memory → Type 0
 ExposedAreReal memory =
     (id : BlockId) (block : Block)
     → get_elem? memory id ≡ some block
-    → block.exposed ≡ true
-    → is_real block ≡ true
+    → (block.exposed ≡ true → is_real block ≡ true) × IsPlaced block
 
--- One block is made or replaced, by one that is reachable if it is exposed.
+-- One block is made or replaced, by one that is reachable if it is exposed, and placed.
 pub changes_keep_real : {memory after : Memory} {id : BlockId} {new : Block}
     → Changes memory id new after
     → (new.exposed ≡ true → is_real new ≡ true)
+    → IsPlaced new
     → ExposedAreReal memory
     → ExposedAreReal after
-changes_keep_real {memory} {after} {id} {new} changes is_new real other it is_it is_exposed =
+changes_keep_real {memory} {after} {id} {new} changes is_new placed real other it is_it =
     by_equality other id
       (λ same.
         let same_block : new ≡ it =
           some-injective _ _ (sym changes.here ∙ ap (get_elem? after) (sym same) ∙ is_it) in
-        subst (λ (b : Block). is_real b ≡ true) same_block
-          (is_new (subst⁻¹ (λ (b : Block). b.exposed ≡ true) same_block is_exposed)))
+        subst (λ (b : Block). (b.exposed ≡ true → is_real b ≡ true) × IsPlaced b) same_block
+          (is_new, placed))
       λ differs. elim (changes.elsewhere other differs) [
-        | inl kept ↦ real other it (sym kept ∙ is_it) is_exposed
+        | inl kept ↦ real other it (sym kept ∙ is_it)
         | inr (_, unknown) ↦
             let same_block : unknown_block ≡ it = some-injective _ _ (sym unknown ∙ is_it) in
-            absurd (cc only (ap (λ (b : Block). b.exposed) same_block ∙ is_exposed))
+            (λ is_exposed. absurd (cc only (ap (λ (b : Block). b.exposed) same_block ∙ is_exposed)),
+              λ is_live. absurd (cc only (ap (λ (b : Block). b.live) same_block ∙ is_live)))
       ]
 
 pub set_keeps_real : (memory : Memory) (id : BlockId) (old new : Block)
     → get_elem? memory id ≡ some old
     → (new.exposed ≡ true → is_real new ≡ true)
+    → IsPlaced new
     → ExposedAreReal memory
     → ExposedAreReal (set memory id new)
-set_keeps_real memory id old new found is_new real =
-    changes_keep_real (set_changes memory id old new found) is_new real
+set_keeps_real memory id old new found is_new placed real =
+    changes_keep_real (set_changes memory id old new found) is_new placed real
 
 -- A block that a new one was added after: the new one is not exposed.
 pub fresh_keeps_real : {memory after : Memory} {id : BlockId} {new : Block}
     → Changes memory id new after
     → new.exposed ≡ false
+    → IsPlaced new
     → ExposedAreReal memory
     → ExposedAreReal after
-fresh_keeps_real changes is_fresh real =
-    changes_keep_real changes (λ is_exposed. absurd (cc only (sym is_fresh ∙ is_exposed))) real
+fresh_keeps_real changes is_fresh placed real =
+    changes_keep_real changes (λ is_exposed. absurd (cc only (sym is_fresh ∙ is_exposed))) placed real
 
 abbrev exposing : Memory → BlockId → Option Block → Memory
 exposing memory id found = elim found [
@@ -75,7 +86,8 @@ exposing_stays_real : (memory : Memory) (id : BlockId)
     → ExposedAreReal (exposing memory id found)
 exposing_stays_real _ _ _ real none _ = real
 exposing_stays_real memory id shared real (some block) is_block =
-    set_keeps_real memory id block _ is_block (λ _. ap is_some_real (sym is_block) ∙ shared) real
+    set_keeps_real memory id block _ is_block (λ _. ap is_some_real (sym is_block) ∙ shared)
+      (real id block is_block).1 real
 
 exposed_real : (memory : Memory) (found : Option BlockId)
     → ((id : BlockId) → found ≡ some id → block_is is_real memory id ≡ true)
