@@ -7,6 +7,7 @@
 -- mapping (`Maps`, `Remaps`) and system calls (`SystemCalls`), under the host's contract.
 
 
+from WasmBackend.Proof.Promoting use valid_empty
 from WasmBackend.Proof.Storage use storage_ok
 from WasmBackend.Proof.Simple use Apart, simple_is_done
 from WasmBackend.Proof.Copies use evaluates_thread_local_pointer
@@ -169,7 +170,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
         → Assigns this t depth result scope labels to (intrinsic name operands) code
     atomics scope labels to name operands command code is_command coded =
         done_by h wasm platform (answers (suc depth)) this scope touched t helps (Gives this result scope)
-          (suc depth) {labels = labels}
+          (suc depth) [] valid_empty {labels = labels}
           (atomic_done target this scope stack_limit t target_is to name operands command is_command)
           coded
 

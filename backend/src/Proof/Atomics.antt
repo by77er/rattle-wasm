@@ -5,6 +5,7 @@
 -- requests are answered as `Reaches` has them for one thread (`Alone.antt`): an atomic is a load and
 -- maybe a store, which the backend's command makes too; a fence does nothing to memory.
 
+from WasmBackend.Proof.Promoting use valid_empty
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Machine use stored
 from Rattle.x64_refinement.specs.Convention use Holds, padded, word_bytes
@@ -133,7 +134,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
               (Syn.assign to (Syn.intrinsic Syn.fence os)) locals)
           code)
         (sym empty)
-        (done_by h wasm platform answers this scope touched t helps Gives limit {labels = labels}
+        (done_by h wasm platform answers this scope touched t helps Gives limit [] valid_empty {labels = labels}
           (fence_done target this scope to) compiled)
 
   -- ---- Keeping a word that holds MIR's value: what `wait`, `wake` and `spawn` compile to

@@ -38,10 +38,11 @@ from Wasm.Step use State
 from WasmBackend.Proof.Exposed use ExposedAreReal
 from WasmBackend.Proof.Areas use Ready
 from WasmBackend.Proof.Commands use Room
-from WasmBackend.Proof.WordCode use Shows
+from WasmBackend.Proof.WordCode use Shows, ShowsIn
+from WasmBackend.Words use Promoted, inside_homes, valid
 from native.List use get_elem?
 from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
-from std.List use List
+from std.List use List, []
 from std.Option use some
 from std.Path use ◌≡◌
 
@@ -107,6 +108,10 @@ pub record Activation : Type 1 where
   -- as the module has it, so the areas are the thread locals' places in the image.
   pub start_ready : Ready setting image places start.memory start.bytes
   pub no_thread : thread ≡ 0
+  -- The homes that the body's code keeps in WebAssembly locals (`Words.Frame.promoted`).
+  pub promoted : List Promoted
+  pub promoted_valid : valid promoted ≡ true
+  pub promoted_inside : inside_homes plan.homes_end promoted ≡ true
 
 mod _ (this : Activation) where
   abbrev pub frame_pointer : ℕ
@@ -193,12 +198,23 @@ mod _ (this : Activation) where
   -- Rattle's machine has it. `seen` is MIR's history of accesses since it last synchronized, which
   -- each load and store adds to. (The parameter `touched` is where a body started; it says nothing
   -- of the state.)
-  pub record Stands (scope : Scope) (touched : List History.Access) (t : ℕ)
+  pub record StandsP (promoted : List Promoted) (scope : Scope) (touched : List History.Access) (t : ℕ)
       (memory : Memory) (locals : Locals) (s : State) : Type 0 where
     pub bytes : ℕ → ℕ
     pub well_formed : IsWellFormed this.setting memory bytes
     pub frame : IsFrame scope locals memory bytes
     pub seen : List History.Access
+    -- The state's memory shows the bytes but for the promoted homes, which its locals hold.
     pub shows :
-        Shows (scene_of (record { memory = memory; touched = seen }) bytes well_formed.has_bytes) s
+        ShowsIn promoted (scene_of (record { memory = memory; touched = seen }) bytes well_formed.has_bytes) s
     pub room : Room t s
+
+  -- With no promoted home: the memory shows every byte.
+  abbrev pub Stands : (scope : Scope) (touched : List History.Access) (t : ℕ) (memory : Memory) (locals : Locals)
+      (s : State) → Type 0
+  Stands = StandsP []
+
+  -- With the activation's promoted homes.
+  abbrev pub StandsIn : (scope : Scope) (touched : List History.Access) (t : ℕ) (memory : Memory) (locals : Locals)
+      (s : State) → Type 0
+  StandsIn = StandsP this.promoted

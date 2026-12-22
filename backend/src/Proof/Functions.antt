@@ -20,7 +20,7 @@ from RattleDenotation.Tables use builds_tables
 from RattleLanguage.Syntax use type_overflow
 from RattleTrees.Tree use ◌>>=◌
 from WasmBackend.Proof.Reaches use reaches-bind
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, true, ◌&&◌
 from RattleDenotation.Program use enter
 from RattleFunction.Processor use Setting
 from RattleLanguage.Syntax use AbortKind, stack_overflow
@@ -56,10 +56,15 @@ from RattleMini.Item use function_item
 from Wasm.Syntax use function_in, own
 from WasmBackend.Bodies use first_own
 from WasmBackend.Proof.Control use Follows
-from WasmBackend.Proof.Frame use Activation, Scope, Stands, the_frame
+from WasmBackend.Proof.Frame use Activation, Scope, Stands, StandsIn, rights_in, the_frame
+from WasmBackend.Proof.Promoting use fill_runs, indexed_of, missing_zero, view_filled
+from WasmBackend.Proof.Returning use homes_readable
+from WasmBackend.Words use Promoted, fill_code, indexed_below, inside_homes, temporaries, valid
+from WasmCompiler.Correct use then-then
+from RattleMiniProof.Invariant use Heap
 from WasmBackend.Proof.Returning use Gives
 from WasmBackend.Proof.Structure use Proves, ProvesBody
-from WasmBackend.Proof.WordCode use Helps, code_frame
+from WasmBackend.Proof.WordCode use Helps, code_frame, shows_in
 from WasmBackend.Words use Frame as CodeFrame
 from RattleDenotation.Context use Context, concrete, has_type
 from RattleDenotation.Denotation use Flow
@@ -307,15 +312,66 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
       pub env_ok : all is_some context.environment ≡ true
       pub plan : RattleMini.Frames.Plan
       pub has_plan : plan_for context mf ≡ some plan
+      -- The homes that the body keeps in locals.
+      pub promoted : List Promoted
+      pub promoted_valid : valid promoted ≡ true
+      pub promoted_inside : inside_homes plan.homes_end promoted ≡ true
+      pub promoted_indexed : indexed_below (first_temporary (length mf.parameters) + length promoted) promoted ≡ true
       pub enter_code : Code
-      pub is_enter : B.prologue cf stack_limit context plan (first_temporary (length mf.parameters))
+      pub is_enter : B.prologue cf stack_limit context plan (first_temporary (length mf.parameters) + length promoted)
           (length mf.parameters) ≡ some enter_code
       pub body_code : Code
-      pub is_body : B.run_body cf stack_limit context plan (first_temporary (length mf.parameters)) result
-          mf.body plan.homes_end 0 [] ≡ some body_code
-      pub same_locals : fw.locals ≡ B.locals_of cf stack_limit (length mf.parameters)
+      pub inner_code : Code
+      pub is_inner : B.run_body (record cf { promoted = promoted }) stack_limit context plan
+          (first_temporary (length mf.parameters) + length promoted) result mf.body plan.homes_end 0 [] ≡ some inner_code
+      pub body_is : body_code ≡ fill_code promoted then inner_code
+      pub same_locals : fw.locals ≡ B.words (length promoted + temporaries)
       pub same_body : fw.body ≡ enter_code then (body_code then one W.unreachable)
       pub same_type : fw.type ≡ B.function_type 0
+
+    -- The body that compiling chose, with the promoted homes or with none.
+    pub record Chosen (context : Context) (plan : RattleMini.Frames.Plan) (base : ℕ) (result : Concrete) (body : Body)
+        (chosen : List Promoted × Code) : Type 0 where
+      pub inner : Code
+      pub is_inner : B.run_body (record cf { promoted = chosen.0 }) stack_limit context plan (base + length chosen.0)
+          result body plan.homes_end 0 [] ≡ some inner
+      pub same_code : chosen.1 ≡ fill_code chosen.0 then inner
+      pub checks : (valid chosen.0 && inside_homes plan.homes_end chosen.0
+          && indexed_below (base + length chosen.0) chosen.0) ≡ true
+
+    pub chosen_facts : (context : Context) (plan : RattleMini.Frames.Plan) (base : ℕ) (result : Concrete) (body : Body)
+        (promoted : List Promoted) (chosen : List Promoted × Code)
+        → (valid promoted && inside_homes plan.homes_end promoted && indexed_below (base + length promoted) promoted) ≡ true
+        → B.body_for cf stack_limit context plan base result body promoted ≡ some chosen
+        → Chosen context plan base result body chosen
+    unfolding valid inside_homes indexed_below fill_code
+    chosen_facts context plan base result body promoted chosen ok found =
+        by_body (B.run_body (record cf { promoted = promoted }) stack_limit context plan (base + length promoted) result body
+          plan.homes_end 0 []) refl
+      where
+        by_body : (o : Option Code)
+            → B.run_body (record cf { promoted = promoted }) stack_limit context plan (base + length promoted) result body
+                plan.homes_end 0 [] ≡ o
+            → Chosen context plan base result body chosen
+        by_body (some code) is =
+            subst (Chosen context plan base result body) (some-injective _ _ (rw is at found))
+              (record { inner = code; is_inner = is; same_code = refl; checks = ok })
+        by_body none is =
+            let (code, is_code, last) = bind_found _ _ (rw is at found) in
+            subst (Chosen context plan base result body) (some-injective _ _ last)
+              (record { inner = code; is_inner = is_code; same_code = refl; checks = refl })
+
+    -- The homes that compiling picks are apart, in the frame, and in the function's locals.
+    pub promoted_ok : (plan : RattleMini.Frames.Plan) (count n : ℕ)
+        → (valid (B.promoted_for plan count n) && inside_homes plan.homes_end (B.promoted_for plan count n)
+            && indexed_below (first_temporary count + length (B.promoted_for plan count n)) (B.promoted_for plan count n))
+          ≡ true
+    unfolding valid inside_homes indexed_below
+    promoted_ok plan count n =
+        let found = B.candidates plan.home (first_temporary count) 0 n in
+        by_test (valid found && inside_homes plan.homes_end found && indexed_below (first_temporary count + length found) found)
+          (λ yes. rw yes yes)
+          λ no. rw no refl
 
     pub compiled_facts : (context : Context) (mf : Function) (fw : W.Function)
         → B.compiled_in cf stack_limit setting.program.declarations context mf ≡ some fw
@@ -326,9 +382,12 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
         let (result, has_result, r2) = bind_found (concrete context mf.result) _ r1 in
         let (bytes, has_size, r3) = bind_found (size setting.program.declarations result) _ r2 in
         let (plan, has_plan, r4) = bind_found (plan_for context mf) _ r3 in
-        let (enter_code, is_enter, r5) = bind_found _ _ r4 in
-        let (body_code, is_body, r6) = bind_found _ _ r5 in
+        let (chosen, is_chosen, r5) = bind_found _ _ r4 in
+        let (enter_code, is_enter, r6) = bind_found _ _ r5 in
         let is_fw = some-injective _ _ r6 in
+        let facts =
+          chosen_facts context plan (first_temporary (length mf.parameters)) result mf.body _ chosen
+            (promoted_ok plan (length mf.parameters) (length (local_types mf))) is_chosen in
         record {
           result = result;
           has_result = has_result;
@@ -337,10 +396,16 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
           env_ok = (only_if_found (all is_some context.environment) tt env_ok).0;
           plan = plan;
           has_plan = has_plan;
+          promoted = chosen.0;
+          promoted_valid = grind_qf only facts.checks;
+          promoted_inside = grind_qf only facts.checks;
+          promoted_indexed = grind_qf only facts.checks;
           enter_code = enter_code;
           is_enter = is_enter;
-          body_code = body_code;
-          is_body = is_body;
+          body_code = chosen.1;
+          inner_code = facts.inner;
+          is_inner = facts.is_inner;
+          body_is = facts.same_code;
           same_locals = ap (λ (g : W.Function). g.locals) (sym is_fw);
           same_body = ap (λ (g : W.Function). g.body) (sym is_fw);
           same_type = ap (λ (g : W.Function). g.type) (sym is_fw);
@@ -461,6 +526,9 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
             has_result_type = c.has_result ∙ ap some same_result;
             small_thread = small_thread;
             no_thread = no_thread;
+            promoted = c.promoted;
+            promoted_valid = c.promoted_valid;
+            promoted_inside = c.promoted_inside;
             stack_low = stack_low;
             image_not_null = image_not_null;
             has_tables = has_tables;
@@ -472,7 +540,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
           this_of has_room = activation_of setting image places thread planned entry has_room
 
           abbrev t : ℕ
-          t = first_temporary (length mf.parameters)
+          t = first_temporary (length mf.parameters) + length c.promoted
 
           faults_after : {m' : Now} {flow : Flow}
               → Reaches platform (answers (suc depth)) (now_of entry.start.memory trace)
@@ -504,7 +572,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
           from_after : (has_room : setting.stack.start + c.plan.size ≤ entry.pointer) {labels : ℕ → ℕ}
               {o : Outcome}
               → After h wasm platform (answers (suc depth))
-                  (Stands (this_of has_room) (outermost (this_of has_room)) touched t)
+                  (StandsIn (this_of has_room) (outermost (this_of has_room)) touched t)
                   (Gives (this_of has_room) c.result (outermost (this_of has_room))) (suc depth) labels
                   (now_of entry.start.memory trace) (Den.run_body context (local_types mf) mf.body (get_elem? arguments)) []
                   (one W.unreachable) o
@@ -545,6 +613,28 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
               → Ends platform setting image places Mir entry (run h wasm more s1 [] (c.body_code then one W.unreachable))
           after_body has_room s1 stands kept more le =
               let this = this_of has_room in
+              let hp : Heap = record { memory = entry.start.memory; touched = stands.seen } in
+              let rights = rights_in this hp in
+              let filled =
+                fill_runs h wasm (the_frame this) this.fits rights helps c.promoted stands.bytes
+                  stands.well_formed.has_bytes s1 stands.shows c.promoted_valid
+                  (homes_readable this h wasm helps c.promoted stands c.promoted_inside)
+                  (indexed_of c.promoted (first_temporary (length mf.parameters) + length c.promoted) (length s1.locals)
+                    c.promoted_indexed (omega only stands.room.fits))
+                  [] in
+              let ready : StandsIn this (outermost this) touched t entry.start.memory (get_elem? arguments) filled.state =
+                record {
+                  bytes = stands.bytes;
+                  well_formed = stands.well_formed;
+                  frame = stands.frame;
+                  seen = stands.seen;
+                  shows = shows_in c.promoted
+                    (view_filled h wasm (the_frame this) this.fits rights helps c.promoted stands.bytes
+                      stands.well_formed.has_bytes s1 filled.state stands.shows filled.same_store
+                      (filled.others 0 (missing_zero c.promoted c.promoted_valid)))
+                    filled.held;
+                  room = record { apart = stands.room.apart; fits = rw filled.same_length stands.room.fits };
+                } in
               let callees : Callees h wasm platform (answers (suc depth)) this touched t helps (Gives this c.result)
                   (suc depth) stack_limit c.result IsFor =
                 λ x f i memory' trace' store' params' g is_for entry' heard' lt.
@@ -568,13 +658,20 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
                       stack_limit c.result target_is pointer ty body;
                 ends = stops;
               } in
-              from_after has_room
-                (body_ok h wasm platform (answers (suc depth)) this touched t helps (Gives this c.result) (suc depth)
-                  stack_limit c.result leaves mf.body (outermost this) c.plan.homes_end 0 [] (λ _. 0) c.body_code
-                  (λ _ _ never. absurd (cc only never)) (omega only) c.is_body (one W.unreachable) more
-                  (now_of entry.start.memory trace) (get_elem? arguments) s1 [] stands
-                  (heard_after {trace = trace} {trace' = trace} {s = record { store = store; locals = [] }} {s' = s1} kept refl heard)
-                  le)
+              rw (c.body_is, then-then (fill_code c.promoted) c.inner_code (one W.unreachable)) (
+                elim (filled.leads.goes (c.inner_code then one W.unreachable) more) [
+                  | inl ran_out ↦ subst (Ends platform setting image places Mir entry) (sym ran_out.1) A.runs_out
+                  | inr (more2, le2, at) ↦
+                      subst (Ends platform setting image places Mir entry) (sym at)
+                        (from_after has_room
+                          (body_ok h wasm platform (answers (suc depth)) this touched t helps (Gives this c.result) (suc depth)
+                            stack_limit c.result leaves mf.body (outermost this) c.plan.homes_end 0 [] (λ _. 0) c.inner_code
+                            (λ _ _ never. absurd (cc only never)) (omega only) c.is_inner (one W.unreachable) more2
+                            (now_of entry.start.memory trace) (get_elem? arguments) filled.state [] ready
+                            (heard_after {trace = trace} {trace' = trace} {s = record { store = store; locals = [] }}
+                              {s' = filled.state} (filled.leads.keeps ∙ kept) refl heard)
+                            (omega only (le2, le))))
+                ])
 
           at_reserve : Mir (now_of memory trace) (aborted stack_overflow)
           unfolding answers_at

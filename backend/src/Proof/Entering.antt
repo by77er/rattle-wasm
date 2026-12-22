@@ -13,7 +13,7 @@ from Wasm.Syntax use Code, Module, done, i32_of, i64_of, ◌then◌, ◌⨾◌
 from WasmBackend.Bodies use overflows, trap_host
 from WasmBackend.Bodies use stops as stopping_code
 use WasmBackend.Bodies as B
-from WasmBackend.Words use number_code
+from WasmBackend.Words use Promoted, inside_homes, number_code, valid
 from WasmBackend.Words use frame_pointer as fp_local
 from WasmBackend.Proof.Runs use Leads, after_it, begins, if_performs, label_end, leads_done, leads_if, leads_straight, leads_then
 from WasmCompiler.Correct use then-done
@@ -182,6 +182,9 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ) where
     pub has_result_type : concrete context f.result ≡ some (result_of i)
     pub small_thread : thread < 2 ^ 64
     pub no_thread : thread ≡ 0
+    pub promoted : List Promoted
+    pub promoted_valid : valid promoted ≡ true
+    pub promoted_inside : inside_homes plan.homes_end promoted ≡ true
     pub stack_low : end_of setting.stack < 2 ^ 32
     pub image_not_null : 0 < image
     pub static_address : (id : RattleLanguage.Syntax.StaticId) (address : ℕ)
@@ -249,6 +252,9 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ) where
           subst⁻¹ (λ m. Ready setting image places m entry.start.bytes) entry.same_memory
             entry.locals_ready;
       no_thread = planned.no_thread;
+      promoted = planned.promoted;
+      promoted_valid = planned.promoted_valid;
+      promoted_inside = planned.promoted_inside;
     }
 
 -- ---- The frame before the prologue's stores

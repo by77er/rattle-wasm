@@ -98,7 +98,7 @@ from native.List use length-drop, length-take
 use RattleDenotation.Denotation as Den
 use WasmBackend.Bodies as B
 from WasmBackend.Bodies use call_statement, function_call
-from WasmBackend.Proof.Structure use Proves
+from WasmBackend.Proof.Structure use ProvesQ
 from RattleDenotation.Context use concrete
 from RattleLanguage.Options use bind, only_if
 from RattleLanguage.Proofs.Options use bind_found, only_if_found
@@ -550,7 +550,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   -- ---- The call statement
 
   pub calls_ok : Calling → Callees → (to : ℕ) (name : FunctionRef) (arguments : List Operand)
-      → Proves h wasm platform answers this touched t Gives limit stack_limit result (call to name arguments)
+      → ProvesQ h wasm platform answers this touched t Gives limit stack_limit result [] (call to name arguments)
   unfolding B.run_statement function_call
   calls_ok calling callees to name arguments scope top depth exits labels code matches at_top found rest
         fuel before locals s vs st heard within =

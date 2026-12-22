@@ -37,7 +37,7 @@ from WasmBackend.Proof.Statements use from_some
 from WasmBackend.Proof.WordCode use Helps, Shows
 from WasmBackend.Words use Frame as CodeFrame, command_code
 from WasmCompiler.Straight use Goes, goes_within
-from native.List use get_elem?, length, replicate, take
+from native.List use get_elem?, length, length-replicate, replicate, take
 from Rattle.assembler.specs.Machine use load
 from RattleMini.Frames use result_depth
 from RattleMiniProof.Control.Entering.Slots use same_count
@@ -93,11 +93,12 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
   abbrev pub count : ℕ
   count = length planned.f.parameters
 
+  -- The promoted homes' locals come first, then the temporaries.
   abbrev pub t : ℕ
-  t = first_temporary count
+  t = first_temporary count + length planned.promoted
 
   abbrev pub locals0 : List W.Value
-  locals0 = params ++ map zero_of (B.locals_of cf stack_limit count)
+  locals0 = params ++ map zero_of (B.words (length planned.promoted + 3))
 
   abbrev pub s0 : State
   s0 = record { store = store; locals = locals0 }
@@ -124,15 +125,16 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
         then (W.local_get result_local ⨾ W.store W.i64 W.bits64 0 ⨾ W.done))
       then (keep_arguments cf stack_limit planned.context planned.plan t 0 (in_arguments count) then cmd)
 
-  length_locals : length locals0 ≡ 2 + 6 + 3
+  length_locals : length locals0 ≡ 2 + 6 + (length planned.promoted + 3)
   unfolding native.List.replicate
   length_locals =
       rw entry.has_params (
         length_append (i64_of entry.pointer ∷ i64_of entry.result ∷ map i64_of (take 6 (entry.words ++ replicate 6 0)))
-          (map zero_of (B.locals_of cf stack_limit count))
+          (map zero_of (B.words (length planned.promoted + 3)))
         ∙ omega only (slots_length 0 6 6 entry.words (omega only),
             CallSiteLengths.length_map i64_of (take 6 (entry.words ++ replicate 6 0)),
-            CallSiteLengths.length_map zero_of (B.locals_of cf stack_limit count)))
+            CallSiteLengths.length_map zero_of (B.words (length planned.promoted + 3)),
+            length-replicate (length planned.promoted + 3) (W.int W.i64)))
 
   passes : (has_room : setting.stack.start + planned.plan.size ≤ entry.pointer)
       → (receive : RattleMini.Words.Command) (cmd : Code)

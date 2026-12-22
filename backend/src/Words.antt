@@ -8,7 +8,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌
 from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
 from Rattle.assembler.specs.Machine use byte_count
-from native.Bool use eqb, leb
+from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from RattleLanguage.Options use ◌>>=◌
 from RattleMini.Item use Item, Places
@@ -158,6 +158,17 @@ apart_all p (q ∷ rest) =
 unfoldable pub valid : List Promoted → Bool
 valid [] = true
 valid (p ∷ rest) = not (eqb p.index 0) && apart_all p rest && valid rest
+
+-- Each home is among the frame's homes, below its first 64 bytes (`RattleMini.Frames.first_home`).
+unfoldable pub inside_homes : ℕ → List Promoted → Bool
+inside_homes _ [] = true
+inside_homes homes_end (p ∷ rest) =
+    leb (64 + byte_count p.width) p.depth && leb p.depth homes_end && inside_homes homes_end rest
+
+-- Every promoted home's local is below `count`.
+unfoldable pub indexed_below : ℕ → List Promoted → Bool
+indexed_below _ [] = true
+indexed_below count (p ∷ rest) = ltb p.index count && indexed_below count rest
 
 -- Only an address `below` the frame pointer is known apart from the promoted homes.
 abbrev pub access : List Promoted → Word → Width → Access

@@ -78,7 +78,7 @@ from WasmBackend.Proof.Stack use
     readable_was_private, shrunk_formed
 from WasmBackend.Proof.Statements use from_some
 from WasmBackend.Proof.Steps use gives_word
-from WasmBackend.Proof.Structure use Proves, ProvesBody, cframe
+from WasmBackend.Proof.Structure use ProvesQ, ProvesBodyQ, cframeQ
 from WasmBackend.Proof.WordCode use Helps, Shows, code_frame
 from WasmBackend.Words use command_code
 from WasmCompiler.Correct use then-then
@@ -490,13 +490,13 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   -- in a scope that has the block; MIR allocates it there, writes the local, runs the body and frees
   -- it.
   pub storage_ok : (pointer : ℕ) (ty : Ty) (body : Body)
-      → ProvesBody h wasm platform answers this touched t (Gives this result) limit stack_limit result
+      → ProvesBodyQ h wasm platform answers this touched t (Gives this result) limit stack_limit result []
           body
-      → Proves h wasm platform answers this touched t (Gives this result) limit stack_limit result
+      → ProvesQ h wasm platform answers this touched t (Gives this result) limit stack_limit result []
           (with_storage pointer ty body)
   unfolding run_statement B.begin_storage
   storage_ok pointer ty body body_ok scope top depth exits labels code matches at_top found =
-      let c = cframe h wasm platform answers this touched t (Gives this result) limit stack_limit result in
+      let c = cframeQ h wasm platform answers this touched t (Gives this result) limit stack_limit result [] in
       let declarations = this.context.declarations in
       let (begun, is_begun, r1) =
         bind_found (B.begin_storage c stack_limit this.context this.plan t pointer ty top) _ found in

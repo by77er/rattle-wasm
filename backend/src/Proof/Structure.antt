@@ -22,7 +22,6 @@ from Rattle.assembler.specs.Machine use bit
 from RattleMiniProof.Control.Tests use HasBits, tests_keys
 from RattleMiniProof.Machine.Scene use Is
 from WasmBackend.Proof.Assigning use Poised, scene_in, view_of
-from WasmBackend.Proof.Commands use Pushes, words_run
 from WasmBackend.Proof.Runs use Leads
 from WasmBackend.Proof.Tests use bits_found
 from Wasm.Syntax use i64_of
@@ -55,14 +54,16 @@ from WasmBackend.Proof.HostHistory use Heard
 from WasmBackend.Proof.Control use
     After, Follows, Matches, prefixed, returns, stops, aborting_ok, block_ok, exit_ok, loop_ok, matches_inside, matches_under,
     may_fault, nothing_ok, reserve_ok, sequence, spent, unreachable_ok
-from WasmBackend.Proof.Frame use Activation, Scope, Stands, rights_in, the_frame
+from WasmBackend.Proof.Frame use Activation, Scope, StandsIn, StandsP, rights_in, the_frame
 from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers, ends, reaches-bind, faults, faults-bind, runs_out
 from WasmBackend.Proof.Statements use cond_ok, decides_here, done_by, from_some
 from WasmBackend.Proof.Assigning use IsDoneBy
 from RattleMini.Simple use simple
 from WasmBackend.Proof.Simple use Apart, simple_is_done
 from RattleMini.Words use Command
-from WasmBackend.Proof.WordCode use Helps, code_frame
+from WasmBackend.Proof.WordCode use Helps, code_frame_in, held_in, view_in
+from WasmBackend.Proof.Promoting use PushesIn, held_kept_in, words_run_in
+from WasmBackend.Words use Promoted, guarded
 from WasmCompiler.Compile use under
 from native.Bool use eqb, ltb
 from native.List use get_elem?
@@ -70,7 +71,13 @@ from std.Bool use Bool, false, true
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
-from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Code that is there only with no promoted home.
+pub guarded_empty : (promoted : List Promoted) {x : Option Code} {code : Code} → guarded promoted x ≡ some code
+    → promoted ≡ []
+guarded_empty [] _ = refl
+guarded_empty (_ ∷ _) never = absurd (cc only never)
 
 -- The statements whose code this module proves.
 abbrev pub IsControl : Statement → Bool
@@ -88,34 +95,47 @@ IsControl _ = false
 
 mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation) (touched : List History.Access)
     (t : ℕ) (Gives : Scope this → Memory → Value → State → Stack → Type 0) (limit : ℕ) (stack_limit : ℕ) (result : Concrete) where
+  -- With these promoted homes.
+  abbrev pub FitsQ : List Promoted → Scope this → Memory → Locals → State → Type 0
+  FitsQ promoted scope = StandsP this promoted scope touched t
+
   abbrev pub Fits : Scope this → Memory → Locals → State → Type 0
-  Fits scope = Stands this scope touched t
+  Fits = FitsQ this.promoted
+
+  abbrev pub cframeQ : List Promoted → WasmBackend.Words.Frame
+  cframeQ promoted = code_frame_in promoted (the_frame this)
 
   abbrev pub cframe : WasmBackend.Words.Frame
-  cframe = code_frame (the_frame this)
+  cframe = cframeQ this.promoted
 
-  abbrev pub Proves : Statement → Type 0
-  Proves statement =
+  abbrev pub ProvesQ : List Promoted → Statement → Type 0
+  ProvesQ promoted statement =
       (scope : Scope this) (top depth : ℕ) (exits : List ℕ) (labels : ℕ → ℕ) (code : Code)
       → Matches labels depth exits
       → scope.top ≤ top
-      → run_statement cframe stack_limit this.context this.plan t result statement top depth exits
+      → run_statement (cframeQ promoted) stack_limit this.context this.plan t result statement top depth exits
           ≡ some code
-      → Follows h wasm platform answers (Fits scope) (Gives scope) limit labels
+      → Follows h wasm platform answers (FitsQ promoted scope) (Gives scope) limit labels
           (λ locals. Den.run_statement this.context (local_types this.f) statement locals) code
 
-  abbrev pub ProvesBody : Body → Type 0
-  ProvesBody body =
+  abbrev pub Proves : Statement → Type 0
+  Proves = ProvesQ this.promoted
+
+  abbrev pub ProvesBodyQ : List Promoted → Body → Type 0
+  ProvesBodyQ promoted body =
       (scope : Scope this) (top depth : ℕ) (exits : List ℕ) (labels : ℕ → ℕ) (code : Code)
       → Matches labels depth exits
       → scope.top ≤ top
-      → run_body cframe stack_limit this.context this.plan t result body top depth exits ≡ some code
-      → Follows h wasm platform answers (Fits scope) (Gives scope) limit labels
+      → run_body (cframeQ promoted) stack_limit this.context this.plan t result body top depth exits ≡ some code
+      → Follows h wasm platform answers (FitsQ promoted scope) (Gives scope) limit labels
           (λ locals. Den.run_body this.context (local_types this.f) body locals) code
 
+  abbrev pub ProvesBody : Body → Type 0
+  ProvesBody = ProvesBodyQ this.promoted
+
   -- The frame as `Assigning` sees it.
-  abbrev pub poised : {scope : Scope this} {before : Memory} {locals : Locals} {s : State}
-      → (st : Stands this scope touched t before locals s)
+  abbrev pub poised : {promoted : List Promoted} {scope : Scope this} {before : Memory} {locals : Locals} {s : State}
+      → (st : StandsP this promoted scope touched t before locals s)
       → Poised this scope locals (record { memory = before; touched = touched }) st.bytes
   poised st = record { frame = st.frame; well_formed = st.well_formed }
 
@@ -129,7 +149,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       → run_arms cframe stack_limit this.context this.plan t result arms is_long bits top depth exits
           ≡ some code
       → (rest : Code) (fuel : ℕ) (before : Now) (locals : Locals) (s : State) (vs : Stack)
-      → (st : Stands this scope touched t before.memory locals s) (n : ℕ)
+      → (st : StandsIn this scope touched t before.memory locals s) (n : ℕ)
       → HasBits (scene_in (view_of (poised st))) is_long bits n
       → Heard platform before s
       → fuel ≤ limit
@@ -145,14 +165,15 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         → IsDoneBy platform.target this scope
             (λ locals. Den.run_statement this.context (local_types this.f) statement locals) command
     -- The assignments that have code of their own.
+    -- These three have code only with no promoted home.
     pub specials : (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (rvalue : Rvalue) (code : Code)
-        → B.special cframe stack_limit this.context this.plan t to rvalue ≡ some code
-        → Follows h wasm platform answers (Fits scope) (Gives scope) limit labels
+        → B.special (cframeQ []) stack_limit this.context this.plan t to rvalue ≡ some code
+        → Follows h wasm platform answers (FitsQ [] scope) (Gives scope) limit labels
             (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
-    pub calls : (to : ℕ) (name : FunctionRef) (arguments : List Operand) → Proves (call to name arguments)
+    pub calls : (to : ℕ) (name : FunctionRef) (arguments : List Operand) → ProvesQ [] (call to name arguments)
     pub returns : (a : Operand) → Proves (return a)
     pub storage : (pointer : ℕ) (ty : Ty) (body : Body)
-        → ProvesBody body → Proves (with_storage pointer ty body)
+        → ProvesBodyQ [] body → ProvesQ [] (with_storage pointer ty body)
     -- The hosts that stop the program: the call traps, or gives back and `unreachable` traps.
     pub ends : (kind : AbortKind) (rest : Code) (fuel : ℕ) (s : State) (vs : Stack)
         → Spent (run h wasm fuel s vs (stopping_code (trap_host kind) then rest))
@@ -176,6 +197,60 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
 
   abbrev PB : Body → Type 0
   PB = ProvesBody h wasm platform answers this touched t Gives limit stack_limit result
+
+  abbrev PQ : List Promoted → Statement → Type 0
+  PQ = ProvesQ h wasm platform answers this touched t Gives limit stack_limit result
+
+  abbrev PBQ : List Promoted → Body → Type 0
+  PBQ = ProvesBodyQ h wasm platform answers this touched t Gives limit stack_limit result
+
+  abbrev FQ : List Promoted → Scope this → (ℕ → ℕ) → (Locals → Computation) → Code → Type 0
+  FQ promoted scope =
+      Follows h wasm platform answers (FitsQ h wasm platform answers this touched t Gives limit stack_limit result promoted scope)
+        (Gives scope) limit
+
+  abbrev cfQ : List Promoted → WasmBackend.Words.Frame
+  cfQ promoted = code_frame_in promoted (the_frame this)
+
+  -- A statement whose code is there only with no promoted home.
+  from_empty : (statement : Statement)
+      → ((promoted : List Promoted) (top depth : ℕ) (exits : List ℕ) (code : Code)
+          → run_statement (cfQ promoted) stack_limit this.context this.plan t result statement top depth exits ≡ some code
+          → promoted ≡ [])
+      → PQ [] statement → P statement
+  from_empty statement empty proves scope top depth exits labels code matches at_top found =
+      subst (λ promoted.
+          run_statement (cfQ promoted) stack_limit this.context this.plan t result statement top depth exits ≡ some code
+          → FQ promoted scope labels (λ locals. Den.run_statement this.context (local_types this.f) statement locals) code)
+        (sym (empty this.promoted top depth exits code found))
+        (proves scope top depth exits labels code matches at_top) found
+
+  call_empty : (to : ℕ) (name : FunctionRef) (arguments : List Operand) (promoted : List Promoted)
+      (top depth : ℕ) (exits : List ℕ) (code : Code)
+      → run_statement (cfQ promoted) stack_limit this.context this.plan t result (call to name arguments) top depth exits
+          ≡ some code
+      → promoted ≡ []
+  unfolding run_statement
+  call_empty to name arguments promoted _ _ _ _ found = guarded_empty promoted found
+
+  storage_empty : (pointer : ℕ) (ty : Ty) (body : Body) (promoted : List Promoted)
+      (top depth : ℕ) (exits : List ℕ) (code : Code)
+      → run_statement (cfQ promoted) stack_limit this.context this.plan t result (with_storage pointer ty body) top depth exits
+          ≡ some code
+      → promoted ≡ []
+  unfolding run_statement
+  storage_empty pointer ty body promoted _ _ _ _ found = guarded_empty promoted found
+
+  storage_case : (pointer : ℕ) (ty : Ty) (body : Body) → PB body → P (with_storage pointer ty body)
+  storage_case pointer ty body inner scope top depth exits labels code matches at_top found =
+      subst (λ promoted. PBQ promoted body
+          → run_statement (cfQ promoted) stack_limit this.context this.plan t result (with_storage pointer ty body) top depth
+              exits ≡ some code
+          → FQ promoted scope labels
+              (λ locals. Den.run_statement this.context (local_types this.f) (with_storage pointer ty body) locals) code)
+        (sym (storage_empty pointer ty body this.promoted top depth exits code found))
+        (λ inner' found'. leaves.storage pointer ty body inner' scope top depth exits labels code matches at_top found')
+        inner found
 
   abbrev F : Scope this → (ℕ → ℕ) → (Locals → Computation) → Code → Type 0
   F scope = Follows h wasm platform answers (Fits h wasm platform answers this touched t Gives limit stack_limit result scope) (Gives scope) limit
@@ -273,7 +348,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       subst (F scope labels
           (λ locals. Den.run_statement this.context (local_types this.f) (Statement.cond condition on_true on_false) locals))
         (some-injective _ _ is_all)
-        (cond_ok h wasm platform answers this scope touched t helps (Gives scope) limit {labels = labels} condition on_true
+        (cond_ok h wasm platform answers this scope touched t helps (Gives scope) limit this.promoted this.promoted_valid {labels = labels} condition on_true
           on_false is_test is_code
           (yes_ok scope top (suc depth) exits _ when_yes inside at_top is_yes)
           (no_ok scope top (suc depth) exits _ when_no inside at_top is_no))
@@ -291,18 +366,19 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   -- The code of a word that has the value `bit b` pushes it.
   pushes_bit : {scope : Scope this} {before : Memory} {locals : Locals} {s : State} {vs : Stack}
       {w : Word} {code : Code} {b : Bool}
-      → (st : Stands this scope touched t before locals s)
+      → (st : StandsIn this scope touched t before locals s)
       → word_code (cframe h wasm platform answers this touched t Gives limit stack_limit result) w ≡ some code
       → Is (scene_in (view_of (poised h wasm platform answers this touched t Gives limit stack_limit result st))) w (bit b)
       → Leads h wasm s vs code s (i64_of (bit b) ∷ vs)
   pushes_bit {before = before} {s = s} {vs = vs} {w = w} st is_code is_word =
       let rights = rights_in this (record { memory = before; touched = touched }) in
       let pushes =
-        from_some {P = Pushes h wasm (the_frame this) this.fits rights helps w}
-          (word_code (code_frame (the_frame this)) w) is_code
-          (words_run h wasm (the_frame this) this.fits rights helps w) in
+        from_some {P = PushesIn h wasm (the_frame this) this.fits rights helps this.promoted w}
+          (word_code (code_frame_in this.promoted (the_frame this)) w) is_code
+          (words_run_in h wasm (the_frame this) this.fits rights helps this.promoted w) in
       rw (← is_word.has_value)
-        (pushes st.bytes st.well_formed.has_bytes s st.shows is_word.can_compute vs)
+        (pushes st.bytes st.well_formed.has_bytes s (view_in this.promoted st.shows)
+          (held_kept_in this.promoted refl refl (held_in this.promoted st.shows)) is_word.can_compute vs)
 
   arm_case : (keys : List ℕ) (body : Body) (others : Arms) → PB body → PA others
       → PA (arm keys body others)
@@ -318,7 +394,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           (Gives scope) limit labels before (Den.run_arms this.context (local_types this.f) (arm keys body others) n locals)
           vs rest (run h wasm fuel s vs (all then rest)))
         (some-injective _ _ is_all)
-        (decides_here h wasm platform answers this scope touched t helps (Gives scope) limit {labels = labels} rest fuel
+        (decides_here h wasm platform answers this scope touched t helps (Gives scope) limit this.promoted this.promoted_valid {labels = labels} rest fuel
           (is_some (find (eqb n) keys)) within
           (pushes_bit st is_test (tests_keys is_long has keys))
           (λ fuel' within'. body_ok scope top (suc depth) exits _ when_yes inside at_top is_yes done fuel' before
@@ -366,7 +442,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   simply_case scope labels statement code found =
       let (command, is_simple, is_code) =
         bind_found (simple this.context this.plan this.places statement) _ found in
-      done_by h wasm platform answers this scope touched t helps (Gives scope) limit {labels = labels}
+      done_by h wasm platform answers this scope touched t helps (Gives scope) limit this.promoted this.promoted_valid {labels = labels}
         (leaves.simple_done scope statement command is_simple) is_code
 
   assign_case : (to : ℕ) (rvalue : Rvalue) → P (assign to rvalue)
@@ -380,17 +456,25 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
               this.context this.plan t (assign to rvalue) ≡ o
           → B.either (cframe h wasm platform answers this touched t Gives limit stack_limit result) stack_limit
               this.context this.plan t o
-              (λ _. B.special (cframe h wasm platform answers this touched t Gives limit stack_limit result) stack_limit
-                this.context this.plan t to rvalue)
+              (λ _. guarded this.promoted
+                (B.special (cframe h wasm platform answers this touched t Gives limit stack_limit result) stack_limit
+                  this.context this.plan t to rvalue))
             ≡ some code
           → F scope labels
               (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
       by_simply (some c) is is_code = simply_case scope labels (assign to rvalue) code (is ∙ is_code)
-      by_simply none _ is_code = leaves.specials scope labels to rvalue code is_code
+      by_simply none _ is_code =
+          subst (λ promoted.
+              guarded promoted (B.special (cfQ promoted) stack_limit this.context this.plan t to rvalue) ≡ some code
+              → FQ promoted scope labels
+                  (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code)
+            (sym (guarded_empty this.promoted is_code))
+            (λ found. leaves.specials scope labels to rvalue code found) is_code
   leaf_case : (statement : Statement) → IsControl statement ≡ false → P statement
   unfolding run_statement
   leaf_case (assign to rvalue) _ = assign_case to rvalue
-  leaf_case (call to name arguments) _ = leaves.calls to name arguments
+  leaf_case (call to name arguments) _ =
+      from_empty (call to name arguments) (call_empty to name arguments) (leaves.calls to name arguments)
   leaf_case (return a) _ = leaves.returns a
   leaf_case (Statement.cond _ _ _) never = absurd (cc only never)
   leaf_case (switch _ _) never = absurd (cc only never)
@@ -453,7 +537,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
     statement_ok unreachable = unreachable_case
     statement_ok (with_witness table trait terms variables body) =
         witness_case table trait terms variables body
-    statement_ok (with_storage pointer ty body) = leaves.storage pointer ty body (body_ok body)
+    statement_ok (with_storage pointer ty body) = storage_case pointer ty body (body_ok body)
     statement_ok statement = leaf_case statement refl
 
     pub body_ok : (body : Body) → PB body
