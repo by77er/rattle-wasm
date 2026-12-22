@@ -5,14 +5,16 @@
 //! (`compiler/backend/build/src/rewrites.rt`, `whole_program`, `as_one` and `defined`, and
 //! `optimize.rt`, `apply`; Apache-2.0, Anthropic PBC), with no profile, no plain atomics and no
 //! instances for pointers. One run of `mir_optimizer::rewrite_by` (`IsRewrite`), which
-//! `apply::apply` joins to the crates (`Applies`). The other passes of that build (recursion,
-//! folding statics, pruning) don't run.
+//! `apply::apply` joins to the crates (`Applies`); then, as that build does, recursion turned into
+//! loops (`recur.rt`'s `crates`, copied here: `IsPassedOver`), loads of statics folded
+//! (`static_loads::fold_loads`: `AreFolded`) and what `main` can't reach pruned
+//! (`pruning::prune_from`: `PrunesFrom`). With no copies exposed, there is nothing to hollow.
 
 use apply::Misfit;
 use base::ItemId;
 use codegen::{Named, Unit};
 use limits::CompilationConfig;
-use mir::PackedFunction;
+use mir::{PackedDeclaration, PackedFunction};
 use mir_library::{Bodies, Declared, Defined, Hint, Library, Source};
 use mir_optimizer::{Budget, Outgrown};
 use pool::Pool;
@@ -24,6 +26,7 @@ pub fn whole(
     crates: &[Unit],
     hints: &[Bodies],
     limits: CompilationConfig,
+    main: ItemId,
     pool: &Pool,
 ) -> Result<(Vec<Unit>, usize), String> {
     let hints = Library::of_functions(hints, limits);
@@ -43,12 +46,44 @@ pub fn whole(
     }
     let changed = run.changed().len();
     let runs = [run];
-    match apply::apply(crates, &runs, limits) {
-        Ok(applied) => Ok((applied, changed)),
-        Err(Misfit::Stale(id)) => Err(format!("error: a stale rewrite of {}", id.to_bits())),
-        Err(Misfit::SameId(id)) => Err(format!("error: two items have the id {}", id.to_bits())),
-        Err(Misfit::OtherLimits) => Err(String::from("error: the run had other limits")),
+    let applied = match apply::apply(crates, &runs, limits) {
+        Ok(applied) => applied,
+        Err(Misfit::Stale(id)) => return Err(format!("error: a stale rewrite of {}", id.to_bits())),
+        Err(Misfit::SameId(id)) => return Err(format!("error: two items have the id {}", id.to_bits())),
+        Err(Misfit::OtherLimits) => return Err(String::from("error: the run had other limits")),
+    };
+    let recurred = recurred(&applied, pool);
+    let folded = static_loads::fold_loads(&recurred, pool);
+    match pruning::prune_from(&folded, main, Vec::new(), pool) {
+        Ok(kept) => Ok((kept, changed)),
+        Err(same) => Err(format!("error: two items have the id {}", same.0.to_bits())),
     }
+}
+
+fn recurred(units: &[Unit], pool: &Pool) -> Vec<Unit> {
+    let mut all = Vec::with_capacity(units.len());
+    for it in units {
+        all.push(Unit::new(recurred_functions(it.functions(), pool), copies(it.declarations())));
+    }
+    all
+}
+
+fn recurred_functions(functions: &[Named<PackedFunction>], pool: &Pool) -> Vec<Named<PackedFunction>> {
+    pool.map(functions, |named: &Named<PackedFunction>| -> Named<PackedFunction> {
+        let (id, name) = (named.id(), named.name().clone());
+        match recursion::recur(id, &named.item().get()) {
+            Some(turned) => Named::new(id, name, turned),
+            None => Named::new(id, name, named.item().clone()),
+        }
+    })
+}
+
+fn copies(declarations: &[Named<PackedDeclaration>]) -> Vec<Named<PackedDeclaration>> {
+    let mut all = Vec::with_capacity(declarations.len());
+    for it in declarations {
+        all.push(Named::new(it.id(), it.name().clone(), it.item().clone()));
+    }
+    all
 }
 
 fn as_one(units: &[Unit], hints: &Library<'_>, pool: &Pool) -> Bodies {

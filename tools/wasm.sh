@@ -19,9 +19,10 @@ step() { echo "$name: $* ($SECONDS s)" >&2; }
 
 step "MIR"
 "$here/tools/mir.sh" "$name" "$file" "$out/whole.mir" > mir.log 2>&1 || { cat mir.log >&2; exit 1; }
-# OPTIMIZE=1 runs Rattle's MIR optimizer over the whole program first (`listing optimize`), and the
-# backend compiles what it gives. `Proof.PlatformOptimized` then carries the claim of the crates as
-# written over to the module, given that the optimizer's run and `apply` ensure what they say.
+# OPTIMIZE=1 runs Rattle's O3 passes over the whole program first (`listing optimize`: the MIR
+# optimizer, recursion into loops, folding loads of statics, pruning), and the backend compiles
+# what they give. `Proof.PlatformOptimized` then carries the claim of the crates as written over to
+# the module, given that the passes ensure what they say (its header names them).
 if [ "${OPTIMIZE:-0}" = 1 ]; then
   step "optimizing"
   mv whole.mir written.mir
