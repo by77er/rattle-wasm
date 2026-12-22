@@ -49,9 +49,9 @@ from WasmBackend.Proof.Frame use
 from WasmBackend.Proof.Homes use
     IsScratch, frame_is_writable, home_address, home_facts, is_ordered, is_unreachable, with_value
 from WasmBackend.Proof.Moves use
-    At, Computation, along, arrives, faulting, if_found, if_passes, no_action, reached, regrouped, stepping, unless_fault
+    At, Computation, along, arrives, faulting, wait_misuses, if_found, if_passes, no_action, reached, regrouped, stepping, unless_fault
 from WasmBackend.Proof.Alone use futex_word
-from WasmBackend.Proof.Reaches use Answers, fence_step, spawn_step, wait_misuses, wait_step, wake_step
+from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers, fence_step, spawn_step, wait_step, wake_step
 from WasmBackend.Proof.Reading use is_for_x86
 from WasmBackend.Proof.Returned use keeps_word, stored_has_bytes, stored_in, stored_same
 from WasmBackend.Proof.Runs use Leads, leads_straight, leads_then
@@ -97,14 +97,17 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) where
                   (next changed hp (same_rights this hp)
                     (is_owed now to home skip unit changed is_home written (writes_unit now home)))))))
 
-mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : Activation)
+mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation)
     (scope : Scope this) (touched : List History.Access) (t : ℕ) (helps : Helps h wasm)
     (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) (stack_limit : ℕ) where
+  abbrev target : Target
+  target = platform.target
+
   abbrev cf : WasmBackend.Words.Frame
   cf = code_frame (the_frame this)
 
-  abbrev Then : (labels : ℕ → ℕ) → Memory → Computation → Stack → Code → Outcome → Type 0
-  Then = After h wasm target answers (Stands this scope touched t) Gives limit
+  abbrev Then : (labels : ℕ → ℕ) → Now → Computation → Stack → Code → Outcome → Type 0
+  Then = After h wasm platform answers (Stands this scope touched t) Gives limit
 
   fence_code : (to : ℕ) (operands : List Operand) (code : Code)
       → B.special cf stack_limit this.context this.plan t to (Syn.intrinsic Syn.fence operands) ≡ some code
@@ -115,7 +118,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
 
   pub follows_fence : (labels : ℕ → ℕ) (to : ℕ) (operands : List Operand) (code : Code)
       → B.special cf stack_limit this.context this.plan t to (Syn.intrinsic Syn.fence operands) ≡ some code
-      → Follows h wasm target answers (Stands this scope touched t) Gives limit labels
+      → Follows h wasm platform answers (Stands this scope touched t) Gives limit labels
           (λ locals.
             Den.run_statement this.context (local_types this.f)
               (Syn.assign to (Syn.intrinsic Syn.fence operands)) locals)
@@ -123,13 +126,13 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
   follows_fence labels to operands code found =
       let (empty, compiled) = fence_code to operands code found in
       subst
-        (λ os. Follows h wasm target answers (Stands this scope touched t) Gives limit labels
+        (λ os. Follows h wasm platform answers (Stands this scope touched t) Gives limit labels
           (λ locals.
             Den.run_statement this.context (local_types this.f)
               (Syn.assign to (Syn.intrinsic Syn.fence os)) locals)
           code)
         (sym empty)
-        (done_by h wasm target answers this scope touched t helps Gives limit {labels = labels}
+        (done_by h wasm platform answers this scope touched t helps Gives limit {labels = labels}
           (fence_done target this scope to) compiled)
 
   -- ---- Keeping a word that holds MIR's value: what `wait`, `wake` and `spawn` compile to
@@ -272,27 +275,28 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
       → value_size this.context.declarations value ≤ 8
       → ((locals : Locals) (before : Memory)
           → At target (KeepGoal before locals to value) before (tree locals >>= λ flow. pure flow))
-      → Follows h wasm target answers (Stands this scope touched t) Gives limit labels tree
+      → Follows h wasm platform answers (Stands this scope touched t) Gives limit labels tree
           (number_code word then keep cf stack_limit t home)
   unfolding Wasm.Interpreter.compute
-  keeps_follows labels tree to home value word is_home holds small moves rest fuel before locals s vs st
+  keeps_follows labels tree to home value word is_home holds small moves rest fuel here locals s vs st
         within =
-      subst (λ tr. Then labels before tr vs rest (run h wasm fuel s vs ((number_code word then keep cf stack_limit t home) then rest)))
+      let before = here.memory in
+      subst (λ tr. Then labels here tr vs rest (run h wasm fuel s vs ((number_code word then keep cf stack_limit t home) then rest)))
         (bind-pure (tree locals))
-        (reached h wasm target answers (Stands this scope touched t) Gives limit (moves locals before)
-          λ m' t' goal.
+        (reached h wasm platform answers (Stands this scope touched t) Gives limit (moves locals before)
+          λ m' t' goal trace'.
             let (same_m, changed, same_t, ty, listed, typed, same_u) = goal in
             let (s', kept, st') =
               keeps_value st to home is_home ty listed value typed (word % 2 ^ 64) (holds before) small vs in
             let leads : Leads h wasm s vs (number_code word then keep cf stack_limit t home) s' vs =
               leads_then h wasm (leads_straight h wasm (number_code word) refl) kept in
-            subst (λ m. Then labels m t' vs rest (run h wasm fuel s vs ((number_code word then keep cf stack_limit t home) then rest))) (sym same_m)
-              (subst (λ tr. Then labels before tr vs rest (run h wasm fuel s vs ((number_code word then keep cf stack_limit t home) then rest))) (sym same_t)
+            subst (λ m. Then labels (now_of m trace') t' vs rest (run h wasm fuel s vs ((number_code word then keep cf stack_limit t home) then rest))) (sym same_m)
+              (subst (λ tr. Then labels (now_of before trace') tr vs rest (run h wasm fuel s vs ((number_code word then keep cf stack_limit t home) then rest))) (sym same_t)
                 (elim (leads.goes rest fuel) [
                   | inl ran_out ↦ spent ran_out
                   | inr (more, more_le, is) ↦
                       goes_on {fuel = more}
-                        (returns h wasm target answers (Stands this scope touched t) Gives limit
+                        (returns h wasm platform answers (Stands this scope touched t) Gives limit
                           (normally changed))
                         (subst (λ it. Stands this scope touched t before it s') same_u st')
                         (omega only (more_le, within))
@@ -372,11 +376,11 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
 
   pub follows_wait : (labels : ℕ → ℕ) (to : ℕ) (operands : List Operand) (code : Code)
       → B.special cf stack_limit this.context this.plan t to (Syn.intrinsic Syn.wait operands) ≡ some code
-      → Follows h wasm target answers (Stands this scope touched t) Gives limit labels
+      → Follows h wasm platform answers (Stands this scope touched t) Gives limit labels
           (Statement_of to (Syn.intrinsic Syn.wait operands)) code
   follows_wait labels to operands code found =
       let (home, is_home, same) = gives_zero Syn.wait to operands code found in
-      subst (Follows h wasm target answers (Stands this scope touched t) Gives limit labels
+      subst (Follows h wasm platform answers (Stands this scope touched t) Gives limit labels
           (Statement_of to (Syn.intrinsic Syn.wait operands)))
         same
         (keeps_follows labels (Statement_of to (Syn.intrinsic Syn.wait operands)) to home unit 0 is_home
@@ -389,11 +393,11 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
 
   pub follows_wake : (labels : ℕ → ℕ) (to : ℕ) (operands : List Operand) (code : Code)
       → B.special cf stack_limit this.context this.plan t to (Syn.intrinsic Syn.wake operands) ≡ some code
-      → Follows h wasm target answers (Stands this scope touched t) Gives limit labels
+      → Follows h wasm platform answers (Stands this scope touched t) Gives limit labels
           (Statement_of to (Syn.intrinsic Syn.wake operands)) code
   follows_wake labels to operands code found =
       let (home, is_home, same) = gives_zero Syn.wake to operands code found in
-      subst (Follows h wasm target answers (Stands this scope touched t) Gives limit labels
+      subst (Follows h wasm platform answers (Stands this scope touched t) Gives limit labels
           (Statement_of to (Syn.intrinsic Syn.wake operands)))
         same
         (keeps_follows labels (Statement_of to (Syn.intrinsic Syn.wake operands)) to home unit 0 is_home
@@ -407,11 +411,11 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
   -- A thread that can't start: `false`, whose word is 0.
   pub follows_spawn : (labels : ℕ → ℕ) (to : ℕ) (operands : List Operand) (code : Code)
       → B.special cf stack_limit this.context this.plan t to (Syn.intrinsic Syn.spawn operands) ≡ some code
-      → Follows h wasm target answers (Stands this scope touched t) Gives limit labels
+      → Follows h wasm platform answers (Stands this scope touched t) Gives limit labels
           (Statement_of to (Syn.intrinsic Syn.spawn operands)) code
   follows_spawn labels to operands code found =
       let (home, is_home, same) = gives_zero Syn.spawn to operands code found in
-      subst (Follows h wasm target answers (Stands this scope touched t) Gives limit labels
+      subst (Follows h wasm platform answers (Stands this scope touched t) Gives limit labels
           (Statement_of to (Syn.intrinsic Syn.spawn operands)))
         same
         (keeps_follows labels (Statement_of to (Syn.intrinsic Syn.spawn operands)) to home (bool false) 0
