@@ -116,7 +116,7 @@ fn optimized(words: &[String]) -> Result<Vec<u8>, String> {
     let Ok(bodies) = encoding::list_from_bytes::<mir_library::Bodies>(hints.to_vec().as_slice()) else {
         return Err(String::from("error: the input's hints are damaged"));
     };
-    let (new, changed) = optimize::whole(crates.as_slice(), &bodies, limits, &Pool::new(threads))?;
+    let (new, changed) = optimize::whole(crates.as_slice(), &bodies, limits, main, &Pool::new(threads))?;
     eprintln!("optimize: {changed} functions changed");
     let file: MirFile = ((limits, main), (IdVec::from_vec(new), hints));
     Ok(encoding::to_bytes(&file))

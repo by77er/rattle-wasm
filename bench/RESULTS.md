@@ -284,3 +284,54 @@ The theorem's premise about the optimizer is `AreRewritten (link … old) (link 
 `Every IsRewrite runs` and `Applies`, which the optimizer and `apply` ensure as postconditions of
 verified Rattle code. Nothing in this build checks them again: they rest on that code, as
 `IsVerified` rests on Rattle's verifier.
+
+## After change 3: the rest of Rattle's O3, and Node's tiers
+
+`listing optimize` now runs the passes that Rattle's O3 build runs after the optimizer:
+recursion into loops (`recur.rt`'s pass), folding loads of statics (`static_loads::fold_loads`) and
+pruning (`pruning::prune_from`). `Proof/PlatformOptimized` carries the claim through each pass with
+that pass's own theorem (`ArePassed`). All 7 `tests/wasm` programs still agree in x86-64, the
+interpreter, Node, Wasmtime, workerd and Chrome, with no stubs.
+
+What changed, and what didn't:
+
+- **Size.** Modules are 18–39 bytes smaller (for example sieve 480,123 → 480,105). Pruning doesn't
+  make modules smaller, because the backend's survey already compiles only what `main` reaches. The
+  growth after change 2 comes from the optimizer's inlined copies, not from unreachable code.
+- **Build time.** The build is quicker: the crates that the build quotes and checks (`AreIndices`)
+  are now only the reachable ones. A test builds in about 40–60 s, against about 2 min before.
+- **Speed.** Recursion and statics changed one function of `sieve` and little else, and the speed
+  is the same as change 2. The five-run table (`bench/times/o3.tsv`) was taken under a load of
+  8–20 from other jobs, so it isn't comparable. Change 2 and O3 were therefore timed alternately,
+  under the same load (`bench/times/o3_ab.tsv`, Wasmtime, ms):
+
+| | change 2 runs | change 2 median | O3 runs | O3 median |
+|---|---|---|---|---|
+| sieve | 3473 3504 2959 3360 3316 | 3360 | 3261 3031 3494 3150 3743 | 3261 |
+| sort | 3015 3103 2895 3115 2770 | 3015 | 3069 2851 2845 2944 2765 | 2851 |
+| trees | 1897 1878 1747 1816 1766 | 1816 | 1851 1778 1792 1754 1728 | 1778 |
+
+**Why Node ran the optimized `collatz` 1.8× slower.** The optimizer inlines `steps` into `main`.
+V8 first compiles WebAssembly with its baseline compiler (Liftoff), and moves a function to its
+optimizing tier (TurboFan) only when the function is entered again. It can't switch a function that
+is already running (no on-stack replacement for WebAssembly). Before the change, `steps` was called
+4 million times and was soon optimized. After it, the hot loop sits in `main`, which runs once, so
+it stays in Liftoff for the whole run. Wasmtime compiles everything with Cranelift before it starts,
+so it shows no difference. `mandel`'s slow Node times have the same cause both before and after.
+
+With `--no-liftoff` (one run each, `heavy mid 2`, s):
+
+| | before | change 2 |
+|---|---|---|
+| collatz | 3.48 | **2.62** (6.55 with Liftoff) |
+| fib | 2.72 | 2.87 |
+| sieve | 24.4 | 3.42 |
+| sort | 14.2 | 2.51 |
+| mandel | 4.75 (10.1 with Liftoff) | **4.46** |
+| trees | 4.85 | 1.96 |
+
+The fix keeps the proof, because the module doesn't change. The runner would call
+`v8.setFlagsFromString('--no-liftoff')` before it compiles, or Node would be run with
+`--no-liftoff`. `portable/run.mjs` is shared, so it is left as it is here. Browsers choose their
+own tiers. A fix in the module itself would also keep the proof: the theorem holds for any run of
+the optimizer, so a budget that doesn't inline loops into `main` would do. That hasn't been tried.

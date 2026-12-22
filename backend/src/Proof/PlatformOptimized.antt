@@ -1,15 +1,19 @@
--- The claim through Rattle's MIR optimizer: a module that the backend builds from the optimized
--- crates keeps the claim that is verified of the crates as written.
+-- The claim through Rattle's O3 passes: a module that the backend builds from the crates that the
+-- MIR optimizer, turning recursion into loops, folding loads of statics and pruning make keeps the
+-- claim that is verified of the crates as written.
 --
--- Rattle's theorem of the optimizer (`RattleMirOptimizer.Proofs.Optimized.optimizing_composes`,
--- Apache-2.0, Anthropic PBC) is about fair, endless runs: if the original is safe, so is the copy,
--- and each behaviour that the copy allows, the original allows. A run of MIR that ends is such a
--- behaviour: it takes its steps and then pauses, which is fair, since no thread is left to move
+-- Rattle's theorem of each pass (`RattleMirOptimizer.Proofs.Optimized.optimizing_composes`,
+-- `RattleRecursion.Proofs.Theorem.recurring_composes`, `RattleStaticReads.Proofs.Theorem.
+-- folding_composes`, `RattlePruning.Proofs.Theorem.pruning_composes`; Apache-2.0, Anthropic PBC)
+-- is about fair, endless runs (`Replaces`): if the original is safe, so is the copy, and each
+-- behaviour that the copy allows, the original allows. A run of MIR that ends is such a behaviour:
+-- it takes its steps and then pauses, which is fair, since no thread is left to move
 -- (`explained`). So the original has a run that ends showing the same status and the same requests
 -- and replies (`back`), and what `EndsAsClaimed` says of the original's runs holds of the copy's
--- (`carried`). A chain of the optimizer's runs carries it along (`carried_along`).
+-- (`carried`). A chain of passes carries it along (`carried_along`). Pruning also changes how the
+-- program starts; Rattle's proof of it finds the original's start (`starts_too`).
 --
--- Rattle's x86-64 build composes the same theorem with its backend's (`Rattle.inlined.specs.
+-- Rattle's x86-64 build composes the same theorems with its backend's (`Rattle.inlined.specs.
 -- Lemmas.Theorem.optimized_build`); there the executable's runs are fair already. A run of the
 -- copy that hasn't halted is a behaviour only once it is extended: to a run that halts, or else to
 -- a fair, endless one (`PlatformFairRuns.halts_or_goes_on`). Which of the two can't be decided, so
@@ -21,13 +25,32 @@
 -- `IsRewritten` is the first two fields of `Rattle.inlined.specs.Optimized.AreOptimized`, with
 -- `RattleGuarantees.Crates.link` in place of `Rattle.codegen.specs.Program.program_of` (which is
 -- `link x86_64 limits linux_calls`). Rattle's `rewritten_build` (`compiler/backend/build/theory/
--- lemmas/Joining.antt`) gives them from `Every IsRewrite runs` and `Applies limits old runs new`,
--- which `mir_optimizer::rewrite_by` and `apply::apply` ensure of what `listing optimize` writes.
+-- lemmas/Joining.antt`, by its `same_rest` and `passes`) gives them from `Every IsRewrite runs` and
+-- `Applies limits old runs new`. `IsRecurredTo`, `IsFoldedTo` and `IsPrunedTo` are, at the level of
+-- programs, what the build's crates-level postconditions give, as that build's lemmas join them.
+--
+-- What is trusted, then, is `ArePassed`, and behind it exactly what Rattle's own -O3 build trusts
+-- (`compiler/backend/build/src/rewrites.rt`, `optimize.rt` and `recur.rt`): the postconditions of
+-- verified functions of Rattle's, for the values that `listing optimize` gets from them.
+--   * `IsRewrite run`, of `mir_optimizer::rewrite_by` (a run's own claim, for any program that it
+--     suits);
+--   * `Applies limits written [ run ] optimized`, of `apply::apply`. That one is checked by
+--     computing, though in Rattle's code rather than here: `apply` checks that the run suits the
+--     crates (`suits::check_all`), and fails otherwise, and Rattle proves that the check gives
+--     `Applies`;
+--   * `IsPassedOver`, of `recursion::recur` as `recur.rt` uses it; `AreFolded`, of
+--     `static_loads::fold_loads`; `PrunesFrom`, of `pruning::prune_from`.
+-- Beyond Rattle's -O3, it trusts `listing optimize`'s own few lines (`tools/listing/optimize.rt`,
+-- unverified, with `recur.rt`'s copied without its proof), which pass the crates from one to the
+-- next and write the last out, and the step from those postconditions to `ArePassed`, which
+-- Rattle's build lemmas prove but this library doesn't import. Checking `Applies` here as
+-- `AreIndices` is would need the run itself written out as terms, and Rattle's codegen and rewrite
+-- specs mounted, and wouldn't remove the trust in `rewrite_by`.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌%◌
 from Prim.Native.String use String
 from RattleBehavior.Behavior use
-    Behavior, Explanation, HangingCalls, IsSafe, Shows, Source, StartsIn, Status, as_loaded,
+    Allows, Behavior, Explanation, HangingCalls, IsSafe, Shows, Source, StartsIn, Status, as_loaded,
     at_most, exited, has_aborted, has_exited, has_returned, panicked, refusals_in, status_for,
     takes_at_most
 use RattleBehavior.Behavior as B
@@ -54,7 +77,7 @@ from RattleLinuxInputs.Inputs use Inputs, linux_loader
 from RattleMachine.Fairness use IsFair, MayHang, Run, access_count, in_calls, is_runnable, missed_writes
 from RattleMachine.History use Message
 from RattleMachine.Machine use
-    MayEnd, MayHaveTrace, Outcome, Starts, State, Step, Steps, aborted, first_step, halted,
+    MayEnd, MayHaveTrace, Outcome, Starts, State, Step, Steps, aborted, faulted, first_step, halted,
     no_steps, pauses, returned, running, schedules, stopped, trace_of, wakes_up
 from RattleMachine.Proofs.Fairness use EndlessRun, as_run
 from RattleMachine.Thread use Thread
@@ -64,6 +87,14 @@ from RattleMirOptimizer.Inlined use Functions, with_functions
 from RattleMirOptimizer.Optimized use AreDerived
 from RattleMirOptimizer.Proofs.BlockIds.Linux use linux_ignores_ids
 from RattleMirOptimizer.Proofs.Optimized use optimizing_composes
+from RattlePruning.Pruned use IsPruned, Items, with_items
+from RattlePruning.Proofs.Live use plain_scene
+from RattlePruning.Proofs.Machine.Start use starts_too
+from RattlePruning.Proofs.Theorem use pruning_composes
+from RattleRecursion.Proofs.Theorem use recurring_composes
+from RattleRecursion.Recurred use IsRecurred
+from RattleStaticReads.Folded use IsFolded
+from RattleStaticReads.Proofs.Theorem use folding_composes
 from RattleMini.Index use Indices
 use RattleMini.Index as Ix
 use RattleMini.Source as MS
@@ -74,7 +105,7 @@ from WasmBackend.Loading use AreIndices, no_inputs
 from WasmBackend.Program use Layout, module_of
 from WasmBackend.Proof.Host use HostContract
 from WasmBackend.Proof.PlatformEnds use
-    EndsAs, EndsAsClaimed, EndsWithin, among_calls, can_show, from_correct
+    EndsAs, EndsAsClaimed, EndsOnly, EndsWithin, among_calls, can_show, from_correct
 from WasmBackend.Proof.PlatformClaim use KeepsClaim
 use WasmBackend.Proof.PlatformClaim as C
 from WasmBackend.Proof.PlatformFairRuns use halts_or_goes_on
@@ -419,12 +450,19 @@ Reaches program main last =
     (first : State) × Starts (as_loaded launched program) (main_call main) first
     × Steps (as_loaded launched program) first last
 
-mod _ {κ μ} (old : Program) (functions : Functions) (main : FunctionId) {claim : Claim {κ, μ}}
-    (passes : AreDerived old functions) (ignores : CallsIgnoreIds old.system_calls)
-    (before : EndsAsClaimed (as_loaded launched old) main claim) where
-  abbrev new : Program
-  new = with_functions old functions
+-- What each of Rattle's passes proves (`MayReplace`, `Explains`, `OptimizingComposes`): the
+-- original is safe, so the copy is, and each behaviour that the copy allows, the original allows.
+abbrev pub Replaces : Program → Program → FunctionId → Type 0
+Replaces old new main =
+    IsSafe (given old (main_call main) launched)
+    → IsSafe (given new (main_call main) launched)
+      × ((may_hang : HangingCalls) (behavior : Behavior)
+          → Allows (given new (main_call main) launched) may_hang behavior
+          → Allows (given old (main_call main) launched) may_hang behavior)
 
+mod _ {κ μ} (old new : Program) (main : FunctionId) {claim : Claim {κ, μ}}
+    (same_table : new.system_calls ≡ old.system_calls) (replaces : Replaces old new main)
+    (before : EndsAsClaimed (as_loaded launched old) main claim) where
   safe_before : IsSafe (given old (main_call main) launched)
   safe_before outcome trace (first, starts, steps) =
       ∥∥₁_map
@@ -443,8 +481,7 @@ mod _ {κ μ} (old : Program) (functions : Functions) (main : FunctionId) {claim
         same_steps (as_loaded launched new) new.statics steps in
       let why = explained launched unloaded status shown (main_call main) (λ _ _. false) starts last in
       let allowed =
-        (optimizing_composes launched old functions (main_call main) passes (λ _. refl) ignores
-          safe_before).1 (λ _ _. false) (behavior launched unloaded status shown) ∣ why ∣₁ in
+        (replaces safe_before).1 (λ _ _. false) (behavior launched unloaded status shown) ∣ why ∣₁ in
       ∥∥₁_map allowed λ was.
         let k = length_of unloaded in
         let ended = at_end unloaded k (omega) in
@@ -469,9 +506,7 @@ mod _ {κ μ} (old : Program) (functions : Functions) (main : FunctionId) {claim
   prefix_back {threads} {w} (first, starts, steps) refuted =
       let unloaded : Steps new first (running threads w) =
         same_steps (as_loaded launched new) new.statics steps in
-      let composes =
-        optimizing_composes launched old functions (main_call main) passes (λ _. refl) ignores
-          safe_before in
+      let composes = replaces safe_before in
       let found = λ (b : Behavior) (k : ℕ) (is_running : (b k).status ≡ B.running)
           (is_shown : (b k).trace ≡ calls_in w.trace)
           (why : Explanation (given new (main_call main) launched) (λ _ _. true) b).
@@ -500,6 +535,21 @@ mod _ {κ μ} (old : Program) (functions : Functions) (main : FunctionId) {claim
                 goes.fair)
       ]
 
+  table_back : {Allowed : Builtin → Type 0} {shown : List Event}
+      → ∥ RequestsOnly old.system_calls Allowed shown ∥₁
+      → ∥ RequestsOnly new.system_calls Allowed shown ∥₁
+  table_back {Allowed = Allowed} {shown = shown} = subst (λ t. ∥ RequestsOnly t Allowed shown ∥₁) (sym same_table)
+
+  requests_back : (Allowed : Builtin → Type 0)
+      → EndsOnly (as_loaded launched old) (main_call main) Allowed
+      → {outcome : Outcome} {trace : List Event} {status : Status} {shown : List Event}
+      → MayEnd (as_loaded launched new) (main_call main) outcome trace
+      → Shows (halted outcome trace) status shown
+      → ∥ RequestsOnly new.system_calls Allowed shown ∥₁
+  requests_back Allowed was {shown = shown} ends last =
+      ∥∥₁_elim (back ends last) ∥∥₁_prop λ (_, _, shows, ended).
+        table_back {Allowed = Allowed} {shown = shown} (was.requests ended shows)
+
   limit : (limit : Option (Builtin → Type 0))
       → EndsWithin (as_loaded launched old) (main_call main) limit
       → EndsWithin (as_loaded launched new) (main_call main) limit
@@ -507,8 +557,7 @@ mod _ {κ μ} (old : Program) (functions : Functions) (main : FunctionId) {claim
   limit (some _) within = λ may passes.
       let was = within may passes in
       record {
-        requests = λ ends last.
-            ∥∥₁_elim (back ends last) ∥∥₁_prop λ (_, _, shows, ended). was.requests ended shows;
+        requests = requests_back _ was;
         panics = λ trace ends.
             ∥∥₁_elim (back ends has_aborted) ∥∥₁_prop λ (_, _, shows, ended).
               let (trace', is_panic) = panicked_end shows refl in
@@ -523,8 +572,7 @@ mod _ {κ μ} (old : Program) (functions : Functions) (main : FunctionId) {claim
         let (first, starts, steps) = ends in
         let unloaded : Steps new first (halted outcome trace) =
           same_steps (as_loaded launched new) new.statics steps in
-        let safe = (optimizing_composes launched old functions (main_call main) passes (λ _. refl)
-          ignores safe_before).0 in
+        let safe = (replaces safe_before).0 in
         ∥∥₁_elim (safe outcome trace (first, starts, unloaded)) ∥∥₁_prop λ (_, _, last).
           ∥∥₁_elim (back ends last) ∥∥₁_prop λ (ended, seen, shows, ended_so).
             ∥∥₁_map (before.ends_well ended seen ended_so) λ it.
@@ -534,45 +582,113 @@ mod _ {κ μ} (old : Program) (functions : Functions) (main : FunctionId) {claim
     keeps_limit = limit claim.limit before.keeps_limit;
   }
 
--- ---- Runs of the optimizer
+-- ---- Runs of the passes
 
--- One run (`AreOptimized`'s `same_rest` and `passes`).
+-- A run of the MIR optimizer (`AreOptimized`'s `same_rest` and `passes`).
 pub record IsRewritten (old new : Program) : Type 0 where
   pub same_rest : new ≡ with_functions old new.functions
   pub passes : AreDerived old new.functions
 
--- Any number of runs, one after another.
-pub data AreRewritten : Program → Program → Type 0 where
-  as_written : (it : Program) → AreRewritten it it
-  rewritten : {old middle new : Program}
-      → IsRewritten old middle → AreRewritten middle new → AreRewritten old new
+-- Self-recursion turned into a loop (Rattle's `recur::crates`).
+pub record IsRecurredTo (old new : Program) : Type 0 where
+  pub same_rest : new ≡ with_functions old new.functions
+  pub recurred : IsRecurred old new.functions
 
-pub carried_along {κ μ} : {old new : Program} {main : FunctionId} {claim : Claim {κ, μ}}
-    → AreRewritten old new
+-- Loads of statics that never change folded (`static_loads::fold_loads`).
+pub record IsFoldedTo (old new : Program) : Type 0 where
+  pub same_rest : new ≡ with_functions old new.functions
+  pub folded : IsFolded old new.functions
+
+-- What `main` can't reach dropped (`pruning::prune_from`).
+pub record IsPrunedTo (main : FunctionId) (old new : Program) : Type 0 where
+  pub kept : Items
+  pub same_rest : new ≡ with_items old kept
+  pub pruned : IsPruned old main kept
+
+pub data IsPass (main : FunctionId) (old new : Program) : Type 0 where
+  rewrites : IsRewritten old new → IsPass main old new
+  recurs : IsRecurredTo old new → IsPass main old new
+  folds : IsFoldedTo old new → IsPass main old new
+  prunes : IsPrunedTo main old new → IsPass main old new
+
+-- Any number of them, one after another.
+pub data ArePassed (main : FunctionId) : Program → Program → Type 0 where
+  as_written : (it : Program) → ArePassed main it it
+  passed : {old middle new : Program}
+      → IsPass main old middle → ArePassed main middle new → ArePassed main old new
+
+abbrev calls_of : Program → String → Option SystemCall
+calls_of program = program.system_calls
+
+-- No pass changes the table of system calls.
+step_calls : {main : FunctionId} {old new : Program} → IsPass main old new
+    → new.system_calls ≡ old.system_calls
+step_calls (rewrites one) = ap calls_of one.same_rest
+step_calls (recurs one) = ap calls_of one.same_rest
+step_calls (folds one) = ap calls_of one.same_rest
+step_calls (prunes one) = ap calls_of one.same_rest
+
+same_calls : {main : FunctionId} {old new : Program} → ArePassed main old new
+    → new.system_calls ≡ old.system_calls
+same_calls (as_written _) = refl
+same_calls (passed one rest) = same_calls rest ∙ step_calls one
+
+-- Each pass's theorem.
+step_replaces : {main : FunctionId} {old new : Program} → IsPass main old new
+    → CallsIgnoreIds old.system_calls → Replaces old new main
+step_replaces {main} {old} {new} (rewrites one) ignores =
+    subst (λ p. Replaces old p main) (sym one.same_rest)
+      (optimizing_composes launched old new.functions (main_call main) one.passes (λ _. refl) ignores)
+step_replaces {main} {old} {new} (recurs one) ignores =
+    subst (λ p. Replaces old p main) (sym one.same_rest)
+      (recurring_composes launched old new.functions (main_call main) one.recurred (λ _. refl) ignores)
+step_replaces {main} {old} {new} (folds one) ignores =
+    subst (λ p. Replaces old p main) (sym one.same_rest)
+      (folding_composes launched old new.functions (main_call main) one.folded (λ _. refl) ignores)
+step_replaces {main} {old} {new} (prunes one) _ =
+    subst (λ p. Replaces old p main) (sym one.same_rest)
+      (pruning_composes launched old main one.kept _ one.pruned)
+
+-- The original starts too: the same way, if only functions change; else as Rattle's proof of
+-- pruning finds, where a start that faults at once counts.
+step_starts : {main : FunctionId} {old new : Program} {first : State} → IsPass main old new
+    → Starts (as_loaded launched new) (main_call main) first
+    → (first' : State) × Starts (as_loaded launched old) (main_call main) first'
+step_starts {main} {first = first} (rewrites one) it =
+    (first, subst (λ p. Starts (as_loaded launched p) (main_call main) first) one.same_rest it)
+step_starts {main} {first = first} (recurs one) it =
+    (first, subst (λ p. Starts (as_loaded launched p) (main_call main) first) one.same_rest it)
+step_starts {main} {first = first} (folds one) it =
+    (first, subst (λ p. Starts (as_loaded launched p) (main_call main) first) one.same_rest it)
+step_starts {main} {first = first} (prunes one) it =
+    elim (starts_too (plain_scene one.pruned) _ launched first
+        (subst (λ p. Starts (as_loaded launched p) (main_call main) first) one.same_rest it)) [
+      | inl started ↦ (started.state, started.starts)
+      | inr faults ↦ (halted faulted [], faults)
+    ]
+
+pub starts_back : {main : FunctionId} {old new : Program} {first : State}
+    → ArePassed main old new
+    → Starts (as_loaded launched new) (main_call main) first
+    → (first' : State) × Starts (as_loaded launched old) (main_call main) first'
+starts_back {first = first} (as_written _) it = (first, it)
+starts_back (passed one rest) it = let (middle, there) = starts_back rest it in step_starts one there
+
+pub carried_along {κ μ} : {main : FunctionId} {old new : Program} {claim : Claim {κ, μ}}
+    → ArePassed main old new
     → CallsIgnoreIds old.system_calls
     → EndsAsClaimed (as_loaded launched old) main claim
     → EndsAsClaimed (as_loaded launched new) main claim
 carried_along (as_written _) _ it = it
-carried_along {old} {main = main} {claim = claim} (rewritten {middle = middle} one rest) ignores it =
-    let here =
-      subst (λ p. EndsAsClaimed (as_loaded launched p) main claim) (sym one.same_rest)
-        (carried old middle.functions main one.passes ignores it) in
-    carried_along rest (subst (λ (p : Program). CallsIgnoreIds p.system_calls) (sym one.same_rest) ignores)
-      here
-
--- The copy starts where the original does: the optimizer changes only functions.
-pub starts_back : {old new : Program} {main : Invocation} {first : State}
-    → AreRewritten old new
-    → Starts (as_loaded launched new) main first
-    → Starts (as_loaded launched old) main first
-starts_back (as_written _) it = it
-starts_back {main = main} {first = first} (rewritten {old = old} {middle = middle} one rest) it =
-    subst (λ p. Starts (as_loaded launched p) main first) one.same_rest (starts_back rest it)
+carried_along {main} {old} (passed {middle = middle} one rest) ignores it =
+    carried_along rest
+      (subst CallsIgnoreIds (sym (step_calls one)) ignores)
+      (carried old middle main (step_calls one) (step_replaces one ignores) it)
 
 -- What the copy's run has done so far, the original's may have done.
-pub prefix_along {κ μ} : {old new : Program} {main : FunctionId} {claim : Claim {κ, μ}}
+pub prefix_along {κ μ} : {main : FunctionId} {old new : Program} {claim : Claim {κ, μ}}
     {threads : List Thread} {w : World}
-    → AreRewritten old new
+    → ArePassed main old new
     → CallsIgnoreIds old.system_calls
     → EndsAsClaimed (as_loaded launched old) main claim
     → Reaches new main (running threads w)
@@ -580,22 +696,13 @@ pub prefix_along {κ μ} : {old new : Program} {main : FunctionId} {claim : Clai
         × (calls_in w'.trace ≡ calls_in w.trace)) ∥₁)
 prefix_along {threads = threads} {w = w} (as_written _) _ _ reach refuted =
     refuted ∣ (threads, w, reach, refl) ∣₁
-prefix_along {old} {main = main} {claim = claim} (rewritten {middle = middle} one rest) ignores it reach
-      refuted =
-    let here =
-      subst (λ p. EndsAsClaimed (as_loaded launched p) main claim) (sym one.same_rest)
-        (carried old middle.functions main one.passes ignores it) in
-    prefix_along rest (subst (λ (p : Program). CallsIgnoreIds p.system_calls) (sym one.same_rest) ignores)
+prefix_along {main} {old} (passed {middle = middle} one rest) ignores it reach refuted =
+    let here = carried old middle main (step_calls one) (step_replaces one ignores) it in
+    prefix_along rest (subst CallsIgnoreIds (sym (step_calls one)) ignores)
       here reach λ found. ∥∥₁_elim found ⊥_prop λ (threads', w', reach', same).
-        prefix_back old middle.functions main one.passes ignores it
-          (subst (λ p. Reaches p main (running threads' w')) one.same_rest reach')
+        prefix_back old middle main (step_calls one) (step_replaces one ignores) it reach'
           λ found'. ∥∥₁_elim found' ⊥_prop λ (threads'', w'', reach'', same').
             refuted ∣ (threads'', w'', reach'', same' ∙ same) ∣₁
-
--- The optimizer leaves the table of system calls as it is.
-same_calls : {old new : Program} → AreRewritten old new → new.system_calls ≡ old.system_calls
-same_calls (as_written _) = refl
-same_calls (rewritten one rest) = same_calls rest ∙ ap (λ (p : Program). p.system_calls) one.same_rest
 
 -- ---- What runs so far keep
 
@@ -647,7 +754,7 @@ ended_keeps {program} {main} {claim} {first} correct starts steps _ _ shows =
 running_keeps {κ μ} : {old new : Program} {main : FunctionId} {claim : Claim {κ, μ}}
     {threads : List Thread} {w : World}
     → IsCorrect (as_loaded launched old) main claim
-    → AreRewritten old new → CallsIgnoreIds old.system_calls
+    → ArePassed main old new → CallsIgnoreIds old.system_calls
     → Reaches new main (running threads w)
     → KeepsSoFar old.system_calls claim (running threads w)
 running_keeps {old} {main = main} {claim = claim} correct runs ignores reach refuted =
@@ -664,7 +771,7 @@ running_keeps {old} {main = main} {claim = claim} correct runs ignores reach ref
 -- Whatever a run of the copy has done so far keeps the original's claim.
 pub keeps_so_far {κ μ} : {old new : Program} {main : FunctionId} {claim : Claim {κ, μ}}
     → IsCorrect (as_loaded launched old) main claim
-    → AreRewritten old new → CallsIgnoreIds old.system_calls
+    → ArePassed main old new → CallsIgnoreIds old.system_calls
     → (first last : State) → Starts (as_loaded launched new) (main_call main) first
     → Steps (as_loaded launched new) first last
     → KeepsSoFar new.system_calls claim last
@@ -697,14 +804,15 @@ mod _ (source : MS.Source) (layout : Layout) (m : Module) (is_module : module_of
 -- crates as written, for no inputs, with any host that keeps the contract: each run of its entry
 -- ends showing a status and a trace that keep the claim, or runs out of fuel, and then what MIR's
 -- run had done so far keeps `always` and the limit (`KeepsSoFar`; under `¬ ¬` if it hadn't
--- halted). The optimized crates link to the program that runs of Rattle's MIR optimizer make of
--- the original's (`AreRewritten`), and the build's indices are theirs (`AreIndices`, which the
+-- halted). The optimized crates link to the program that runs of Rattle's passes make of the
+-- original's (`ArePassed`: the MIR optimizer, turning recursion into loops, folding loads of
+-- statics and pruning, in any order), and the build's indices are theirs (`AreIndices`, which the
 -- build checks).
 pub module_meets_claim_optimized {κ μ} :
     {limits : CompilationConfig} {old new : List CrateCode} {it : Indices} {main : FunctionId}
     {claim : Inputs → Claim {κ, μ}}
     → IsVerified x86_64 limits linux_calls linux_loader old main claim
-    → AreRewritten (link x86_64 limits linux_calls old) (link x86_64 limits linux_calls new)
+    → ArePassed main (link x86_64 limits linux_calls old) (link x86_64 limits linux_calls new)
     → (layout : Layout) (m : Module) (is_module : module_of (Ix.source_of limits it main) layout ≡ some m)
     → AreIndices limits new it main layout.statics
     → (h : Host) → HostContract h (S.setting (Ix.source_of limits it main) layout m is_module h refl)
@@ -717,7 +825,7 @@ module_meets_claim_optimized {limits = limits} {old = old} {new = new} {it = it}
     let correct =
       verified.correct.given no_inputs (record {
         is_given = L.no_inputs_given;
-        starts = (first, starts_back runs starts);
+        starts = starts_back runs starts;
       }) in
     let carried_here =
       carried_along runs linux_ignores_ids (from_correct correct) in
