@@ -6,7 +6,8 @@
 -- the run is out of fuel, or the machine may fault, or it aborts or exits through a system call
 -- and the run traps (the host refuses to go on), or `main` returns a value and the entry asks the
 -- host to exit with a word whose low byte is the value's: the entry asks the host for `exit_group`
--- with that word (`asks_exit`), which the portable hosts end with, its low byte the status.
+-- with that word (`asks_exit`), which the host doesn't answer (`HostContract.exit_ends`), so the run
+-- traps there, its low byte the status; or the fuel runs out on the way.
 --
 -- With a program that is correct for its claim (`RattleGuarantees.Guarantee.IsCorrect`), no run
 -- faults, and each run that ends shows a status and a trace as `RattleBehavior.Behavior.Shows`
@@ -16,8 +17,8 @@
 -- However the run ends, the host's history shows MIR's requests and replies (`HostHistory.Seen`):
 -- the host has seen what the claim speaks of. Where MIR exits through a system call, it has seen
 -- the calls before it, and was asked for it (`HostHistory.AskedExit`): by the words of the request
--- that MIR makes, whose argument is the status. A run that is out of fuel says nothing yet
--- (termination, and every prefix of a run, are open).
+-- that MIR makes, whose argument is the status. A run that is out of fuel has run as the machine
+-- may, and the host has seen its calls (`RunsOut`); termination is open.
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌<◌, ◌^◌
 from RattleBehavior.Behavior use Status, exited, has_aborted, has_exited, has_returned, status_for
@@ -56,7 +57,7 @@ use WasmBackend.Proof.Whole as W
 from std.HLevel use ⊥_prop
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ∥∥₁_elim, ∥∥₁_map, ◌⊎◌
-from std.Option use some
+from std.Option use none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from Prim.Native.Nat use zero
 from Wasm.Interpreter use after_host
@@ -67,7 +68,7 @@ from WasmBackend.Proof.Host use call_arguments
 from WasmBackend.Proof.Linking use module_hosts
 from WasmBackend.Proof.Runs use after_it, begins
 from WasmBackend.Words use number_code
-from WasmBackend.Proof.Kept use straight
+from WasmBackend.Proof.Kept use Spends, straight
 
 -- ---- The exit
 
@@ -76,7 +77,7 @@ abbrev zeros : Syn.Code
 zeros =
     number_code 0 then number_code 0 then number_code 0 then number_code 0 then number_code 0
 
-abbrev asked_with : ℕ → WS.Stack
+abbrev pub asked_with : ℕ → WS.Stack
 asked_with word = call_arguments exit_number [ word ]
 
 asks_now : (h : Host) (m : Module) → m.imports ≡ host_types → (fuel word : ℕ) (s : WS.State)
@@ -100,7 +101,7 @@ no_perform _ _ _ _ _ = refl
 -- number and six words (`Bodies.calls_system`), as a system call that MIR makes is asked. What the
 -- run does then is the host's answer's.
 pub asks_exit : (h : Host) (m : Module) → m.imports ≡ host_types → (fuel word : ℕ) (s : WS.State)
-    → I.Spent (run h m fuel s (i64_of word ∷ i64_of (exit_number % 2 ^ 64) ∷ []) W.exiting)
+    → Spends s (run h m fuel s (i64_of word ∷ i64_of (exit_number % 2 ^ 64) ∷ []) W.exiting)
       ⊎ ((more : ℕ)
         × (run h m fuel s (i64_of word ∷ i64_of (exit_number % 2 ^ 64) ∷ []) W.exiting
           ≡ after_it h m more (Syn.drop ⨾ done)
@@ -110,21 +111,22 @@ unfolding I.compute native.List.replicate
 asks_exit h m imports fuel word s =
     elim (straight h m (Syn.call (host_index calls_system) ⨾ Syn.drop ⨾ done) s (asked_with word) zeros fuel s
         (i64_of word ∷ i64_of (exit_number % 2 ^ 64) ∷ []) refl) [
-      | inl spent ↦ inl (spent.0, spent.1)
+      | inl spent ↦ inl spent
       | inr (more, _, is) ↦ calling more _ is
     ]
   where
     calling : (more : ℕ) → (o : I.Outcome)
         → o ≡ run h m more s (asked_with word) (Syn.call (host_index calls_system) ⨾ Syn.drop ⨾ done)
-        → I.Spent o
+        → Spends s o
           ⊎ ((more : ℕ)
             × (o ≡ after_it h m more (Syn.drop ⨾ done)
                 (after_host m s (host_index calls_system) (host_type calls_system) (asked_with word) []
                   (h s.store.history (host_index calls_system) (asked_with word) s.store.memory))))
-    calling zero _ is = inl (s.store, is ∙ no_fuel h m s (asked_with word) _)
+    calling zero _ is = inl (s.store, is ∙ no_fuel h m s (asked_with word) _, refl)
     calling (suc zero) _ is =
         inl (s.store, is ∙ begins h m zero s (asked_with word) (Syn.call (host_index calls_system)) (Syn.drop ⨾ done)
-          ∙ ap (after_it h m zero (Syn.drop ⨾ done)) (no_perform h m s (asked_with word) (Syn.call (host_index calls_system))))
+          ∙ ap (after_it h m zero (Syn.drop ⨾ done)) (no_perform h m s (asked_with word) (Syn.call (host_index calls_system))),
+          refl)
     calling (suc (suc more)) _ is =
         inr (suc more,
           is ∙ begins h m (suc more) s (asked_with word) (Syn.call (host_index calls_system)) (Syn.drop ⨾ done)
@@ -181,7 +183,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
 
   -- Once `main` has given back `word`, the entry asks the host for `exit_group` with it.
   pub exit_asked : (fuel word : ℕ) (s : WS.State)
-      → I.Spent (run h m fuel s (i64_of word ∷ exit_name ∷ []) W.exiting)
+      → Spends s (run h m fuel s (i64_of word ∷ exit_name ∷ []) W.exiting)
         ⊎ ((more : ℕ)
           × (run h m fuel s (i64_of word ∷ exit_name ∷ []) W.exiting
             ≡ after_it h m more (Syn.drop ⨾ done)
@@ -216,6 +218,8 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
         → ByteOf value word
         -- The host has seen MIR's requests and replies, and nothing else of them.
         → Seen platform s.store.history (calls_in trace)
+        -- The host, asked to exit, gives no reply (`HostContract.exit_ends`).
+        → h s.store.history (host_index calls_system) (asked_with word) s.store.memory ≡ none
         → EndsAs (run h m fuel s (i64_of word ∷ exit_name ∷ []) W.exiting)
 
   -- MIR's call of `main`, as `Whole` has it.
@@ -256,8 +260,9 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
   ends_as _ depth (W.ProgramEnds.traps it heard) = aborts (solo depth it) heard
   ends_as _ depth (W.ProgramEnds.calls_exit it ex) =
       calls_exit (subst (MayEnd program main stopped) ex.is_trace (solo depth it)) ex.heard ex.asked
-  ends_as contract depth (W.ProgramEnds.exits {later = later} it gives heard _) =
+  ends_as contract depth (W.ProgramEnds.exits {later = later} {word = word} {s = s} it gives heard _) =
       exits (solo depth it) (byte_of contract {later = later} gives) heard
+        (contract.exit_ends s.store.history s.store.memory word)
 
   -- Every run of the entry ends as the machine may, or runs out of fuel.
   pub wasm_ends : HostContract h setting → (fuel : ℕ) → EndsAs (runs fuel)
@@ -280,13 +285,15 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
         → Seen platform t.history (calls_in earlier)
         → AskedExit h platform t last
         → WasmShows (trapping t) (exited (code % 256)) (calls_in earlier)
-    exits : {code : ℕ} {trace : List Event} {word fuel : ℕ} {s : WS.State}
+    exits : {code : ℕ} {trace : List Event} {word : ℕ} {s : WS.State}
         → code < 256
         → word % 256 ≡ code
         → MayEnd program main (returned (int u8 (pos code))) trace
         -- The host, asked to exit, has seen MIR's requests and replies, and nothing else of them.
         → Seen platform s.store.history (calls_in trace)
-        → WasmShows (run h m fuel s (i64_of word ∷ exit_name ∷ []) W.exiting) (exited code) (calls_in trace)
+        -- It gave no reply, so the entry's call to exit trapped there.
+        → h s.store.history (host_index calls_system) (asked_with word) s.store.memory ≡ none
+        → WasmShows (trapping s.store) (exited code) (calls_in trace)
 
   -- What it shows is what the machine's run shows (`Behavior.Shows`).
   pub shows_mir : {o : I.Outcome} {status : Status} {shown : List Event} → WasmShows o status shown
@@ -295,7 +302,12 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
   shows_mir (aborts {kind} {trace} ends _) = (aborted kind, trace, ends, has_aborted)
   shows_mir (calls_exit {earlier} {last} has_code ends _ _) =
       (stopped, earlier ++ [ requested main_thread last ], ends, has_exited earlier main_thread last has_code)
-  shows_mir (exits {code} {trace} _ _ ends _) = (returned (int u8 (pos code)), trace, ends, has_returned)
+  shows_mir (exits {code} {trace} _ _ ends _ _) = (returned (int u8 (pos code)), trace, ends, has_returned)
+
+  -- A run that ends may have run so far.
+  ended_had : {outcome : Outcome} {trace : List Event} → MayEnd program main outcome trace
+      → MayHaveTrace program main trace
+  ended_had {outcome} {trace} (first, starts, steps) = (first, halted outcome trace, starts, steps, refl)
 
   -- A run that runs out of fuel: the machine may have run so far, and the host has seen its calls.
   abbrev pub RunsOut : I.Outcome → Type 0
@@ -308,6 +320,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     pub is_safe : {o : I.Outcome} → EndsAs o
         → RunsOut o
           ⊎ ∥ ((status : Status) × (shown : List Event) × WasmShows o status shown) ∥₁
+    unfolding after_host
     is_safe (runs_out {trace} {t} had heard) = inl (t, refl, trace, had, heard)
     is_safe (faults trace ends) =
         absurd (∥∥₁_elim (correct.ends_well faulted trace ends) ⊥_prop λ never. never.lower)
@@ -320,11 +333,24 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
               ap (λ e. request_of e request) (exit.is_it ∙ parts.1) in
             (exited (code % 256), calls_in earlier,
               calls_exit (subst (λ r. r.arguments ≡ [ code ]) is_request exit.arguments) ends heard asked))
-    is_safe (exits {value} {trace} ends byte heard) =
-        inr (∥∥₁_map (correct.ends_well (returned value) trace ends) λ (code, small, is_value, _).
-          (exited code, calls_in trace,
-            exits small (byte code small (sym is_value))
-              (subst (λ v. MayEnd program main (returned v) trace) (sym is_value) ends) heard))
+    is_safe (exits {value} {trace} {word} {fuel} {s} ends byte heard asked) =
+        elim (exit_asked fuel word s) [
+          -- The fuel ran out on the way to the exit: `main` has returned, so its trace is one the
+          -- machine may have.
+          | inl spent ↦
+              inl (spent.0, spent.1, trace, ended_had ends,
+                subst (λ H. Seen platform H (calls_in trace)) (sym spent.2) heard)
+          | inr (more, is) ↦
+              let traps : run h m fuel s (i64_of word ∷ exit_name ∷ []) W.exiting ≡ trapping s.store =
+                is ∙ ap (λ a. after_it h m more (Syn.drop ⨾ done)
+                    (after_host m s (host_index calls_system) (host_type calls_system) (asked_with word) [] a))
+                  asked in
+              inr (∥∥₁_map (correct.ends_well (returned value) trace ends) λ (code, small, is_value, _).
+                (exited code, calls_in trace,
+                  subst (λ o. WasmShows o (exited code) (calls_in trace)) (sym traps)
+                    (exits {s = s} small (byte code small (sym is_value))
+                      (subst (λ v. MayEnd program main (returned v) trace) (sym is_value) ends) heard asked)))
+        ]
 
     -- Every run of the entry.
     pub wasm_is_safe : HostContract h setting → (fuel : ℕ)
