@@ -21,8 +21,23 @@
 -- `IsRewritten` is the first two fields of `Rattle.inlined.specs.Optimized.AreOptimized`, with
 -- `RattleGuarantees.Crates.link` in place of `Rattle.codegen.specs.Program.program_of` (which is
 -- `link x86_64 limits linux_calls`). Rattle's `rewritten_build` (`compiler/backend/build/theory/
--- lemmas/Joining.antt`) gives them from `Every IsRewrite runs` and `Applies limits old runs new`,
--- which `mir_optimizer::rewrite_by` and `apply::apply` ensure of what `listing optimize` writes.
+-- lemmas/Joining.antt`, by its `same_rest` and `passes`) gives them from `Every IsRewrite runs` and
+-- `Applies limits old runs new`.
+--
+-- What is trusted, then, is `AreRewritten`, and behind it exactly what Rattle's own -O3 build
+-- trusts (`compiler/backend/build/src/rewrites.rt` and `optimize.rt`): the postconditions of two
+-- verified functions of Rattle's, for the values that `listing optimize` gets from them.
+--   * `IsRewrite run`, of `mir_optimizer::rewrite_by` (a run's own claim, for any program that it
+--     suits);
+--   * `Applies limits written [ run ] optimized`, of `apply::apply`. That one is checked by
+--     computing, though in Rattle's code rather than here: `apply` checks that the run suits the
+--     crates (`suits::check_all`), and fails otherwise, and Rattle proves that the check gives
+--     `Applies`.
+-- Beyond Rattle's -O3, it trusts `listing optimize`'s own few lines (`tools/listing/optimize.rt`,
+-- unverified), which pass the crates in and write `apply`'s result out, and the step from those
+-- postconditions to `AreRewritten`, which `Joining.antt` proves but this library doesn't import.
+-- Checking `Applies` here as `AreIndices` is would need the run itself written out as terms, and
+-- Rattle's codegen and rewrite specs mounted, and wouldn't remove the trust in `rewrite_by`.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌%◌
 from Prim.Native.String use String
