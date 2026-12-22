@@ -2,12 +2,13 @@
 --
 -- `Rest` asks for every rvalue that `B.special` compiles and for the statements `Simple.Apart`
 -- leaves out. The float operations (`FloatOps`), the fence, waits, wakes and spawns (`Atomics`), and
--- the vector and bulk statements (`Vectors`, `Bulk`) are proved; what is left is `Assumed`: the
--- atomic loads and stores, the host's page mapping and system calls, and thread locals.
+-- the vector and bulk statements (`Vectors`, `Bulk`) and thread locals (`Copies`) are proved; what is
+-- left is `Assumed`: the atomic loads and stores, and the host's page mapping and system calls.
 
 
 from WasmBackend.Proof.Storage use storage_ok
 from WasmBackend.Proof.Simple use Apart, simple_is_done
+from WasmBackend.Proof.Copies use evaluates_thread_local_pointer
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Operations use Call, Invocation, Op, for_frame, for_tables, reserve
 from RattleDenotation.Denotation use
@@ -118,7 +119,8 @@ elim_some none _ _ never = absurd (cc only never)
 mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (target : Target)
     (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ)
     (stack_limit : ℕ) (low_limit : setting.stack.start ≤ stack_limit) (small_limit : stack_limit < 2 ^ 32)
-    (small_thread : thread < 2 ^ 64) (stack_low : RattleLanguage.Bytes.end_of setting.stack < 2 ^ 32)
+    (small_thread : thread < 2 ^ 64) (no_thread : thread ≡ 0)
+    (stack_low : RattleLanguage.Bytes.end_of setting.stack < 2 ^ 32)
     (image_not_null : 0 < image) (static_address : (id : RattleLanguage.Syntax.StaticId) (address : ℕ) → RattleMiniProof.Host.IsAt image places (RattleMini.Item.static_item id) address → setting.image.static_address id ≡ address)
     (has_tables : WasmBackend.Proof.Image.HasTables setting.program.declarations setting.image image places)
     (places_fit : (item : RattleMini.Item.Item) (offset : ℕ) → places item ≡ some offset
@@ -132,12 +134,12 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
   abbrev answers : ℕ → WasmBackend.Proof.Reaches.Answers
   answers =
       F.answers h wasm helps stops target setting image places thread stack_limit low_limit small_limit
-        small_thread stack_low image_not_null static_address has_tables places_fit is_for_x86 target_is touched
+        small_thread no_thread stack_low image_not_null static_address has_tables places_fit is_for_x86 target_is touched
 
   abbrev pub Rest : Activation → ℕ → ℕ → Concrete → Type 1
   Rest =
       F.Rest h wasm helps stops target setting image places thread stack_limit low_limit small_limit
-        small_thread stack_low image_not_null static_address has_tables places_fit is_for_x86 target_is touched
+        small_thread no_thread stack_low image_not_null static_address has_tables places_fit is_for_x86 target_is touched
 
   -- The code for `to = rvalue` does what MIR's assignment does.
   abbrev pub Assigns : (this : Activation) (t depth : ℕ) (result : Concrete) (scope : Scope this)
@@ -149,9 +151,6 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
 
   -- What is still assumed, for a function's frame.
   pub record Assumed (this : Activation) (t depth : ℕ) (result : Concrete) : Type 1 where
-    -- A thread local's address (`Simple.Apart.thread_local`).
-    pub thread_local : (scope : Scope this) (id : RattleLanguage.Syntax.StaticId)
-        → Evaluates target this scope (thread_local_pointer id)
     -- An atomic load, store, swap, compare-exchange or fetch, as one thread does it.
     pub atomics : (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (name : Intrinsic)
         (operands : List Operand) (command : Command) (code : Code)
@@ -208,11 +207,11 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
         assumed.atomics scope labels to name operands command code is_command coded
     specials scope labels to (binary bop ty a b) code found =
         follows_binary h wasm helps stops target setting image places thread stack_limit low_limit small_limit
-          small_thread stack_low image_not_null static_address has_tables places_fit is_for_x86 target_is
+          small_thread no_thread stack_low image_not_null static_address has_tables places_fit is_for_x86 target_is
           touched this t depth result scope labels to bop ty a b code found
     specials scope labels to (rounding_cast mode old new a) code found =
         follows_rounding_cast h wasm helps stops target setting image places thread stack_limit low_limit
-          small_limit small_thread stack_low image_not_null static_address has_tables places_fit is_for_x86
+          small_limit small_thread no_thread stack_low image_not_null static_address has_tables places_fit is_for_x86
           target_is touched this t depth result scope labels to mode old new a code found
     specials _ _ _ _ _ never = absurd (cc only never)
 
@@ -220,7 +219,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
     pub rest_from : Rest this t depth result
     rest_from = record {
       apart = λ scope. record {
-        thread_local = assumed.thread_local scope;
+        thread_local = evaluates_thread_local_pointer target this scope target_is;
         vectors = simple_vector target this scope;
         bulk = simple_bulk target this scope;
       };

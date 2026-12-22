@@ -66,6 +66,7 @@ from Wasm.Step use Store
 from WasmBackend.Proof.Convention use Entry, result_of
 from WasmBackend.Proof.Frame use Activation
 from WasmBackend.Proof.Exposed use ExposedAreReal
+from WasmBackend.Proof.Areas use Ready, ready_bytes
 from WasmCompiler.Straight use Goes, goes_within
 from native.Bool use eqb, ltb
 from native.List use get_elem?
@@ -182,6 +183,7 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ) where
     pub is_planned : IsPlanFor context (local_types f) plan
     pub has_result_type : concrete context f.result ≡ some (result_of i)
     pub small_thread : thread < 2 ^ 64
+    pub no_thread : thread ≡ 0
     pub stack_low : end_of setting.stack < 2 ^ 32
     pub image_not_null : 0 < image
     pub static_address : (id : RattleLanguage.Syntax.StaticId) (address : ℕ)
@@ -245,6 +247,10 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ) where
       has_result_type = planned.has_result_type;
       result_is_lent = lent;
       start_real = subst⁻¹ ExposedAreReal entry.same_memory entry.exposed_are_real;
+      start_ready =
+          subst⁻¹ (λ m. Ready setting image places m entry.start.bytes) entry.same_memory
+            entry.locals_ready;
+      no_thread = planned.no_thread;
     }
 
 -- ---- The frame before the prologue's stores
@@ -307,6 +313,16 @@ mod _ (this : Activation) (agree : Agree (Described this) this.start.memory this
     in_frame = in_frame bytes keeps;
     has_result_address = has_result;
     exposed_are_real = this.start_real;
+    locals_ready = ready_bytes this.setting this.image this.places this.start_ready λ address it.
+        let order = is_ordered this in
+        let cases : ((address + 64 < frame_pointer this) ⊎ (frame_pointer this ≤ address))
+            ⊎ ((this.setting.stack.start ≤ address) × (address < arguments_top this)) =
+          omega only (order.has_reserve, order.has_frame, order.has_return, order.has_plan) in
+        elim cases [
+          | inl outside ↦ keeps address outside
+          | inr inside ↦ absurd (
+              grind_qf only (inside, order.is_inside, this.start_ready.off_stack address it))
+        ];
   }
 
 -- ---- The prologue's stores

@@ -24,6 +24,7 @@ from RattleFunction.Proofs.Frame use
     Grows, InFrame, Slots, or_else, own_view, stays_encoded, with_slot, with_slot_elsewhere,
     with_slot_here
 from WasmBackend.Proof.Exposed use ExposedAreReal, fresh_keeps_real, set_keeps_real
+from WasmBackend.Proof.Areas use Ready, ready_added, ready_set
 from RattleFunction.Proofs.Moves use frame_after_allocation, frame_after_free, mapped_done
 from RattleFunction.Operations use perform_local
 from RattleLanguage.Bytes use Range, end_of, in_range, overlap, range
@@ -36,7 +37,7 @@ from RattleLanguage.Target use Target, x86_64
 from RattleLanguage.Types use Concrete
 from RattleLanguage.Value use BlockId, Pointer, Value, ptr, uninit, unit
 from RattleMemory.Memory use
-    Block, Memory, allocate, deallocate, holds_static, is_clear_of, is_stack, new_block,
+    Block, Memory, allocate, deallocate, has_address, holds_static, is_clear_of, is_stack, new_block,
     perform_memory, pointer_into, stack
 from RattleMemory.Result use Result, done, impossible, undefined
 from RattleMini.Control use round_up, storage_at
@@ -245,17 +246,24 @@ mod _ {this : Activation} where
       → ((a : ℕ) → is_readable_in this.setting later.memory a ≡ true
           → is_readable_in this.setting hp.memory a ≡ true)
       → Shows (scene_of this hp bytes are) s → Shows (scene_of this later bytes are') s
-  shows_within {later} fewer it = record {
-    pointer = it.pointer;
-    small = it.small;
-    readable = λ a r. it.readable a (fewer a r);
-    writable = λ a w.
-        it.readable a (fewer a (
-          by_test (any (λ (b : Block). has_byte a b && b.writable) later.memory)
-            (λ yes. grind_qf only (writable_readable later.memory a yes))
-            λ no. grind_qf only (w, no)));
-    has_bytes = λ a r. it.has_bytes a (fewer a r);
-  }
+  shows_within {hp} {later} fewer it =
+    let local = this.has_tables.in_locals in
+    let widen : (a : ℕ) → (is_readable_in this.setting later.memory a || local a) ≡ true
+          → (is_readable_in this.setting hp.memory a || local a) ≡ true =
+      λ a r. by_test (local a) (λ yes. grind_qf only yes)
+        λ no. grind_qf only (fewer a (grind_qf only (r, no))) in
+    record {
+      pointer = it.pointer;
+      small = it.small;
+      readable = λ a r. it.readable a (widen a r);
+      writable = λ a w.
+          it.readable a (widen a (by_test (local a) (λ yes. grind_qf only yes)
+            λ not_local.
+              by_test (any (λ (b : Block). has_byte a b && b.writable) later.memory)
+                (λ yes. grind_qf only (writable_readable later.memory a yes))
+                λ no. grind_qf only (w, no, not_local)));
+      has_bytes = λ a r. it.has_bytes a (widen a r);
+    }
 
   pub shown_within : {memory later : Memory} {bytes : ℕ → ℕ} {store : _}
       → ((a : ℕ) → is_readable_in this.setting later a ≡ true
@@ -266,6 +274,7 @@ mod _ {this : Activation} where
     small = it.small;
     readable = λ a r. it.readable a (fewer a r);
     has_bytes = λ a r. it.has_bytes a (fewer a r);
+    locals_shown = it.locals_shown;
   }
 
   -- What a value holds, it holds once memory grows.
@@ -362,10 +371,12 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         → perform_memory target freeing_op tt m2 ≡ done (a, m3)
         → InFrame this.start (Described this) inner.blocks m2 bytes
         → ExposedAreReal m2
+        → Ready this.setting this.image this.places m2 bytes
         → InFrame this.start (Described this) scope.blocks m3 bytes
           × Grows this.setting m2 m3 × Shrinks this.setting m2 m3
           × ExposedAreReal m3
-    after_free {m2} {m3} {bytes} {a} does in_frame real =
+          × Ready this.setting this.image this.places m3 bytes
+    after_free {m2} {m3} {bytes} {a} does in_frame real ready =
         let is_slot : inner.blocks slot.id ≡ some the_block =
           ap (λ (blocks : Slots). blocks slot.id) slot.has_blocks
           ∙ with_slot_here scope.blocks slot.id (some the_block) in
@@ -385,15 +396,19 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           subst (Shrinks this.setting m2) is_set (killed_shrinks this.setting m2 other old points.1),
           subst ExposedAreReal is_set
             (set_keeps_real m2 other old _ points.1 (λ is_exposed. real other old points.1 is_exposed)
-              real))
+              real),
+          subst (λ m. Ready this.setting this.image this.places m bytes) is_set
+            (ready_set this.setting this.image this.places other old (record old { live = false }) ready
+              points.1 refl refl (λ _ never. absurd (cc only never)) λ _. inl refl))
 
     outer_stands : {m2 m3 : Memory} {locals : Locals} {s : State} {a : Unit {0}}
         → perform_memory target freeing_op tt m2 ≡ done (a, m3)
         → Fits inner m2 locals s
         → Fits scope m3 locals s
     outer_stands {m2} {m3} does st =
-        let (freed, grows, shrinks, real) =
-          after_free does st.frame.is_laid_out.in_frame st.frame.is_laid_out.exposed_are_real in
+        let (freed, grows, shrinks, real, ready) =
+          after_free does st.frame.is_laid_out.in_frame st.frame.is_laid_out.exposed_are_real
+            st.frame.is_laid_out.locals_ready in
         record {
           bytes = st.bytes;
           well_formed = shrunk_formed this.setting shrinks st.well_formed;
@@ -402,6 +417,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
               in_frame = freed;
               has_result_address = st.frame.is_laid_out.has_result_address;
               exposed_are_real = real;
+              locals_ready = ready;
             };
             has_values = λ local value found.
                 still_has_value this st.bytes (st.frame.has_values local value found) grows
@@ -420,7 +436,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         → Gives this result scope m3 value s inner_stack
     regive does gives typed =
         let r = gives typed in
-        let (freed, grows, shrinks, real) = after_free does r.in_frame r.exposed_are_real in
+        let (freed, grows, shrinks, real, ready) =
+          after_free does r.in_frame r.exposed_are_real r.locals_ready in
         record {
           word = r.word;
           rest = r.rest;
@@ -430,6 +447,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           well_formed = shrunk_formed this.setting shrinks r.well_formed;
           in_frame = freed;
           exposed_are_real = real;
+          locals_ready = ready;
           shown = shown_within {this = this} (readable_before this.setting shrinks) r.shown;
           has_result = moved_result {this = this} {word = r.word} {bytes = r.bytes} grows (RattleMini.Statements.Calls.is_word result) r.has_result;
         }
@@ -605,6 +623,13 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                 in_frame = in_frame;
                 has_result_address = st.frame.is_laid_out.has_result_address;
                 exposed_are_real = fresh_keeps_real changes refl st.frame.is_laid_out.exposed_are_real;
+                locals_ready =
+                    ready_added this.setting this.image this.places st.frame.is_laid_out.locals_ready
+                      changes is_fresh (λ _ _ is. absurd (cc only is)) λ a it.
+                        by_test (has_address the_block a)
+                          (λ has. absurd (grind_qf only (has, inside,
+                            st.frame.is_laid_out.locals_ready.off_stack a it)))
+                          λ no. no;
               };
               has_values = λ local value is_set.
                   still_has_value this st.bytes (st.frame.has_values local value is_set) grows

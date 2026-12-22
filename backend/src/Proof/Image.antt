@@ -3,6 +3,9 @@
 -- `HasTables` is the bootstrap's (`bootstrap/proof/src/Host.antt` in Rattle, Apache-2.0, Anthropic
 -- PBC), with one change: a descriptor holds the function's number, which is its entry in the
 -- WebAssembly table, where the bootstrap's holds the address of its code.
+--
+-- It also says which addresses are thread locals' areas (`in_locals`), which `Held` proves from the
+-- layout.
 
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌
 from RattleDenotation.Expressions use declares_method, impl_of, method_of
@@ -15,7 +18,8 @@ from RattleLanguage.Value use Callee, to_function
 from RattleMini.Item use Places, descriptor_item, function_item, table_item
 from RattleMiniProof.Host use Describes, HasWord, IsAt
 from native.List use length
-from std.Bool use true
+from std.Bool use Bool, true
+from WasmBackend.Proof.Areas use InArea
 from std.List use []
 from std.Option use some
 from std.Path use ◌≡◌
@@ -52,3 +56,8 @@ pub record HasTables (declarations : Declarations) (image : Image) (start : ℕ)
       → IsAt start places (table_item a) address
       → IsAt start places (table_item b) address
       → a ≡ b
+  -- Which addresses are in a thread local's area (`Areas.InArea`), as a test: the code may always
+  -- read and write them.
+  pub in_locals : (address : ℕ) → Bool
+  pub locals_in : (address : ℕ) → InArea declarations start places address → in_locals address ≡ true
+  pub locals_are : (address : ℕ) → in_locals address ≡ true → InArea declarations start places address

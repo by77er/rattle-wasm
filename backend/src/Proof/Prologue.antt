@@ -23,7 +23,8 @@ from WasmBackend.Bodies use first_temporary, in_arguments
 from WasmBackend.Proof.Calls use slots_length
 from WasmBackend.Proof.Assigning use stays_well_formed
 from WasmBackend.Proof.Commands use Does, Room, command_runs, reshow
-from WasmBackend.Proof.Convention use Entry, arguments_of
+from WasmBackend.Proof.Convention use Entry, Shown, arguments_of
+from WasmBackend.Proof.Returning use reach_of_shown
 from WasmBackend.Proof.Entering use
     Opened, Planned, Stops, activation_of, checks, found_at, is_free, keeps_all, opens, outermost
 from WasmBackend.Proof.Frame use Activation, Described, Stands, frame_pointer, rights_in, scene_of, the_frame
@@ -146,12 +147,16 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
         subst (λ m. Agree (Described this) m entry.start.bytes) (sym entry.same_memory) entry.agree in
       let formed0 : IsWellFormed setting this.start.memory this.start.bytes =
         subst (λ m. IsWellFormed setting m entry.start.bytes) (sym entry.same_memory) entry.well_formed in
+      let shown0 : Shown setting image places this.start.memory this.start.bytes s0.store =
+        subst (λ m. Shown setting image places m entry.start.bytes s0.store) (sym entry.same_memory)
+          entry.shown in
+      let reach = reach_of_shown {this = this} {s = s0} shown0 in
       let shows0 : Shows (scene_of this hp this.start.bytes formed0.has_bytes) s0 = record {
         pointer = rw entry.has_params refl;
         small = entry.shown.small;
-        readable = λ a r. entry.shown.readable a (rw entry.same_memory at r);
-        writable = λ a w. entry.shown.readable a (rw entry.same_memory at (writable_is_readable this hp a w));
-        has_bytes = λ a r. entry.shown.has_bytes a (rw entry.same_memory at r);
+        readable = λ a r. (reach a r).0;
+        writable = λ a w. (reach a (writable_is_readable this hp a w)).0;
+        has_bytes = λ a r. (reach a r).1;
       } in
       let has_words : (index w : ℕ) → index < 6 → get_elem? entry.words index ≡ some w
           → get_elem? locals0 (argument_local index) ≡ some (i64_of w) =

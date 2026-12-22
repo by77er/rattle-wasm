@@ -998,7 +998,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
 mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (target : Target)
     (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ)
     (stack_limit : ℕ) (low_limit : setting.stack.start ≤ stack_limit) (small_limit : stack_limit < 2 ^ 32)
-    (small_thread : thread < 2 ^ 64) (stack_low : end_of setting.stack < 2 ^ 32)
+    (small_thread : thread < 2 ^ 64) (no_thread : thread ≡ 0)
+    (stack_low : end_of setting.stack < 2 ^ 32)
     (image_not_null : 0 < image)
     (static_address : (id : StaticId) (address : ℕ) → MiniHost.IsAt image places (static_item id) address
         → setting.image.static_address id ≡ address)
@@ -1014,7 +1015,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
   abbrev answers : ℕ → Answers
   answers =
       F.answers h wasm helps stops target setting image places thread stack_limit low_limit small_limit
-        small_thread stack_low image_not_null static_address has_tables places_fit is_for_x86 target_is touched
+        small_thread no_thread stack_low image_not_null static_address has_tables places_fit is_for_x86 target_is touched
 
   pub follows_binary : (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (op : BinaryOp) (ty : Ty)
       (a b : Operand) (code : Code)
