@@ -648,3 +648,17 @@ mod _ (m : Module) where
           (grown_trans (perform h m fuel s vs i) (perform h m (fuel + extra) s vs i)
             (perform h m (suc (fuel + extra)) s vs i)
             (perform_more_fuel fuel extra s vs i) (perform_more (fuel + extra) s vs i))
+
+    -- So a run that ran out with store `t` shows `t`'s requests first in every run with more fuel,
+    pub ran_out_shows : (fuel extra : ℕ) (s : State) (vs : Stack) (es : Code) (t : Store)
+        → run h m fuel s vs es ≡ out_of_fuel t
+        → Since t.history (run h m (fuel + extra) s vs es)
+    ran_out_shows fuel extra s vs es t is =
+        subst (λ (o : Outcome). Grown o (run h m (fuel + extra) s vs es)) is (run_more_fuel fuel extra s vs es)
+
+    -- and one that trapped traps alike with more fuel (as do the other outcomes but running out).
+    pub trapped_stays : (fuel extra : ℕ) (s : State) (vs : Stack) (es : Code) (t : Store)
+        → run h m fuel s vs es ≡ trapping t
+        → run h m (fuel + extra) s vs es ≡ trapping t
+    trapped_stays fuel extra s vs es t is =
+        sym (subst (λ (o : Outcome). Grown o (run h m (fuel + extra) s vs es)) is (run_more_fuel fuel extra s vs es))
