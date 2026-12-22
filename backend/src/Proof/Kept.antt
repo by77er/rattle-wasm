@@ -1,0 +1,168 @@
+-- Code that calls no import keeps the host's history: it is the host's record of what it was asked.
+--
+-- `compute_same` follows `compute_keeps` in `model/src/Fuel.antt`, with equal histories in place of
+-- a suffix.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌
+from Wasm.Floats use Changed, changed, float_width, ill_typed, is_float, is_int, is_value
+from Wasm.Interpreter use
+    Outcome, branching, compute, finish_change, finished, out_of_fuel, returning, stuck, trapping
+from Wasm.Memory use is_inside, size_of
+from Wasm.Numbers use binary_bits, value
+from Wasm.Step use Event, Stack, State
+from Wasm.Syntax use
+    Code, Instr, Ty, Value, binary, br, br_if, br_table, change, compare, const, drop, eqz, f32, f64,
+    float_binary, float_compare, float_of, float_unary, global_get, global_set, i32, i32_of, i64, i64_of,
+    load, load_float, local_get, local_set, local_tee, memory_copy, memory_fill, memory_size, nop, return,
+    select, store, store_float, unary, unreachable, done, ◌⨾◌
+from WasmCompiler.Straight use execute, goes, is_straight
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, ◌∷◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The outcome's store, where it has one, has the history `earlier`.
+abbrev pub Same : List Event → Outcome → Type 0
+Same earlier (finished s _) = s.store.history ≡ earlier
+Same earlier (branching _ s _) = s.store.history ≡ earlier
+Same earlier (returning s _) = s.store.history ≡ earlier
+Same earlier (trapping t) = t.history ≡ earlier
+Same _ stuck = Unit
+Same earlier (out_of_fuel t) = t.history ≡ earlier
+
+same : (s : State) → s.store.history ≡ s.store.history
+same s = refl
+
+either_same : {earlier : List Event} {yes other : Outcome}
+    → (b : Bool) → Same earlier yes → Same earlier other → Same earlier (cond b yes other)
+either_same true it _ = it
+either_same false _ other = other
+
+change_same : (s : State) (vs : Stack) (x : Changed) → Same s.store.history (finish_change s vs x)
+change_same s _ (is_int _ (some _)) = same s
+change_same s _ (is_int _ none) = same s
+change_same s _ (is_float _ _ _) = same s
+change_same s _ (is_value _) = same s
+change_same _ _ ill_typed = tt
+
+binary_same : (s : State) (vs : Stack) (ty : Ty) (c : Option ℕ)
+    → Same s.store.history
+        (elim c [ some c ↦ finished s (value ty c ∷ vs) | none ↦ trapping s.store ])
+binary_same s _ _ (some _) = same s
+binary_same s _ _ none = same s
+
+found_same : (s : State) (vs : Stack) (found : Option Value)
+    → Same s.store.history (elim found [ some v ↦ finished s (v ∷ vs) | none ↦ stuck ])
+found_same s _ (some _) = same s
+found_same _ _ none = tt
+
+pub compute_same : (i : Instr) (s : State) (vs : Stack) → Same s.store.history (compute i s vs)
+unfolding compute
+compute_same nop s _ = same s
+compute_same unreachable s _ = same s
+compute_same drop s (_ ∷ _) = same s
+compute_same select s (i32_of _ ∷ _ ∷ _ ∷ _) = same s
+compute_same (const _) s _ = same s
+compute_same (unary i32 _) s (i32_of _ ∷ _) = same s
+compute_same (unary i64 _) s (i64_of _ ∷ _) = same s
+compute_same (binary i32 op) s (i32_of b ∷ i32_of a ∷ vs) = binary_same s vs i32 (binary_bits op 32 a b)
+compute_same (binary i64 op) s (i64_of b ∷ i64_of a ∷ vs) = binary_same s vs i64 (binary_bits op 64 a b)
+compute_same (compare i32 _) s (i32_of _ ∷ i32_of _ ∷ _) = same s
+compute_same (compare i64 _) s (i64_of _ ∷ i64_of _ ∷ _) = same s
+compute_same (eqz i32) s (i32_of _ ∷ _) = same s
+compute_same (eqz i64) s (i64_of _ ∷ _) = same s
+compute_same (float_unary f32 _) s (float_of f32 _ ∷ _) = same s
+compute_same (float_binary f32 _) s (float_of f32 _ ∷ float_of f32 _ ∷ _) = same s
+compute_same (float_compare f32 _) s (float_of f32 _ ∷ float_of f32 _ ∷ _) = same s
+compute_same (float_unary f64 _) s (float_of f64 _ ∷ _) = same s
+compute_same (float_binary f64 _) s (float_of f64 _ ∷ float_of f64 _ ∷ _) = same s
+compute_same (float_compare f64 _) s (float_of f64 _ ∷ float_of f64 _ ∷ _) = same s
+compute_same (change c) s (v ∷ vs) = change_same s vs (changed c v)
+compute_same (local_get x) s vs = found_same s vs (get_elem? s.locals x)
+compute_same (local_set x) s (_ ∷ _) = either_same (ltb x (length s.locals)) (same s) tt
+compute_same (local_tee x) s (_ ∷ _) = either_same (ltb x (length s.locals)) (same s) tt
+compute_same (global_get x) s vs = found_same s vs (get_elem? s.store.globals x)
+compute_same (global_set x) s (_ ∷ _) = either_same (ltb x (length s.store.globals)) (same s) tt
+compute_same (load _ w _ offset) s (i32_of address ∷ _) =
+    either_same (is_inside s.store.memory (address + offset) (size_of w)) (same s) (same s)
+compute_same (store i32 w offset) s (i32_of _ ∷ i32_of address ∷ _) =
+    either_same (is_inside s.store.memory (address + offset) (size_of w)) (same s) (same s)
+compute_same (store i64 w offset) s (i64_of _ ∷ i32_of address ∷ _) =
+    either_same (is_inside s.store.memory (address + offset) (size_of w)) (same s) (same s)
+compute_same (load_float ty offset) s (i32_of address ∷ _) =
+    either_same (is_inside s.store.memory (address + offset) (float_width ty / 8)) (same s) (same s)
+compute_same (store_float f32 offset) s (float_of f32 _ ∷ i32_of address ∷ _) =
+    either_same (is_inside s.store.memory (address + offset) (float_width f32 / 8)) (same s) (same s)
+compute_same (store_float f64 offset) s (float_of f64 _ ∷ i32_of address ∷ _) =
+    either_same (is_inside s.store.memory (address + offset) (float_width f64 / 8)) (same s) (same s)
+compute_same memory_copy s (i32_of size ∷ i32_of from ∷ i32_of to ∷ _) =
+    either_same (is_inside s.store.memory from size && is_inside s.store.memory to size) (same s) (same s)
+compute_same memory_fill s (i32_of size ∷ i32_of _ ∷ i32_of to ∷ _) =
+    either_same (is_inside s.store.memory to size) (same s) (same s)
+compute_same memory_size s _ = same s
+compute_same (br _) s _ = same s
+compute_same (br_table _ _) s (i32_of _ ∷ _) = same s
+compute_same return s _ = same s
+compute_same (br_if _) s (i32_of c ∷ _) = either_same (eqb c 0) (same s) (same s)
+-- Whatever is left is ill typed.
+compute_same (binary i32 _) _ (i64_of _ ∷ _ ∷ _) = tt
+compute_same (binary i64 _) _ (i32_of _ ∷ _ ∷ _) = tt
+compute_same (compare i32 _) _ (i64_of _ ∷ _ ∷ _) = tt
+compute_same (compare i64 _) _ (i32_of _ ∷ _ ∷ _) = tt
+compute_same (store i32 _ _) _ (i64_of _ ∷ i32_of _ ∷ _) = tt
+compute_same (store i64 _ _) _ (i32_of _ ∷ i32_of _ ∷ _) = tt
+compute_same (float_unary f32 _) _ (float_of f64 _ ∷ _) = tt
+compute_same (float_binary f32 _) _ (float_of f64 _ ∷ _ ∷ _) = tt
+compute_same (float_binary f32 _) _ (float_of f32 _ ∷ float_of f64 _ ∷ _) = tt
+compute_same (float_compare f32 _) _ (float_of f64 _ ∷ _ ∷ _) = tt
+compute_same (float_compare f32 _) _ (float_of f32 _ ∷ float_of f64 _ ∷ _) = tt
+compute_same (store_float f32 _) _ (float_of f64 _ ∷ i32_of _ ∷ _) = tt
+compute_same (float_unary f64 _) _ (float_of f32 _ ∷ _) = tt
+compute_same (float_binary f64 _) _ (float_of f32 _ ∷ _ ∷ _) = tt
+compute_same (float_binary f64 _) _ (float_of f64 _ ∷ float_of f32 _ ∷ _) = tt
+compute_same (float_compare f64 _) _ (float_of f32 _ ∷ _ ∷ _) = tt
+compute_same (float_compare f64 _) _ (float_of f64 _ ∷ float_of f32 _ ∷ _) = tt
+compute_same (store_float f64 _) _ (float_of f32 _ ∷ i32_of _ ∷ _) = tt
+compute_same (binary i32 _) _ (float_of _ _ ∷ _ ∷ _) = tt
+compute_same (binary i64 _) _ (float_of _ _ ∷ _ ∷ _) = tt
+compute_same (compare i32 _) _ (float_of _ _ ∷ _ ∷ _) = tt
+compute_same (compare i64 _) _ (float_of _ _ ∷ _ ∷ _) = tt
+compute_same (store i32 _ _) _ (float_of _ _ ∷ i32_of _ ∷ _) = tt
+compute_same (store i64 _ _) _ (float_of _ _ ∷ i32_of _ ∷ _) = tt
+compute_same (float_binary f32 _) _ (i32_of _ ∷ _ ∷ _) = tt
+compute_same (float_compare f32 _) _ (i32_of _ ∷ _ ∷ _) = tt
+compute_same (store_float f32 _) _ (i32_of _ ∷ i32_of _ ∷ _) = tt
+compute_same (float_binary f32 _) _ (i64_of _ ∷ _ ∷ _) = tt
+compute_same (float_compare f32 _) _ (i64_of _ ∷ _ ∷ _) = tt
+compute_same (store_float f32 _) _ (i64_of _ ∷ i32_of _ ∷ _) = tt
+compute_same (float_binary f64 _) _ (i32_of _ ∷ _ ∷ _) = tt
+compute_same (float_compare f64 _) _ (i32_of _ ∷ _ ∷ _) = tt
+compute_same (store_float f64 _) _ (i32_of _ ∷ i32_of _ ∷ _) = tt
+compute_same (float_binary f64 _) _ (i64_of _ ∷ _ ∷ _) = tt
+compute_same (float_compare f64 _) _ (i64_of _ ∷ _ ∷ _) = tt
+compute_same (store_float f64 _) _ (i64_of _ ∷ i32_of _ ∷ _) = tt
+compute_same _ _ _ = tt
+
+
+goes_same : {earlier : List Event} {s' : State} {vs' : Stack} (b : Bool) (o : Outcome)
+    (next : State → Stack → Option (State × Stack))
+    → Same earlier o
+    → ((s₁ : State) (vs₁ : Stack) → next s₁ vs₁ ≡ some (s', vs') → s'.store.history ≡ s₁.store.history)
+    → goes b o next ≡ some (s', vs') → s'.store.history ≡ earlier
+goes_same true (finished s₁ vs₁) _ same_o later is = later s₁ vs₁ is ∙ same_o
+goes_same true (branching _ _ _) _ _ _ is = absurd (none-ne-some _ is)
+goes_same true (returning _ _) _ _ _ is = absurd (none-ne-some _ is)
+goes_same true (trapping _) _ _ _ is = absurd (none-ne-some _ is)
+goes_same true stuck _ _ _ is = absurd (none-ne-some _ is)
+goes_same true (out_of_fuel _) _ _ _ is = absurd (none-ne-some _ is)
+goes_same false _ _ _ _ is = absurd (none-ne-some _ is)
+
+-- Straight code keeps the history.
+pub execute_same : (code : Code) (s s' : State) (vs vs' : Stack)
+    → execute code s vs ≡ some (s', vs') → s'.store.history ≡ s.store.history
+execute_same done s s' vs vs' is = sym (ap (λ (o : Option (State × Stack)). elim o [ some (a, _) ↦ a.store.history | none ↦ s.store.history ]) is)
+execute_same (i ⨾ code) s s' vs vs' is =
+    goes_same (is_straight i) (compute i s vs) (execute code) (compute_same i s vs)
+      (λ s₁ vs₁ later. execute_same code s₁ s' vs₁ vs' later) is

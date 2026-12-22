@@ -24,6 +24,8 @@ mod _ (h : Host) (m : Module) where
   pub record Returns (s : State) (body : Code) (count : ℕ) (store : Store) (results : Stack) : Type 0 where
     pub goes : (fuel : ℕ)
         → Spent (run h m fuel s [] body) ⊎ Ending count (run h m fuel s [] body) store results
+    -- The body calls no import.
+    pub keeps : store.history ≡ s.store.history
 
   pub leads_call : {s : State} {vs args : Stack} {x : ℕ} {f : W.Function} {store : Store}
       {results : Stack}
@@ -33,7 +35,7 @@ mod _ (h : Host) (m : Module) where
           store results
       → Leads h m s (args ++ vs) (W.call x ⨾ done) (record s { store = store }) (results ++ vs)
   unfolding run perform after_call
-  leads_call {s} {vs} {args} {x} {f} {store} {results} is_own is_split body = record { goes = goes }
+  leads_call {s} {vs} {args} {x} {f} {store} {results} is_own is_split body = record { goes = goes; keeps = body.keeps }
     where
       inside : State
       inside = record { store = s.store; locals = entered f args }

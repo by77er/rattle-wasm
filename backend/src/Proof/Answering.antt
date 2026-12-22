@@ -23,7 +23,8 @@ from Wasm.Numbers use zero_of
 from WasmBackend.Proof.Convention use Entry, Exit
 from WasmBackend.Proof.Reaches use
     Answers, End, Now, Platform, Reaches, aborted, faulted, now_of, nowhere, returned, stopped
-from RattleDenotation.Platform use Event
+from RattleDenotation.Platform use Event, calls_in
+from WasmBackend.Proof.HostHistory use Seen
 
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from RattleTrees.Node use ◌⊕◌
@@ -34,7 +35,7 @@ mod _ (platform : Platform) (enter : Invocation → Tree (Op ⊕ Call) Value) wh
   answers_at zero = nowhere
   answers_at (suc depth) = λ memory i later end. Reaches platform (answers_at depth) memory (enter i) later end
 
-mod _ (setting : Setting) (image : ℕ) (places : Places) where
+mod _ (platform : Platform) (setting : Setting) (image : ℕ) (places : Places) where
   -- How a compiled function's run may end, given how MIR's call may: `Mir later end`.
   pub data Ends (Mir : Now → End Value → Type 0) {i : Invocation} {memory : Memory} {store : Store}
       {params : List W.Value} (entry : Entry setting image places i memory store params)
@@ -47,6 +48,8 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) where
     gives : {later : Now} {s : State} {rest : Stack} {word : ℕ} {value : Value}
         → Mir later (returned value)
         → Exit setting image places entry later.memory s.store word value
+        -- The host has seen MIR's calls.
+        → Seen platform s.store.history (calls_in later.trace)
         → Ends Mir entry (Outcome.returning s (i64_of word ∷ rest))
 
 mod _ (h : Host) (m : Module) (platform : Platform) (enter : Invocation → Tree (Op ⊕ Call) Value)
@@ -60,15 +63,16 @@ mod _ (h : Host) (m : Module) (platform : Platform) (enter : Invocation → Tree
       (params : List W.Value) (fuel : ℕ)
       → IsFor x f i
       → (entry : Entry setting image places i memory store params)
+      → Seen platform store.history (calls_in trace)
       → fuel ≤ depth
-      → Ends setting image places (answers_at platform enter (suc depth) (now_of memory trace) i) entry
+      → Ends platform setting image places (answers_at platform enter (suc depth) (now_of memory trace) i) entry
           (run h m fuel (record { store = store; locals = params ++ map zero_of f.locals }) [] f.body)
 
   -- With no fuel, nothing happens.
   pub answered_zero : Answered zero
   unfolding run
-  answered_zero x f i memory trace store params zero _ entry _ = runs_out
-  answered_zero x f i memory trace store params (suc _) _ entry within = absurd (omega only within)
+  answered_zero x f i memory trace store params zero _ entry _ _ = runs_out
+  answered_zero x f i memory trace store params (suc _) _ entry _ within = absurd (omega only within)
 
   -- So, given the step from one depth to the next, at every depth.
   pub answered_all : ((depth : ℕ) → Answered depth → Answered (suc depth)) → (depth : ℕ) → Answered depth
