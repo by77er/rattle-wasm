@@ -17,6 +17,35 @@ from WasmBackend.Words use number_code
 from WasmBackend.Words use frame_pointer as fp_local
 from WasmBackend.Proof.Runs use Leads, after_it, begins, if_performs, label_end, leads_done, leads_if, leads_straight, leads_then
 from WasmCompiler.Correct use then-done
+from Rattle.assembler.specs.Lemmas.Bytes use load-stored
+from RattleMiniProof.Activation.Changes use same_load
+from RattleMiniProof.Control.Passing use stored_elsewhere
+from RattleMini.Frames use spare_depth
+from WasmBackend.Bodies use argument_local, keep_arguments
+from WasmBackend.Words use Frame as CodeFrame
+from Rattle.assembler.specs.Machine use stored
+from RattleMini.Frames use image_depth
+from RattleMini.Words use below
+from RattleMiniProof.Machine.Meaning use AllIn
+from Wasm.Memory use is_inside, write_number
+from Wasm.Step use with_memory
+from WasmBackend.Proof.Commands use addresses_run, inside_written, unwrapped
+from WasmBackend.Proof.Frame use rights_in, scene_of, the_frame
+from WasmBackend.Proof.Returned use stored_has_bytes, stored_in, stored_same, writable_is_readable
+from WasmBackend.Proof.Statements use from_some
+from WasmBackend.Proof.WordCode use Helps, Shows, code_frame
+from WasmBackend.Words use address_code, as_address
+from native.List use length
+from Rattle.assembler.specs.Machine use load
+from RattleFunction.Agreement use Agree, IsWellFormed, has_byte
+from RattleFunction.Proofs.Frame use InFrame, frame_at_start, is_spill, no_slots
+from RattleLanguage.Bytes use end_of
+from RattleMini.Frames use result_depth
+from RattleMiniProof.Invariant use Heap
+use RattleMachine.History
+from WasmBackend.Proof.Frame use Described, IsLaidOut, Scope, frame_pointer
+from WasmBackend.Proof.Homes use arguments_top, is_ordered
+from RattleFunction.Proofs.Blocks use any_at
 from Rattle.x64_refinement.specs.Convention use padded, type_size
 from RattleDenotation.Context use Context, concrete
 from RattleDenotation.Denotation use can_start
@@ -42,7 +71,7 @@ from native.List use get_elem?
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use some
+from std.Option use some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- The host's calls that stop the program stop it: they trap, unless the fuel runs out first.
@@ -132,6 +161,12 @@ mod _ (h : Host) (m : Module) (stops : Stops h m) where
                     (goes_within le ((leads_if h m {c = 0} {results = []} (leads_done h m)).goes rest more))
             ])
 
+-- An element of a list, below its length.
+pub found_at : {A : Type 0} (l : List A) (j : ℕ) → j < length l → (a : A) × (get_elem? l j ≡ some a)
+found_at [] j never = absurd (omega only never)
+found_at (a ∷ _) zero _ = (a, refl)
+found_at (_ ∷ rest) (suc j) inside = found_at rest j (omega only inside)
+
 -- ---- The callee's activation
 
 mod _ (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ) where
@@ -196,3 +231,197 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ) where
       has_result_type = planned.has_result_type;
       result_is_lent = lent;
     }
+
+-- ---- The frame before the prologue's stores
+
+-- The outermost scope: no blocks yet.
+abbrev pub outermost : (this : Activation) → Scope this
+outermost this = record {
+  top = this.plan.homes_end;
+  blocks = no_slots;
+  frames = [];
+  has_top = omega only this.is_planned.is_ordered;
+  has_blocks = λ _ _ never. absurd (cc only never);
+}
+
+mod _ (this : Activation) (agree : Agree (Described this) this.start.memory this.start.bytes)
+    (well_formed : IsWellFormed this.setting this.start.memory this.start.bytes) where
+  -- Only the top of the frame, below the frame pointer, has been written.
+  abbrev pub KeepsRest : (bytes : ℕ → ℕ) → Type 0
+  KeepsRest bytes =
+      (address : ℕ)
+      → (address + 64 < frame_pointer this) ⊎ (frame_pointer this ≤ address)
+      → bytes address ≡ this.start.bytes address
+
+  pub is_free : (address : ℕ)
+      → (this.setting.stack.start ≤ address) × (address < arguments_top this)
+      → is_private this.setting this.start.memory address ≡ true
+  is_free address inside =
+      is_spill (frame_at_start {start = this.start} {Describes = Described this} agree)
+        well_formed address inside.1 (grind_qf only (inside, (is_ordered this).is_inside))
+        λ _ _ never. absurd (cc only never)
+
+  pub in_frame : (bytes : ℕ → ℕ)
+      → KeepsRest bytes
+      → InFrame this.start (Described this) no_slots this.start.memory bytes
+  in_frame bytes keeps =
+      let order = is_ordered this in
+      let first = frame_at_start {start = this.start} {Describes = Described this} agree in
+      record {
+        agree = λ id block address found has.
+            let cases : ((address + 64 < frame_pointer this) ⊎ (frame_pointer this ≤ address))
+                ⊎ ((this.setting.stack.start ≤ address) × (address < arguments_top this)) =
+              omega only (order.has_reserve, order.has_frame, order.has_return, order.has_plan) in
+            elim cases [
+              | inl outside ↦ rw (keeps address outside) (first.agree id block address found has)
+              | inr inside ↦ absurd (
+                  grind_qf only (is_free address inside,
+                    any_at (has_byte address) this.start.memory id block found has))
+            ];
+        grows = first.grows;
+        blocks = first.blocks;
+        are_new = first.are_new;
+        keeps_callers = λ address above _. keeps address (omega only (above, order.has_return));
+      }
+
+  pub laid_out : (bytes : ℕ → ℕ)
+      → KeepsRest bytes
+      → load 8 (frame_pointer this - result_depth) bytes ≡ this.result
+      → IsLaidOut this (outermost this) this.start.memory bytes
+  laid_out bytes keeps has_result = record {
+    in_frame = in_frame bytes keeps;
+    has_result_address = has_result;
+  }
+
+-- ---- The prologue's stores
+
+mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (this : Activation)
+    (agree : Agree (Described this) this.start.memory this.start.bytes)
+    (well_formed : IsWellFormed this.setting this.start.memory this.start.bytes)
+    (hp : Heap) (same_memory : hp.memory ≡ this.start.memory) where
+  -- The top of the frame may be written, but for where the image's address would be.
+  pub top_is_writable : (depth : ℕ) → result_depth ≤ depth → depth ≤ 64
+      → AllIn (rights_in this hp).may_write (frame_pointer this - depth) 8
+  top_is_writable depth low high a from below_end =
+      let order = is_ordered this in
+      let is_hidden : is_private this.setting hp.memory a ≡ true =
+        rw same_memory (is_free this agree well_formed a
+          (omega only (from, below_end, low, high, order.has_reserve, order.has_frame, order.has_plan,
+            order.has_return))) in
+      let is_deep : 64 ≤ frame_pointer this = omega only (order.has_frame, order.has_plan) in
+      grind_qf only (is_hidden, from, below_end, low, high, is_deep)
+
+  -- A store of a local's word below the frame pointer.
+  pub stores_below : (bytes : ℕ → ℕ) (are : (address : ℕ) → bytes address < 256) (s : State)
+      → Shows (scene_of this hp bytes are) s
+      → (depth : ℕ) → result_depth ≤ depth → depth ≤ 64
+      → (j word : ℕ) → get_elem? s.locals j ≡ some (i64_of word) → word < 2 ^ 64
+      → (vs : Stack)
+      → Leads h wasm s vs
+          ((W.local_get fp_local ⨾ number_code depth then W.binary W.i64 W.sub ⨾ as_address)
+            then (W.local_get j ⨾ W.store W.i64 W.bits64 0 ⨾ done))
+          (stored_in s (frame_pointer this - depth) 8 word) vs
+        × Shows (scene_of this hp (stored 8 (frame_pointer this - depth) word bytes)
+            (stored_has_bytes 8 (frame_pointer this - depth) word bytes are))
+          (stored_in s (frame_pointer this - depth) 8 word)
+  unfolding compute RattleMiniProof.Machine.Meaning.CanCompute RattleMiniProof.Machine.Meaning.value WasmBackend.Words.word_code
+  stores_below bytes are s shows depth low high j word found small vs =
+      let rights = rights_in this hp in
+      let order = is_ordered this in
+      let address = frame_pointer this - depth in
+      let writable = top_is_writable depth low high in
+      let unwrapped_address : address % 2 ^ 32 ≡ address =
+        unwrapped h wasm (the_frame this) this.fits rights helps s shows address 8 omega writable in
+      let addresses : Leads h wasm s vs
+          (W.local_get fp_local ⨾ number_code depth then W.binary W.i64 W.sub ⨾ as_address)
+          s (i32_of (address % 2 ^ 32) ∷ vs) =
+        from_some
+          {P = WasmBackend.Proof.Commands.Addresses h wasm (the_frame this) this.fits rights helps (below depth)}
+          (address_code (code_frame (the_frame this)) (below depth)) refl
+          (addresses_run h wasm (the_frame this) this.fits rights helps (below depth))
+          bytes are s shows (omega only (order.has_plan, order.has_frame, high)) vs in
+      let inside_memory : is_inside s.store.memory address 8 ≡ true =
+        inside_written h wasm (the_frame this) this.fits rights helps s shows address 8 omega writable in
+      let plus_zero : address + 0 ≡ address = omega in
+      let store_last : Leads h wasm s (i32_of address ∷ vs)
+          (W.local_get j ⨾ W.store W.i64 W.bits64 0 ⨾ done)
+          (stored_in s address 8 word) vs =
+        leads_straight h wasm _ (rw (found, plus_zero, inside_memory) refl) in
+      (leads_then h wasm addresses (rw unwrapped_address store_last),
+        record {
+          pointer = shows.pointer;
+          small = shows.small;
+          readable = shows.readable;
+          writable = shows.writable;
+          has_bytes = λ a readable.
+              WasmBackend.Proof.Commands.writes_stored 8 address word s.store.memory.bytes a
+              ∙ stored_same 8 address word s.store.memory.bytes bytes a (shows.has_bytes a readable);
+        })
+
+  -- What the prologue has done once it has kept the first `count` words.
+  mod _ (words : List ℕ) (locals : List W.Value)
+      (has_words : (index w : ℕ) → index < 6 → get_elem? words index ≡ some w
+          → get_elem? locals (argument_local index) ≡ some (i64_of w))
+      (small_words : (index w : ℕ) → get_elem? words index ≡ some w → w < 2 ^ 64) where
+    pub record Opened (count : ℕ) (s : State) : Type 0 where
+      pub bytes : ℕ → ℕ
+      pub are : (address : ℕ) → bytes address < 256
+      pub keeps : KeepsRest this agree well_formed bytes
+      pub has_result : load 8 (frame_pointer this - result_depth) bytes ≡ this.result
+      pub spilled : (index w : ℕ) → index < count → get_elem? words index ≡ some w
+          → load 8 (frame_pointer this - spare_depth index) bytes ≡ w
+      pub shows : Shows (scene_of this hp bytes are) s
+      pub same_locals : s.locals ≡ locals
+
+    pub keeps_all : (frame : CodeFrame) (stack_limit : ℕ) (context : Context) (plan : Plan) (temporary : ℕ)
+        → (index count : ℕ) → index + count ≤ 6 → index + count ≤ length words
+        → (s : State) → Opened index s → (vs : Stack)
+        → (s' : State) × Leads h wasm s vs (keep_arguments frame stack_limit context plan temporary index count) s' vs
+          × Opened (index + count) s'
+    unfolding keep_arguments
+    keeps_all frame stack_limit context plan temporary index zero _ _ s opened vs =
+        (s, leads_done h wasm, subst (λ k. Opened k s) (omega only) opened)
+    keeps_all frame stack_limit context plan temporary index (suc count) six inside s opened vs =
+        let (w, is_w) = found_at words index (omega only inside) in
+        let depth = spare_depth index in
+        let address = frame_pointer this - depth in
+        let order = is_ordered this in
+        let is_deep : 64 ≤ frame_pointer this = omega only (order.has_frame, order.has_plan) in
+        let local : get_elem? s.locals (argument_local index) ≡ some (i64_of w) =
+          rw opened.same_locals (has_words index w (omega only six) is_w) in
+        let small = small_words index w is_w in
+        let (leads1, shows1) =
+          stores_below opened.bytes opened.are s opened.shows depth (omega only six) (omega only six)
+            (argument_local index) w local small vs in
+        let s1 = stored_in s address 8 w in
+        let bytes1 = stored 8 address w opened.bytes in
+        let opened1 : Opened (suc index) s1 = record {
+          bytes = bytes1;
+          are = stored_has_bytes 8 address w opened.bytes opened.are;
+          keeps = λ a outside.
+              stored_elsewhere 8 address w opened.bytes a (omega only (outside, six, is_deep))
+              ∙ opened.keeps a outside;
+          has_result =
+              same_load 8 _ bytes1 opened.bytes
+                (λ a low high. stored_elsewhere 8 address w opened.bytes a (omega only (low, high, six, is_deep)))
+              ∙ opened.has_result;
+          spilled = λ other w' below_next found.
+              let cases : (other < index) ⊎ (other ≡ index) = omega only below_next in
+              elim cases [
+                | inl earlier ↦
+                    same_load 8 _ bytes1 opened.bytes
+                      (λ a low high. stored_elsewhere 8 address w opened.bytes a
+                        (omega only (low, high, earlier, six, is_deep)))
+                    ∙ opened.spilled other w' earlier found
+                | inr same ↦
+                    let same_word : w ≡ w' =
+                      some-injective _ _ (sym is_w ∙ rw (← same) found) in
+                    rw (same, ← same_word) (omega only (load-stored 8 address w opened.bytes, small))
+              ];
+          shows = shows1;
+          same_locals = opened.same_locals;
+        } in
+        let (s2, leads2, opened2) =
+          keeps_all frame stack_limit context plan temporary (suc index) count (omega only six)
+            (omega only inside) s1 opened1 vs in
+        (s2, leads_then h wasm leads1 leads2, subst (λ k. Opened k s2) (omega only) opened2)
