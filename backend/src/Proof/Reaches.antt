@@ -1,4 +1,5 @@
--- One finite run of a MIR computation, with Rattle's own memory.
+-- One finite run of a MIR computation, or the part of one so far (`paused`), with Rattle's own
+-- memory.
 --
 -- After the first-stage compiler's `WasmCompiler.Reaches` (this repository), with the rules that the
 -- backend needs besides: a reservation goes on, or aborts as Rattle's machine says
@@ -55,6 +56,8 @@ pub data End (A : Type 0) : Type 0 where
   -- A system call that exits ended the program (`RattleMachine.Machine.stopped`); its status is the
   -- call's argument, in the trace.
   stopped : End A
+  -- The run so far: it may go on from here. A run that never ends is paused at each point.
+  paused : End A
 
 -- What a reservation that fails aborts with, as Rattle's machine has it.
 abbrev pub shortage : Room → Option AbortKind
@@ -92,6 +95,8 @@ pub data Reaches (platform : Platform) (answers : Answers) {A : Type 0}
       → root t ≡ ret a
       → Reaches platform answers m t m (returned a)
   faults : {m : Now} {t : Tree (Op ⊕ Call) A} → root t ≡ fault → Reaches platform answers m t m faulted
+  -- A run may stop being watched anywhere: what it has done so far is a run that pauses.
+  pauses : {m : Now} {t : Tree (Op ⊕ Call) A} → Reaches platform answers m t m paused
   aborts : {m : Now} {t : Tree (Op ⊕ Call) A} {kind : AbortKind} {next : ⊥ → Tree (Op ⊕ Call) A}
       → root t ≡ op (inl (abort kind)) next
       → Reaches platform answers m t m (aborted kind)
@@ -141,6 +146,10 @@ pub data Reaches (platform : Platform) (answers : Answers) {A : Type 0}
       → root t ≡ op (inr i) next
       → answers m i m' stopped
       → Reaches platform answers m t m' stopped
+  call_pauses : {m m' : Now} {t : Tree (Op ⊕ Call) A} {i : Invocation} {next : Value → Tree (Op ⊕ Call) A}
+      → root t ≡ op (inr i) next
+      → answers m i m' paused
+      → Reaches platform answers m t m' paused
   -- ---- Requests to the world, with one thread (`Alone.antt`)
   atomics : {m m' : Now} {middle : Memory} {t : Tree (Op ⊕ Call) A} {end : End A} {order : Ordering}
       {o : AtomicOp} {pointer : Pointer} {size : ℕ} {next : AtomicAnswer o → Tree (Op ⊕ Call) A}
@@ -410,6 +419,36 @@ mod _ {platform : Platform} {answers : Answers} {A B : Type 0} (f : A → Tree (
   stops-bind (exits_program {next = after} {junk = junk} is row started exits) =
       exits_program {next = λ c. after c >>= f} {junk = junk} (begins is) row started exits
 
+  pub pauses-bind : {m m' : Now} {t : Tree (Op ⊕ Call) A}
+      → Reaches platform answers m t m' paused
+      → Reaches platform answers m (t >>= f) m' paused
+  pauses-bind pauses = pauses
+  pauses-bind (chooses {next = after} is choice rest) =
+      chooses {next = λ c. after c >>= f} (begins is) choice (pauses-bind rest)
+  pauses-bind (remembers {o = o} {next = after} {choice = choice} is does rest) =
+      remembers {o = o} {next = λ c. after c >>= f} {choice = choice} (begins is) does (pauses-bind rest)
+  pauses-bind (reserves {room = room} {next = after} is rest) =
+      reserves {room = room} {next = λ c. after c >>= f} (begins is) (pauses-bind rest)
+  pauses-bind (calls {next = after} is answer rest) =
+      calls {next = λ c. after c >>= f} (begins is) answer (pauses-bind rest)
+  pauses-bind (call_pauses {next = after} is answer) = call_pauses {next = λ c. after c >>= f} (begins is) answer
+  pauses-bind (atomics {next = after} is does rest) =
+      atomics {next = λ c. after c >>= f} (begins is) does (pauses-bind rest)
+  pauses-bind (fences {next = after} is rest) = fences {next = λ c. after c >>= f} (begins is) (pauses-bind rest)
+  pauses-bind (waits {next = after} is held rest) =
+      waits {next = λ c. after c >>= f} (begins is) held (pauses-bind rest)
+  pauses-bind (wakes {next = after} is rest) = wakes {next = λ c. after c >>= f} (begins is) (pauses-bind rest)
+  pauses-bind (spawn_fails {next = after} is rest) =
+      spawn_fails {next = λ c. after c >>= f} (begins is) (pauses-bind rest)
+  pauses-bind (finds_local {address = address} {next = after} is does rest) =
+      finds_local {address = address} {next = λ c. after c >>= f} (begins is) does (pauses-bind rest)
+  pauses-bind (remaps {choice = choice} {next = after} is does rest) =
+      remaps {choice = choice} {next = λ c. after c >>= f} (begins is) does (pauses-bind rest)
+  pauses-bind
+      (replies {next = after} {junk = junk} {received = received} is row started goes filled fit allowed rest) =
+      replies {next = λ c. after c >>= f} {junk = junk} {received = received} (begins is) row started goes
+        filled fit allowed (pauses-bind rest)
+
 -- A request to the world that goes on, as one of the rules above has it: every run from `t` that
 -- takes it goes on from `t'`.
 pub data WorldStep (target : Target) {A : Type 0}
@@ -481,6 +520,8 @@ widen (calls _ never _) = elim never [ ]
 widen (call_faults _ never) = elim never [ ]
 widen (call_aborts _ never) = elim never [ ]
 widen (call_stops _ never) = elim never [ ]
+widen (call_pauses _ never) = elim never [ ]
+widen pauses = pauses
 widen (atomics is does rest) = atomics is does (widen rest)
 widen (atomic_misuses is does) = atomic_misuses is does
 widen (fences is rest) = fences is (widen rest)
