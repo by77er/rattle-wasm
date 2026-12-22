@@ -4,14 +4,14 @@
 -- room for the frame. A compiled one runs its prologue (`Prologue`), its body (`Structure`), and
 -- hands back what MIR's call returns (`Returning`), or traps where MIR faults or aborts.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Operations use Call, Invocation, Op, for_frame, for_tables, reserve
 from RattleDenotation.Denotation use
     aborting, can_start, check_result, context_of, goes_on, or_fault, reserving, returned_value, run_body,
     run_function
 from RattleDenotation.Context use have_types
 from RattleDenotation.Denotation use Flow
-from native.List use get_elem?
+from native.List use get_elem?, length
 from RattleLanguage.Syntax use local_types
 from WasmBackend.Proof.Reaches use aborts-bind, faults-bind
 from RattleDenotation.Tables use builds_tables
@@ -35,7 +35,49 @@ use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, done, ◌then◌
 from WasmBackend.Bodies use overflows
 from WasmBackend.Bodies use stops as stopping_code
-from WasmBackend.Proof.Answering use Ends, answers_at
+from WasmBackend.Proof.Answering use Answered, Ends, answers_at
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Syntax use Body, Rvalue, Statement, Ty, with_storage, assign
+from RattleLanguage.Types use Concrete
+from RattleMini.Simple use simple
+from RattleMini.Words use Command
+use RattleMachine.History
+use RattleDenotation.Denotation as Den
+use WasmBackend.Bodies as B
+from WasmBackend.Proof.Assigning use IsDoneBy
+from WasmBackend.Proof.Calls use Calling
+from WasmBackend.Proof.Control use Follows
+from WasmBackend.Proof.Frame use Activation, Scope, Stands, the_frame
+from WasmBackend.Proof.Returning use Gives
+from WasmBackend.Proof.Structure use Proves, ProvesBody
+from WasmBackend.Proof.WordCode use Helps, code_frame
+from WasmBackend.Words use Frame as CodeFrame
+from RattleDenotation.Context use Context, concrete, has_type
+from RattleDenotation.Denotation use Flow
+from RattleFunction.Agreement use MayBecome
+from RattleFunction.Proofs.Blocks use by_test
+from RattleFunction.Proofs.Frame use frame_at_exit
+from RattleLanguage.Options use all, bind, is_some, only_if
+from WasmBackend.Proof.Calls use Callees
+from RattleLanguage.Proofs.Bytes use same_type_iff
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Function
+from RattleMini.Control use plan_for
+from RattleMini.Objects use size
+from RattleMiniProof.Control.Plans use plan_is_right, planned_can_start
+from WasmBackend.Bodies use first_temporary
+from WasmBackend.Proof.Calls use calls_ok
+from WasmBackend.Proof.Control use After
+from WasmBackend.Proof.Convention use Exit
+from WasmBackend.Proof.Entering use Planned, activation_of, outermost
+from WasmBackend.Proof.Prologue use Entered, prologue_runs
+from WasmBackend.Proof.Reaches use End, faulted, returned
+from RattleLanguage.Types use instantiate
+from Wasm.Step use State
+from WasmBackend.Proof.Returning use Returned, returns_ok
+from WasmBackend.Proof.Structure use Leaves, body_ok
+from WasmBackend.Words use one
+from Wasm.Interpreter use Outcome
 use WasmBackend.Proof.Answering as A
 from WasmBackend.Proof.Convention use Entry
 from WasmBackend.Proof.Entering use Stops
@@ -43,7 +85,7 @@ from WasmBackend.Proof.Reaches use Reaches, aborted
 from WasmCompiler.Correct use then-done
 from std.List use List, [], map, ◌++◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use none, some
+from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 mod _ (h : Host) (wasm : Module) (stops : Stops h wasm) (target : Target) (setting : Setting)
@@ -182,3 +224,354 @@ mod _ (h : Host) (wasm : Module) (stops : Stops h wasm) (target : Target) (setti
             (aborted kind)
         → Reaches target answers m (run_function context f arguments) m' (aborted kind)
     body_aborts typed body = rw typed (reaches-bind _ (Reaches.ends (root-node _)) (aborts-bind _ body))
+
+-- ---- One more level of calls
+
+mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (target : Target)
+    (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ)
+    (stack_limit : ℕ) (low_limit : setting.stack.start ≤ stack_limit) (small_limit : stack_limit < 2 ^ 32)
+    (small_thread : thread < 2 ^ 64)
+    (places_fit : (item : RattleMini.Item.Item) (offset : ℕ) → places item ≡ some offset
+        → offset < 2 ^ 31 × image + offset < 2 ^ 47)
+    (is_for_x86 : setting.program.declarations.target ≡ RattleLanguage.Target.x86_64)
+    (touched : List History.Access) where
+  abbrev pub cf : CodeFrame
+  cf = record { places = places; image = image; thread = thread }
+
+  abbrev pub enter_of : Invocation → Tree (Op ⊕ Call) RattleLanguage.Value.Value
+  enter_of = enter setting.program
+
+  -- The module's function `f` runs the call `i`: it is the code for the callee.
+  abbrev pub IsFor : ℕ → W.Function → Invocation → Type 0
+  IsFor _ f i =
+      (callee : RattleLanguage.Value.Callee) × (arguments : List RattleLanguage.Value.Value)
+      × (result : Concrete) × (i ≡ Invocation.call callee arguments result)
+      × (f ≡ B.function_code cf stack_limit setting.program.declarations setting.program.functions callee)
+
+  abbrev pub answers : ℕ → WasmBackend.Proof.Reaches.Answers
+  answers depth = answers_at target enter_of depth
+
+  -- What is still proved apart, for a function's frame: the data statements.
+  pub record Rest (this : Activation) (t : ℕ) (depth : ℕ) (result : Concrete) : Type 1 where
+    pub simple_done : (scope : Scope this) (statement : Statement) (command : Command)
+        → simple this.context this.plan this.places statement ≡ some command
+        → IsDoneBy target this scope
+            (λ locals. Den.run_statement this.context (local_types this.f) statement locals) command
+    pub specials : (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (rvalue : Rvalue) (code : Code)
+        → B.special (code_frame (the_frame this)) stack_limit this.context this.plan t to rvalue ≡ some code
+        → Follows h wasm target (answers (suc depth)) (Stands this scope touched t) (Gives this result scope)
+            (suc depth) labels
+            (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
+    pub storage : (pointer : ℕ) (ty : Ty) (body : Body)
+        → ProvesBody h wasm target (answers (suc depth)) this touched t (Gives this result) (suc depth)
+            stack_limit result body
+        → Proves h wasm target (answers (suc depth)) this touched t (Gives this result) (suc depth)
+            stack_limit result (with_storage pointer ty body)
+
+  mod _ (rest : (this : Activation) (t depth : ℕ) (result : Concrete) → Rest this t depth result)
+      (calling : (this : Activation) (t depth : ℕ) (result : Concrete)
+          → Calling h wasm target (answers (suc depth)) this touched t helps (Gives this result) (suc depth)
+              stack_limit result IsFor) where
+    -- What compiling the function gave.
+    pub record Compiled (context : Context) (mf : Function) (fw : W.Function) : Type 0 where
+      pub result : Concrete
+      pub has_result : concrete context mf.result ≡ some result
+      pub bytes : ℕ
+      pub has_size : size setting.program.declarations result ≡ some bytes
+      pub env_ok : all is_some context.environment ≡ true
+      pub plan : RattleMini.Frames.Plan
+      pub has_plan : plan_for context mf ≡ some plan
+      pub enter_code : Code
+      pub is_enter : B.prologue cf stack_limit context plan (first_temporary (length mf.parameters))
+          (length mf.parameters) ≡ some enter_code
+      pub body_code : Code
+      pub is_body : B.run_body cf stack_limit context plan (first_temporary (length mf.parameters)) result
+          mf.body plan.homes_end 0 [] ≡ some body_code
+      pub same_locals : fw.locals ≡ B.locals_of cf stack_limit (length mf.parameters)
+      pub same_body : fw.body ≡ enter_code then (body_code then one W.unreachable)
+
+    pub compiled_facts : (context : Context) (mf : Function) (fw : W.Function)
+        → B.compiled_in cf stack_limit setting.program.declarations context mf ≡ some fw
+        → Compiled context mf fw
+    unfolding B.compiled_in
+    compiled_facts context mf fw is_compiled =
+        let (_, env_ok, r1) = bind_found (only_if (all is_some context.environment) tt) _ is_compiled in
+        let (result, has_result, r2) = bind_found (concrete context mf.result) _ r1 in
+        let (bytes, has_size, r3) = bind_found (size setting.program.declarations result) _ r2 in
+        let (plan, has_plan, r4) = bind_found (plan_for context mf) _ r3 in
+        let (enter_code, is_enter, r5) = bind_found _ _ r4 in
+        let (body_code, is_body, r6) = bind_found _ _ r5 in
+        let is_fw = some-injective _ _ r6 in
+        record {
+          result = result;
+          has_result = has_result;
+          bytes = bytes;
+          has_size = has_size;
+          env_ok = (only_if_found (all is_some context.environment) tt env_ok).0;
+          plan = plan;
+          has_plan = has_plan;
+          enter_code = enter_code;
+          is_enter = is_enter;
+          body_code = body_code;
+          is_body = is_body;
+          same_locals = ap (λ (g : W.Function). g.locals) (sym is_fw);
+          same_body = ap (λ (g : W.Function). g.body) (sym is_fw);
+        }
+    -- ---- A compiled function
+
+    mod _ (depth : ℕ) (prev : Answered h wasm target enter_of setting image places IsFor depth)
+        (callee : RattleLanguage.Value.Callee) (arguments : List RattleLanguage.Value.Value) (result : Concrete)
+        (memory : Memory) (store : Store) (params : List W.Value)
+        (entry : Entry setting image places (Invocation.call callee arguments result) memory store params)
+        (mf : Function) (has_function : setting.program.functions callee.id ≡ some mf)
+        (context : Context)
+        (has_context : context_of setting.program.declarations mf callee.generic_args ≡ some context)
+        (fw : W.Function) (c : Compiled context mf fw) where
+      abbrev Mir : Memory → End RattleLanguage.Value.Value → Type 0
+      Mir = answers (suc (suc depth)) memory (Invocation.call callee arguments result)
+
+      abbrev Goal : (fuel : ℕ) → Type 0
+      Goal fuel =
+          Ends setting image places Mir entry
+            (run h wasm fuel (record { store = store; locals = params ++ map zero_of fw.locals }) [] fw.body)
+
+      same_declarations : context.declarations ≡ setting.program.declarations
+      same_declarations =
+          let (_, _, is_context) =
+            bind_found (instantiate setting.program.declarations mf.generics callee.generic_args) _ has_context in
+          ap (λ (it : Context). it.declarations) (sym (some-injective _ _ is_context))
+
+      has_started : can_start context mf ≡ true
+      has_started =
+          planned_can_start context mf c.plan c.result c.bytes c.env_ok c.has_result
+            (rw same_declarations c.has_size) (plan_is_right context mf c.plan c.has_plan)
+
+      to_memory : {t : Tree (Op ⊕ Call) RattleLanguage.Value.Value} {m' : Memory}
+          {e : End RattleLanguage.Value.Value}
+          → Reaches target (answers (suc depth)) entry.start.memory t m' e
+          → Reaches target (answers (suc depth)) memory t m' e
+      to_memory {t} {m'} {e} = subst (λ m. Reaches target (answers (suc depth)) m t m' e) entry.same_memory
+
+      mod _ (checked : check_result context mf result ≡ some tt) where
+        lift : {m m' : Memory} {e : End RattleLanguage.Value.Value}
+            → Reaches target (answers (suc depth)) m (run_function context mf arguments) m' e
+            → Reaches target (answers (suc depth)) m (enter_of (Invocation.call callee arguments result)) m' e
+        lift = lifts h wasm stops target setting image places {answers = answers (suc depth)} has_function
+            has_context has_started checked
+
+        same_result : c.result ≡ result
+        same_result =
+            (same_type_iff c.result result).0
+              (only_if_found (RattleLanguage.Types.same_type c.result result) tt (rw c.has_result at checked)).0
+
+        mod _ (typed : have_types context arguments mf.parameters ≡ true) where
+          abbrev planned : Planned setting image places thread (Invocation.call callee arguments result)
+          planned = record {
+            f = mf;
+            context = context;
+            plan = c.plan;
+            same_declarations = same_declarations;
+            is_for_x86 = is_for_x86;
+            has_started = has_started;
+            is_planned = plan_is_right context mf c.plan c.has_plan;
+            has_result_type = c.has_result ∙ ap some same_result;
+            small_thread = small_thread;
+            places_fit = places_fit;
+          }
+
+          abbrev this_of : (has_room : setting.stack.start + c.plan.size ≤ entry.pointer) → Activation
+          this_of has_room = activation_of setting image places thread planned entry has_room
+
+          abbrev t : ℕ
+          t = first_temporary (length mf.parameters)
+
+          faults_after : {m' : Memory} {flow : Flow}
+              → Reaches target (answers (suc depth)) entry.start.memory
+                  (Den.run_body context (local_types mf) mf.body (get_elem? arguments)) m'
+                  (returned flow)
+              → returned_value context mf.result flow ≡ none
+              → Mir m' faulted
+          unfolding answers_at
+          faults_after body is_none =
+              to_memory (lift (through_body h wasm stops target setting image places {arguments = arguments} {f = mf} {context = context} typed body
+                (rw is_none (Reaches.faults (root-node _)))))
+
+          exit_of : (has_room : setting.stack.start + c.plan.size ≤ entry.pointer) (after : Memory)
+              (v : RattleLanguage.Value.Value) (s : State) (inner : Stack)
+              (ret : Returned (this_of has_room) c.result (outermost (this_of has_room)) after v s inner)
+              → Exit setting image places entry after s.store ret.word v
+          exit_of has_room after v s inner ret = record {
+            bytes = ret.bytes;
+            becomes = rw (← entry.same_memory) (frame_at_exit ret.in_frame (λ _. refl));
+            well_formed = ret.well_formed;
+            agree = ret.in_frame.agree;
+            shown = ret.shown;
+            small = ret.small;
+            has_result = rw (← same_result) ret.has_result;
+          }
+
+          from_after : (has_room : setting.stack.start + c.plan.size ≤ entry.pointer) {labels : ℕ → ℕ}
+              {o : Outcome}
+              → After h wasm target (answers (suc depth))
+                  (Stands (this_of has_room) (outermost (this_of has_room)) touched t)
+                  (Gives (this_of has_room) c.result (outermost (this_of has_room))) (suc depth) labels
+                  entry.start.memory (Den.run_body context (local_types mf) mf.body (get_elem? arguments)) []
+                  (one W.unreachable) o
+              → Ends setting image places Mir entry o
+          unfolding answers_at
+          from_after _ (After.spent is) = subst (Ends setting image places Mir entry) (sym is) A.runs_out
+          from_after _ (After.may_fault body) =
+              A.may_fault (to_memory (lift (body_faults h wasm stops target setting image places {arguments = arguments} {f = mf} {context = context} typed body)))
+          from_after _ (After.stops body is) =
+              subst (Ends setting image places Mir entry) (sym is)
+                (A.traps (to_memory (lift (body_aborts h wasm stops target setting image places {arguments = arguments} {f = mf} {context = context} typed body))))
+          from_after _ (After.goes_on body _ _ _) = A.may_fault (faults_after body refl)
+          from_after _ (After.leaves body _ _) = A.may_fault (faults_after body refl)
+          from_after has_room (After.hands_back {after = after} {v = v} {s = s} {inner = inner} body gives is) =
+              by_test (has_type context v mf.result)
+                (λ ok.
+                  let ret = gives ok in
+                  let reached : Mir after (returned v) =
+                    to_memory (lift (through_body h wasm stops target setting image places {arguments = arguments} {f = mf} {context = context} typed body
+                      (rw ok (Reaches.ends (root-node _))))) in
+                  subst (Ends setting image places Mir entry) (sym (is ∙ ap (Outcome.returning s) ret.has_word))
+                    (A.gives reached (exit_of has_room after v s inner ret)))
+                λ bad. A.may_fault (faults_after body (rw bad refl))
+          from_after has_room (After.strays {v = v} body gives_all) =
+              by_test (has_type context v mf.result)
+                (λ ok. absurd (cc only (gives_all (record { store = store; locals = [] }) [] ok).has_word))
+                λ bad. A.may_fault (faults_after body (rw bad refl))
+
+
+          after_body : (has_room : setting.stack.start + c.plan.size ≤ entry.pointer) (s1 : State)
+              → Stands (this_of has_room) (outermost (this_of has_room)) touched t entry.start.memory
+                  (get_elem? arguments) s1
+              → (more : ℕ) → more ≤ suc depth
+              → Ends setting image places Mir entry (run h wasm more s1 [] (c.body_code then one W.unreachable))
+          after_body has_room s1 stands more le =
+              let this = this_of has_room in
+              let callees : Callees h wasm target (answers (suc depth)) this touched t helps (Gives this c.result)
+                  (suc depth) stack_limit c.result IsFor =
+                λ x f i memory' store' params' g is_for entry' lt.
+                  prev x f i memory' store' params' g is_for entry' (omega only lt) in
+              let leaves : Leaves h wasm target (answers (suc depth)) this touched t (Gives this c.result)
+                  (suc depth) stack_limit c.result = record {
+                simple_done = (rest this t depth c.result).simple_done;
+                specials = (rest this t depth c.result).specials;
+                calls = calls_ok h wasm target (answers (suc depth)) this touched t helps (Gives this c.result)
+                    (suc depth) stack_limit c.result IsFor (calling this t depth c.result) callees;
+                returns = returns_ok h wasm target (answers (suc depth)) this touched t helps (suc depth)
+                    stack_limit c.result same_result;
+                storage = (rest this t depth c.result).storage;
+                ends = stops;
+              } in
+              from_after has_room
+                (body_ok h wasm target (answers (suc depth)) this touched t helps (Gives this c.result) (suc depth)
+                  stack_limit c.result leaves mf.body (outermost this) c.plan.homes_end 0 [] (λ _. 0) c.body_code
+                  (λ _ _ never. absurd (cc only never)) (omega only) c.is_body (one W.unreachable) more
+                  entry.start.memory (get_elem? arguments) s1 [] stands le)
+
+          at_reserve : Mir memory (aborted stack_overflow)
+          unfolding answers_at
+          at_reserve =
+              let (next, is_reserve) =
+                reserves_first h wasm stops target setting image places (Invocation.call callee arguments result) in
+              Reaches.runs_out {next = next} is_reserve refl
+
+          runs_typed : (fuel : ℕ) → fuel ≤ suc depth → Goal fuel
+          runs_typed fuel within =
+              rw (c.same_body, c.same_locals) (
+                elim (prologue_runs h wasm helps stops touched setting image places thread stack_limit low_limit
+                    small_limit planned entry typed c.enter_code c.is_enter (c.body_code then one W.unreachable) fuel []) [
+                  | inl stopped ↦ elim stopped [
+                      | inl spent ↦ subst (Ends setting image places Mir entry) (sym spent) A.runs_out
+                      | inr trapped ↦ subst (Ends setting image places Mir entry) (sym trapped) (A.traps at_reserve)
+                    ]
+                  | inr (s1, entered, goes) ↦ elim goes [
+                      | inl ran_out ↦ subst (Ends setting image places Mir entry) (sym ran_out) A.runs_out
+                      | inr (more, le, at) ↦
+                          subst (Ends setting image places Mir entry) (sym at)
+                            (after_body entered.has_room s1 entered.stands more (omega only (le, within)))
+                    ]
+                ])
+
+        runs_checked : (fuel : ℕ) → fuel ≤ suc depth → Goal fuel
+        unfolding answers_at
+        runs_checked fuel within =
+            by_test (have_types context arguments mf.parameters)
+              (λ typed. runs_typed typed fuel within)
+              λ untyped. A.may_fault (lift (faults_untyped h wasm stops target setting image places
+                {arguments = arguments} {f = mf} {context = context} untyped))
+
+      runs_compiled : (fuel : ℕ) → fuel ≤ suc depth → Goal fuel
+      unfolding answers_at
+      runs_compiled fuel within = by_checked (check_result context mf result) refl
+        where
+          by_checked : (o : Option (Unit {0})) → check_result context mf result ≡ o → Goal fuel
+          by_checked none unchecked =
+              A.may_fault (faults_unchecked h wasm stops target setting image places has_function has_context
+                has_started unchecked)
+          by_checked (some tt) checked = runs_checked checked fuel within
+
+    abbrev code_for : (callee : RattleLanguage.Value.Callee) → Option Function → W.Function
+    code_for callee o = elim o [
+      | none ↦ B.stub cf stack_limit 0
+      | some f ↦
+          elim (bind (context_of setting.program.declarations f callee.generic_args)
+              λ context. B.compiled_in cf stack_limit setting.program.declarations context f) [
+            | some it ↦ it
+            | none ↦ B.stub cf stack_limit (length f.parameters)
+          ]
+    ]
+
+    for_call : (depth : ℕ) (prev : Answered h wasm target enter_of setting image places IsFor depth)
+        (callee : RattleLanguage.Value.Callee) (arguments : List RattleLanguage.Value.Value) (result : Concrete)
+        (memory : Memory) (store : Store) (params : List W.Value) (fuel : ℕ)
+        (entry : Entry setting image places (Invocation.call callee arguments result) memory store params)
+        → fuel ≤ suc depth
+        → Ends setting image places (answers (suc (suc depth)) memory (Invocation.call callee arguments result)) entry
+            (run h wasm fuel
+              (record { store = store;
+                locals = params ++ map zero_of
+                  (B.function_code cf stack_limit setting.program.declarations setting.program.functions callee).locals })
+              [] (B.function_code cf stack_limit setting.program.declarations setting.program.functions callee).body)
+    unfolding B.function_code
+    for_call depth prev callee arguments result memory store params fuel entry within =
+        by_function (setting.program.functions callee.id) refl
+      where
+        Then : W.Function → Type 0
+        Then g = Ends setting image places (answers (suc (suc depth)) memory (Invocation.call callee arguments result)) entry
+            (run h wasm fuel (record { store = store; locals = params ++ map zero_of g.locals }) [] g.body)
+
+        by_compiled : (mf : Function) → setting.program.functions callee.id ≡ some mf
+            → (o : Option W.Function)
+            → bind (context_of setting.program.declarations mf callee.generic_args)
+                (λ context. B.compiled_in cf stack_limit setting.program.declarations context mf) ≡ o
+            → Then (elim o [ | some it ↦ it | none ↦ B.stub cf stack_limit (length mf.parameters) ])
+        by_compiled mf _ none _ =
+            stops_at_start h wasm stops target setting image places (suc depth) entry fuel _
+        by_compiled mf has_function (some fw) is =
+            let (context, has_context, is_compiled) =
+              bind_found (context_of setting.program.declarations mf callee.generic_args) _ is in
+            runs_compiled depth prev callee arguments result memory store params entry mf has_function context
+              has_context fw (compiled_facts context mf fw is_compiled) fuel within
+
+        by_function : (o : Option Function) → setting.program.functions callee.id ≡ o → Then (code_for callee o)
+        by_function none _ = stops_at_start h wasm stops target setting image places (suc depth) entry fuel _
+        by_function (some mf) has_function = by_compiled mf has_function _ refl
+
+    pub step : (depth : ℕ) → Answered h wasm target enter_of setting image places IsFor depth
+        → Answered h wasm target enter_of setting image places IsFor (suc depth)
+    step depth prev x f i memory store params fuel (callee, arguments, result, is_i, is_f) entry within =
+        subst (λ j. (e : Entry setting image places j memory store params)
+            → Ends setting image places (answers (suc (suc depth)) memory j) e
+                (run h wasm fuel (record { store = store; locals = params ++ map zero_of f.locals }) [] f.body))
+          (sym is_i)
+          (λ e. subst (λ g. Ends setting image places (answers (suc (suc depth)) memory (Invocation.call callee arguments result)) e
+                (run h wasm fuel (record { store = store; locals = params ++ map zero_of g.locals }) [] g.body))
+              (sym is_f) (for_call depth prev callee arguments result memory store params fuel e within))
+          entry
+
+    -- Every function, at every depth.
+    pub all_answered : (depth : ℕ) → Answered h wasm target enter_of setting image places IsFor depth
+    all_answered = A.answered_all h wasm target enter_of setting image places IsFor step
