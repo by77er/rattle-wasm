@@ -10,7 +10,7 @@ from Wasm.Floats use
 from Wasm.Numbers use
     binary_bits, bits_of, compare_bits, extend, flag, unary_bits, value, width, width_bits
 from Wasm.Step use
-    Event, Stack, State, answered, entered, entry_in, is_reply, same_type, split, with_memory
+    Event, Stack, State, Store, answered, entered, entry_in, is_reply, same_type, split, with_memory
 from Wasm.Syntax use
     Code, FunctionType, Instr, Module, binary, block, br, br_if, br_table, call, call_indirect, change, compare,
     const, done, drop, eqz, float_binary, float_compare, float_of, float_unary, function_in,
@@ -27,9 +27,10 @@ pub data Outcome : Type 0 where
   finished : State → Stack → Outcome
   branching : (depth : ℕ) → State → Stack → Outcome
   returning : State → Stack → Outcome
-  trapping : Outcome
+  -- Where it stops, the store keeps what the program had done: its memory and its requests.
+  trapping : Store → Outcome
   stuck : Outcome  -- which validation rules out
-  out_of_fuel : Outcome
+  out_of_fuel : Store → Outcome
 
 -- What the host answers, by all that it was asked before: its results and the memory after it, or
 -- nothing, where it ends the program.
@@ -42,7 +43,7 @@ Host = (history : List Event) → (function : ℕ) → (arguments : Stack) → M
 
 abbrev pub finish_change : State → Stack → Changed → Outcome
 finish_change s vs (is_int ty (some a)) = finished s (value ty a ∷ vs)
-finish_change _ _ (is_int _ none) = trapping
+finish_change s _ (is_int _ none) = trapping s.store
 finish_change s vs (is_float to _ x) = finished s (float_of to (settled to x) ∷ vs)
 finish_change s vs (is_value v) = finished s (v ∷ vs)
 finish_change _ _ ill_typed = stuck
@@ -50,7 +51,7 @@ finish_change _ _ ill_typed = stuck
 -- The operations on the stack alone.
 unfoldable pub compute : Instr → State → Stack → Outcome
 compute nop s vs = finished s vs
-compute unreachable _ _ = trapping
+compute unreachable s _ = trapping s.store
 compute drop s (_ ∷ vs) = finished s vs
 compute select s (i32_of c ∷ b ∷ a ∷ vs) = finished s (cond (eqb c 0) b a ∷ vs)
 compute (const v) s vs = finished s (v ∷ vs)
@@ -62,7 +63,7 @@ compute (binary ty op) s (w ∷ v ∷ vs) = elim (bits_of ty w) [
   | some b ↦ elim (bits_of ty v) [
     | some a ↦ elim (binary_bits op (width ty) a b) [
       | some c ↦ finished s (value ty c ∷ vs)
-      | none ↦ trapping
+      | none ↦ trapping s.store
     ]
     | none ↦ stuck
   ]
@@ -121,7 +122,7 @@ compute (load ty w sign offset) s (i32_of address ∷ vs) =
           (extend sign (width_bits w) (width ty)
             (read_number s.store.memory.bytes (address + offset) (size_of w)))
         ∷ vs))
-      trapping
+      (trapping s.store)
 compute (store ty w offset) s (v ∷ i32_of address ∷ vs) = elim (bits_of ty v) [
   | some a ↦
       cond (is_inside s.store.memory (address + offset) (size_of w))
@@ -130,14 +131,14 @@ compute (store ty w offset) s (v ∷ i32_of address ∷ vs) = elim (bits_of ty v
             bytes = write_number s.store.memory.bytes (address + offset) (size_of w) a;
           }))
           vs)
-        trapping
+        (trapping s.store)
   | none ↦ stuck
 ]
 compute (load_float ty offset) s (i32_of address ∷ vs) =
     cond (is_inside s.store.memory (address + offset) (float_width ty / 8))
       (finished s
         (float_of ty (read_number s.store.memory.bytes (address + offset) (float_width ty / 8)) ∷ vs))
-      trapping
+      (trapping s.store)
 compute (store_float ty offset) s (v ∷ i32_of address ∷ vs) = elim (float_bits ty v) [
   | some a ↦
       cond (is_inside s.store.memory (address + offset) (float_width ty / 8))
@@ -146,7 +147,7 @@ compute (store_float ty offset) s (v ∷ i32_of address ∷ vs) = elim (float_bi
             bytes = write_number s.store.memory.bytes (address + offset) (float_width ty / 8) a;
           }))
           vs)
-        trapping
+        (trapping s.store)
   | none ↦ stuck
 ]
 compute memory_copy s (i32_of size ∷ i32_of from ∷ i32_of to ∷ vs) =
@@ -154,7 +155,7 @@ compute memory_copy s (i32_of size ∷ i32_of from ∷ i32_of to ∷ vs) =
       (finished
         (with_memory s (record s.store.memory { bytes = copied s.store.memory.bytes to from size; }))
         vs)
-      trapping
+      (trapping s.store)
 compute memory_fill s (i32_of size ∷ i32_of a ∷ i32_of to ∷ vs) =
     cond (is_inside s.store.memory to size)
       (finished
@@ -162,7 +163,7 @@ compute memory_fill s (i32_of size ∷ i32_of a ∷ i32_of to ∷ vs) =
           bytes = filled s.store.memory.bytes to size (a % 256);
         }))
         vs)
-      trapping
+      (trapping s.store)
 compute memory_size s vs = finished s (i32_of s.store.memory.pages ∷ vs)
 compute (br depth) s vs = branching depth s vs
 compute (br_if depth) s (i32_of c ∷ vs) = cond (eqb c 0) (finished s vs) (branching depth s vs)
@@ -189,20 +190,20 @@ after_call count caller outer (branching zero s vs) = elim (split count vs) [
   | none ↦ stuck
 ]
 after_call _ _ _ (branching (suc _) _ _) = stuck
-after_call _ _ _ trapping = trapping
+after_call _ _ _ (trapping t) = trapping t
 after_call _ _ _ stuck = stuck
-after_call _ _ _ out_of_fuel = out_of_fuel
+after_call _ _ _ (out_of_fuel t) = out_of_fuel t
 
 -- What the host's answer makes of a call.
 unfoldable pub after_host : Module → State → ℕ → FunctionType → (arguments rest : Stack) → Option Reply → Outcome
 after_host m s x type arguments rest (some reply) =
     cond (is_reply m type s.store.memory reply.results reply.received)
       (finished (answered s x arguments reply.results reply.received) (reply.results ++ rest)) stuck
-after_host _ _ _ _ _ _ none = trapping
+after_host _ s _ _ _ _ none = trapping s.store
 
 unfoldable mutual
   pub run : Host → Module → (fuel : ℕ) → State → Stack → Code → Outcome
-  run _ _ zero _ _ _ = out_of_fuel
+  run _ _ zero s _ _ = out_of_fuel s.store
   run _ _ (suc _) s vs done = finished s vs
   run h m (suc fuel) s vs (i ⨾ es) = elim (perform h m fuel s vs i) [
     | finished s' vs' ↦ run h m fuel s' vs' es
@@ -210,7 +211,7 @@ unfoldable mutual
   ]
 
   pub perform : Host → Module → (fuel : ℕ) → State → Stack → Instr → Outcome
-  perform _ _ zero _ _ _ = out_of_fuel
+  perform _ _ zero s _ _ = out_of_fuel s.store
   perform h m (suc fuel) s vs (block type body) = elim (split (length type.parameters) vs) [
     | some (arguments, rest) ↦ elim (run h m fuel s arguments body) [
       | branching zero s' inner ↦ elim (split (length type.results) inner) [
@@ -253,9 +254,9 @@ unfoldable mutual
   ]
   perform h m (suc fuel) s (i32_of i ∷ vs) (call_indirect type) = elim (entry_in m i) [
     | some x ↦ elim (function_in m x) [
-      | some f ↦ cond (same_type (type_of f) type) (perform h m fuel s vs (call x)) trapping
+      | some f ↦ cond (same_type (type_of f) type) (perform h m fuel s vs (call x)) (trapping s.store)
       | none ↦ stuck
     ]
-    | none ↦ trapping
+    | none ↦ trapping s.store
   ]
   perform h m (suc fuel) s vs i = compute i s vs

@@ -9,6 +9,7 @@ pub mod Step
 pub mod Valid
 pub mod Interpreter
 pub mod Sound
+pub mod Fuel
 pub mod Leb
 pub mod Encoder
 pub mod Observed
