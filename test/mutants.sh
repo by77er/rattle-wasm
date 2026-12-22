@@ -42,7 +42,7 @@ mutant grow-result Interpreter.antt '(i32_of s.store.memory.pages ∷ vs))
 mutant select-order Interpreter.antt '(cond (eqb c 0) b a ∷ vs)' '(cond (eqb c 0) a b ∷ vs)' & turn
 # A wrong jump can make a program run for very long, so this one gets few programs.
 COUNT=12 mutant table-default Interpreter.antt 'get_or depths c last' 'get_or depths c (last + 1)' & turn
-mutant indirect-type Interpreter.antt 'cond (same_type (type_of f) type) (perform h m fuel s vs (call x)) trapping' 'perform h m fuel s vs (call x)' & turn
+mutant indirect-type Interpreter.antt 'cond (same_type (type_of f) type) (perform h m fuel s vs (call x)) (trapping s.store)' 'perform h m fuel s vs (call x)' & turn
 mutant zero-sign Floats.antt '(is_sign_negative a || is_sign_negative b)' '(is_sign_negative a && is_sign_negative b)' & turn
 mutant nearest-ties Floats.antt 'A.ties_even' 'A.ties_away' & turn
 mutant single-rounding Floats.antt 'float_operand to from a = is_float to (is_quiet_enough from a) (rounded (format to)' 'float_operand to from a = is_float to (is_quiet_enough from a) (rounded (format from)' & turn

@@ -10,7 +10,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 from Rattle.x64_refinement.specs.Convention use padded, type_size
 from RattleDenotation.Operations use Invocation
 from RattleFunction.Agreement use Agree, IsWellFormed, own_part
-from RattleFunction.Processor use Setting
+from RattleFunction.Processor use Setting, in_cache
 from RattleFunction.Proofs.Frame use Start
 from RattleLanguage.Bytes use end_of, in_range, range
 from RattleLanguage.Target use x86_64
@@ -23,14 +23,14 @@ from RattleMini.Item use Places
 from RattleMini.Source use Source
 from RattleMini.Statements.Calls use is_word
 from Wasm.Interpreter use
-    Host, Outcome, after_call, finished, out_of_fuel, perform, returning, run, trapping
+    Spent, Trapped, Host, Outcome, after_call, finished, out_of_fuel, perform, returning, run, trapping
 from Wasm.Observed use initial
 from Wasm.Step use Stack, State, Store, entered, split
 from Wasm.Numbers use zero_of
 from WasmCompiler.Straight use straight
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, done, function_in, i64_of, own, ◌then◌, ◌⨾◌
-from WasmBackend.Bodies use calls_system, first_own, host_index, exit_number
+from WasmBackend.Bodies use calls_system, first_own, host_index, host_types, exit_number
 from WasmBackend.Program use
     Layout, Tree, entry, first_frame, frame_for, image, laid, leaf, module_of, numbered, places_in,
     stack_bottom, stack_size
@@ -38,7 +38,8 @@ from WasmBackend.Proof.Convention use Described, Entry, Shown, lent_by
 from WasmBackend.Proof.Exposed use ExposedAreReal
 from WasmBackend.Proof.Areas use Ready
 from WasmBackend.Proof.Reaches use End, Now, aborted, faulted, now_of, returned, stopped
-from WasmBackend.Proof.Linking use at_index, module_helps, one_tree, placed, places_fit
+from WasmBackend.Proof.Linking use at_index, module_helps, module_hosts, one_tree, placed, places_fit
+from WasmBackend.Proof.Host use HostContract
 from WasmBackend.Proof.Indirect use tabled_here
 from Wasm.Step use entry_in
 from WasmBackend.Proof.WordCode use Helps
@@ -88,13 +89,13 @@ main_words = i64_of first_frame ∷ i64_of image ∷ map i64_of (take 6 ([] ++ r
 -- `Mir later end`: MIR's call of `main` may end so.
 pub data ProgramEnds (h : Host) (m : Module) (Mir : Now → End Value → Type 0) : Outcome → Type 0
     where
-  runs_out : ProgramEnds h m Mir out_of_fuel
+  runs_out : {t : Store} → ProgramEnds h m Mir (out_of_fuel t)
   may_fault : {o : Outcome} {later : Now} → Mir later faulted → ProgramEnds h m Mir o
-  traps : {later : Now} {kind : RattleLanguage.Syntax.AbortKind} → Mir later (aborted kind)
-      → ProgramEnds h m Mir trapping
+  traps : {later : Now} {kind : RattleLanguage.Syntax.AbortKind} {t : Store} → Mir later (aborted kind)
+      → ProgramEnds h m Mir (trapping t)
   -- MIR's program exits through a system call (`RattleMachine.Machine.stopped`): the host gives no
   -- reply, so the run traps. The call's status is in the trace of MIR's run.
-  calls_exit : {later : Now} → Mir later stopped → ProgramEnds h m Mir trapping
+  calls_exit : {later : Now} {t : Store} → Mir later stopped → ProgramEnds h m Mir (trapping t)
   exits : {later : Now} {value : Value} {word fuel : ℕ} {s : State}
       → Mir later (returned value)
       → word < 2 ^ 64
@@ -246,29 +247,30 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     abbrev pub stack_low : end_of setting.stack < 2 ^ 32
     stack_low = omega only stack_end
 
-    -- What is still assumed: the statements of parts 2 and 3.
+    -- The statements of parts 2 and 3.
     abbrev pub RestHere : WasmBackend.Proof.Frame.Activation → ℕ → ℕ → Concrete → Type 1
     RestHere =
         F.Rest h m helps stops x86_64 setting image places 0 stack_bottom low_limit (omega only)
           (omega only) refl stack_low (omega only) static_address has_tables fits_here is_for_x86 refl []
 
-    -- What a function's frame still assumes (`Specials.Assumed`).
-    abbrev pub AssumedHere : WasmBackend.Proof.Frame.Activation → ℕ → ℕ → Concrete → Type 1
-    AssumedHere =
-        S.Assumed h m helps stops x86_64 setting image places 0 stack_bottom low_limit (omega only)
-          (omega only) refl stack_low (omega only) static_address has_tables fits_here is_for_x86 refl []
+    -- The module's imports and its memory's bound, from the link step.
+    pub module_imports : m.imports ≡ host_types
+    module_imports = (module_hosts source layout m is_module).0
 
-    pub rest_here : ((this : WasmBackend.Proof.Frame.Activation) (t depth : ℕ) (result : Concrete)
-          → AssumedHere this t depth result)
-        → (this : WasmBackend.Proof.Frame.Activation) (t depth : ℕ) (result : Concrete)
+    pub module_max_pages : m.max_pages ≡ 65536
+    module_max_pages = (module_hosts source layout m is_module).1
+
+    pub rest_here : HostContract h setting → ((a : ℕ) → in_cache setting.image a ≡ false)
+        → (this : WasmBackend.Proof.Frame.Activation) → this.setting ≡ setting
+        → (t depth : ℕ) (result : Concrete)
         → RestHere this t depth result
-    rest_here assumed this t depth result =
+    rest_here contract no_cache this same t depth result =
         S.rest_from h m helps stops x86_64 setting image places 0 stack_bottom low_limit (omega only)
           (omega only) refl stack_low (omega only) static_address has_tables fits_here is_for_x86 refl []
-          this t depth result (assumed this t depth result)
+          contract no_cache module_imports module_max_pages this same t depth result
 
-    mod _ (rest : (this : WasmBackend.Proof.Frame.Activation) (t depth : ℕ) (result : Concrete)
-            → RestHere this t depth result)
+    mod _ (rest : (this : WasmBackend.Proof.Frame.Activation) → this.setting ≡ setting
+            → (t depth : ℕ) (result : Concrete) → RestHere this t depth result)
         where
       abbrev answered : (depth : ℕ)
           → Answered h m (F.platform_of x86_64 setting) (enter setting.program) setting image places
@@ -337,7 +339,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
       unfolding run Wasm.Interpreter.compute
       program_ends fuel =
           elim (straight h m (W.call first_own ⨾ exiting) first pushed pushes fuel first [] refl) [
-            | inl spent ↦ subst (ProgramEnds h m (Mir fuel)) (sym spent) ProgramEnds.runs_out
+            | inl spent ↦ subst (ProgramEnds h m (Mir fuel)) (sym spent.1) ProgramEnds.runs_out
             | inr (more, within, is) ↦
                 subst (ProgramEnds h m (Mir fuel)) (sym is) (calling more within)
           ]

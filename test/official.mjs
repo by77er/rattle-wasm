@@ -304,8 +304,8 @@ session m s (look x ∷ rest) = (0 ∷ [ bits_in (get_or s.globals x (i32_of 0))
 session m s (invoke x arguments ∷ rest) =
     elim (perform quiet m 200000 (record { store = s; locals = [] }) arguments (call x)) [
       | finished after vs ↦ (0 ∷ numbers (reverse vs)) ∷ session m after.store rest
-      | trapping ↦ [ 1 ] ∷ session m s rest
-      | out_of_fuel ↦ [ 2 ] ∷ session m s rest
+      | trapping _ ↦ [ 1 ] ∷ session m s rest
+      | out_of_fuel _ ↦ [ 2 ] ∷ session m s rest
       | _ ↦ [ 3 ] ∷ session m s rest
     ]
 `;

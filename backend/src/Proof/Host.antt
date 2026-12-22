@@ -20,7 +20,7 @@ from RattleIntegers.Integer use modulo, ℤ
 from RattleLanguage.Bytes use in_range, range
 from RattleLanguage.Options use all, traverse
 from RattleLanguage.Target use signed_word, x86_64
-from RattleLanguage.Value use Value, bool, byte, fits, int, ptr
+from RattleLanguage.Value use Value, bool, byte, fits, int, ptr, to_bits
 from RattleMemory.Memory use Memory, has_address
 from RattleMemory.Result use done
 from Wasm.Interpreter use Host, Reply
@@ -35,15 +35,16 @@ from native.List use drop, get_or, length, replicate, take
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], map, reverse_aux, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
-from std.Logic use ◌⊎◌
-from std.Path use ◌≡◌
+from std.Logic use inl, ◌⊎◌
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
 
 -- ---- Words
 
--- The word that the code passes for a scalar operand.
+-- The word that the code passes for a scalar operand: its bits, widened with zeros, as Rattle's
+-- x86-64 backend passes a system call's words (`WasmBackend.Bodies.call_modulus`).
 abbrev pub word_of : Value → Option ℕ
 word_of (bool b) = some (cond b 1 0)
-word_of (int _ n) = some (modulo n (2 ^ 64))
+word_of (int ty n) = some (to_bits ty n)
 word_of (ptr pointer) = some (pointer.address % 2 ^ 64)
 word_of _ = none
 
@@ -51,7 +52,7 @@ word_of _ = none
 -- call's number.
 abbrev pub call_arguments : (number : ℕ) (words : List ℕ) → List Wasm.Syntax.Value
 call_arguments number words =
-    reverse_aux (map i64_of (take 6 (words ++ replicate 6 0))) [ i64_of number ]
+    reverse_aux (map i64_of (take 6 (words ++ replicate 6 0))) [ i64_of (number % 2 ^ 64) ]
 
 -- ---- Memory
 
@@ -111,8 +112,9 @@ pub record HostContract (h : Host) (setting : Setting) : Type 0 where
       → h history (host_index unmaps) [ i64_of size, i64_of address ] wasm
         ≡ some (record { results = [ i64_of 0 ]; received = wasm })
 
-  -- The first `size` bytes at `address` move to a fresh mapping of `new_size` bytes (the rest of
-  -- which MIR leaves uninitialized); or 0, and nothing changes.
+  -- The first `size` bytes at `address` move to a fresh mapping of `new_size` bytes, the rest of
+  -- which is zero, as a fresh page is (MIR leaves it uninitialized, but its bytes must be bytes);
+  -- or 0, and nothing changes.
   pub remaps : (history : List WS.Event) (wasm : WM.Memory) (address size new_size : ℕ)
       → address < 2 ^ 64 → size < 2 ^ 64 → new_size < 2 ^ 64
       → (h history (host_index remaps) [ i64_of new_size, i64_of size, i64_of address ] wasm
@@ -121,7 +123,8 @@ pub record HostContract (h : Host) (setting : Setting) : Type 0 where
           × (h history (host_index remaps) [ i64_of new_size, i64_of size, i64_of address ] wasm
               ≡ some (record { results = [ i64_of moved ]; received = received }))
           × Fresh wasm received moved new_size
-          × ((i : ℕ) → i < size → i < new_size → received.bytes (moved + i) ≡ wasm.bytes (address + i)))
+          × ((i : ℕ) → i < size → i < new_size → received.bytes (moved + i) ≡ wasm.bytes (address + i))
+          × ((i : ℕ) → size ≤ i → i < new_size → received.bytes (moved + i) ≡ 0))
 
   -- A system call, by its number and the words of its first six operands. Whatever MIR's memory
   -- is, if it has the host's bytes, the request that MIR makes (sending the host's byte for each
@@ -146,3 +149,71 @@ pub record HostContract (h : Host) (setting : Setting) : Type 0 where
             × ((trace : List Event) → row.allows trace (exchange_of opened received result) ≡ true)
             × (fits_in opened.filled received ≡ true)
             × ((a : ℕ) → bytes a ≡ written_in wasm.bytes opened.filled received a))
+
+-- ---- A host that meets the contract
+
+-- The last word of a stack, which is a system call's number.
+abbrev pub last_word : WS.Stack → ℕ
+last_word [] = 0
+last_word (Wasm.Syntax.Value.i64_of n ∷ []) = n
+last_word (_ ∷ []) = 0
+last_word (_ ∷ v ∷ vs) = last_word (v ∷ vs)
+
+last_reversed : (xs : WS.Stack) (y : Wasm.Syntax.Value) (ys : WS.Stack)
+    → last_word (reverse_aux xs (y ∷ ys)) ≡ last_word (y ∷ ys)
+last_reversed [] _ _ = refl
+last_reversed (x ∷ xs) y ys = last_reversed xs x (y ∷ ys)
+
+-- It refuses every mapping, unmaps nothing, and answers each system call that doesn't exit with
+-- `error`, writing nothing. `exits` says, by its number, which calls end the program.
+abbrev pub refusing : (exits : ℕ → Bool) (error : ℤ) → Host
+refusing exits error history function arguments memory =
+    cond (eqb function (host_index calls_system))
+      (cond (exits (last_word arguments)) none
+        (some (record {
+          results = [ i64_of (modulo error (2 ^ 64)) ];
+          received = record { pages = memory.pages; bytes = memory.bytes };
+        })))
+      (some (record { results = [ i64_of 0 ]; received = memory }))
+
+nothing_fits : (filled : List Buffer) → fits_in filled [] ≡ true
+nothing_fits [] = refl
+nothing_fits (_ ∷ rest) = grind_qf only (nothing_fits rest)
+
+nothing_written : (bytes : ℕ → ℕ) (filled : List Buffer) (a : ℕ) → written_in bytes filled [] a ≡ bytes a
+nothing_written _ [] _ = refl
+nothing_written bytes (buffer ∷ rest) a =
+    nothing_written
+      (λ b. cond (in_range (range buffer.start.address 0) b) (get_or [] (b - buffer.start.address) 0) (bytes b))
+      rest a
+    ∙ grind_qf
+
+-- It meets the contract when the calls that it ends, by the word that the code passes for their
+-- number, are those whose rows exit, and each row that doesn't exit allows the error, whatever came
+-- before.
+pub refusing_meets : (setting : Setting) (exits : ℕ → Bool) (error : ℤ)
+    → ((name : String) (number : ℕ) (row : SystemCall)
+        → setting.program.system_calls name ≡ some row → call_number name ≡ some number
+        → row.exits ≡ exits (number % 2 ^ 64))
+    → fits (signed_word x86_64) error ≡ true
+    → ((name : String) (row : SystemCall) → setting.program.system_calls name ≡ some row
+        → row.exits ≡ false → (trace : List Event) (opened : OpenCall)
+        → row.allows trace (exchange_of opened [] error) ≡ true)
+    → HostContract (refusing exits error) setting
+refusing_meets setting exits error exits_by error_fits allowed = record {
+  maps = λ _ _ _ _. inl refl;
+  unmaps = λ _ _ _ _ _ _. refl;
+  remaps = λ _ _ _ _ _ _ _ _. inl refl;
+  calls_system = λ history wasm memory name number operands words row opened listed numbered _ _ _.
+      let is_last : last_word (call_arguments number words) ≡ number % 2 ^ 64 =
+        last_reversed (map i64_of (take 6 (words ++ replicate 6 0))) (i64_of (number % 2 ^ 64)) [] in
+      let by_row : row.exits ≡ exits (number % 2 ^ 64) = exits_by name number row listed numbered in
+      (λ ends. grind_qf only (is_last, by_row, ends),
+        λ goes_on.
+          ([], error, wasm.bytes,
+            grind_qf only (is_last, by_row, goes_on),
+            error_fits,
+            (λ trace. allowed name row listed goes_on trace opened),
+            nothing_fits opened.filled,
+            λ a. sym (nothing_written wasm.bytes opened.filled a)));
+}

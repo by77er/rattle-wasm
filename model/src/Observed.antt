@@ -37,8 +37,8 @@ shown : (addresses : List ℕ) → Outcome → List ℕ
 shown addresses (finished s vs) =
     0 ∷ s.store.memory.pages ∷ numbers (reverse vs) ++ numbers s.store.globals
       ++ words s.store.memory.bytes addresses ++ requests s.store.history
-shown _ trapping = [ 1 ]
-shown _ out_of_fuel = [ 2 ]
+shown _ (trapping _) = [ 1 ]
+shown _ (out_of_fuel _) = [ 2 ]
 shown _ _ = [ 3 ]
 
 pub with_segments : (bytes : ℕ → ℕ) → List Segment → ℕ → ℕ

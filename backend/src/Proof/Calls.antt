@@ -24,7 +24,7 @@ from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, faults, faults-
 from WasmBackend.Proof.Control use prefixed, returns
 from std.Option use Option, none
 from RattleTrees.Node use op, ◌⊕◌
-from Wasm.Interpreter use Host, Outcome, after_call, out_of_fuel, run
+from Wasm.Interpreter use Spent, Trapped, Host, Outcome, after_call, out_of_fuel, run
 from Wasm.Numbers use zero_of
 from WasmBackend.Proof.Runs use after_it
 from std.List use map, reverse_aux, ◌++◌
@@ -206,7 +206,7 @@ mod _ (h : Host) (wasm : Module) (answers : Answers) (IsFor : ℕ → W.Function
   -- and the caller goes on with what it gives back.
   pub data Through (m : Memory) (s : State) (i : Invocation) (params : List W.Value) (vs : Stack)
       (rest : Code) (fuel : ℕ) : Outcome → Type 0 where
-    short : Through m s i params vs rest fuel out_of_fuel
+    short : {t : Store} → Through m s i params vs rest fuel (out_of_fuel t)
     faults_anyway : {o : Outcome}
         → ((trace : Trace) → (m' : Now) × answers (now_of m trace) i m' faulted)
         → Through m s i params vs rest fuel o
@@ -365,10 +365,10 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           (after_it h wasm g (kept_code h wasm this scope touched t helps stack_limit c.home then rest)
             (after_call 1 s vs o))
   unfolding after_call
-  after_ends c to is_home vs rest g within A.runs_out = spent refl
+  after_ends c to is_home vs rest g within A.runs_out = spent (_, refl)
   after_ends c to is_home vs rest g within (A.may_fault mir) = may_fault (call_faults (call_root _ _) mir)
-  after_ends c to is_home vs rest g within (A.traps mir) = stops (call_aborts (call_root _ _) mir) refl
-  after_ends c to is_home vs rest g within (A.halts mir) = halts (call_stops (call_root _ _) mir) refl
+  after_ends c to is_home vs rest g within (A.traps mir) = stops (call_aborts (call_root _ _) mir) (_, refl)
+  after_ends c to is_home vs rest g within (A.halts mir) = halts (call_stops (call_root _ _) mir) (_, refl)
   after_ends {scope} {labels} {before} {locals} {s} c to is_home vs rest g within
         (A.gives {later = later} {s = sc} {word = w} {value = v} mir exit) =
       called h wasm platform answers (Stands this scope touched t) (Gives scope) limit (call_root _ _) mir
@@ -391,7 +391,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           (trigger (inr (invocation_of this scope touched t c))
             >>= finish_with this.context (local_types this.f) locals to)
           vs rest o
-  after_through _ c to is_home vs rest fuel within short = spent refl
+  after_through _ c to is_home vs rest fuel within short = spent (_, refl)
   after_through _ {before = before} c to is_home vs rest fuel within (faults_anyway answer) =
       let it = answer before.trace in may_fault {after = it.0} (call_faults (call_root _ _) it.1)
   after_through callees {scope = scope} {before = before} {s = s} c to is_home vs rest fuel within

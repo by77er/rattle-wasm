@@ -19,8 +19,9 @@ from RattleMini.Program use anywhere, are_distinct
 from RattleMini.Source use Source
 from RattleMiniProof.Link.Directory use same_item-eq
 use Wasm.Syntax as W
-from Wasm.Syntax use Module, function_in, own
-from WasmBackend.Bodies use first_own, function_code
+from Wasm.Syntax use Module, function_in, host, own
+from WasmBackend.Bodies use first_own, function_code, host_index, host_type, host_types
+use WasmBackend.Bodies as B
 from WasmBackend.Helpers use helpers
 from WasmBackend.Proof.Helped use helps_of
 from WasmBackend.Proof.WordCode use Helps
@@ -202,6 +203,33 @@ module_helps h source layout m is_module =
       bind_found (data_bytes source layout.statics (places_in found.0) 0 layout.datums) _ r1 in
     let (_, _, r2) = bind_found (only_if (ltb (image + length bytes + 8) (2 ^ 31)) tt) _ r2 in
     subst (Helps h) (some-injective _ _ r2) (helps_of h _ refl refl refl)
+
+-- The module imports the host's six functions, and its memory may grow to 2^16 pages.
+pub module_hosts : (source : Source) (layout : Layout) (m : Module) → module_of source layout ≡ some m
+    → (m.imports ≡ host_types) × (m.max_pages ≡ 65536)
+unfolding module_of
+module_hosts source layout m is_module =
+    let (found, _, r1) =
+      bind_found (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf)) _ is_module in
+    let (_, _, r1) =
+      bind_found (only_if (ltb (image + found.1 + length layout.callees + 8) (2 ^ 31)) tt) _ r1 in
+    let (_, _, r1) = bind_found (only_if (main_is_first source layout.callees) tt) _ r1 in
+    let (_, _, r1) = bind_found (only_if (Listed source layout found.0) tt) _ r1 in
+    let (bytes, _, r2) =
+      bind_found (data_bytes source layout.statics (places_in found.0) 0 layout.datums) _ r1 in
+    let (_, _, r2) = bind_found (only_if (ltb (image + length bytes + 8) (2 ^ 31)) tt) _ r2 in
+    let same = some-injective _ _ r2 in
+    (ap (λ (mm : Module). mm.imports) (sym same), ap (λ (mm : Module). mm.max_pages) (sym same))
+
+-- Each of the host's functions is the import at its index.
+pub host_function : (m : Module) → m.imports ≡ host_types
+    → (x : B.Host) → function_in m (host_index x) ≡ some (host (host_type x))
+host_function _ imports B.Host.overflows = grind_qf only imports
+host_function _ imports B.Host.panics = grind_qf only imports
+host_function _ imports B.Host.calls_system = grind_qf only imports
+host_function _ imports B.Host.maps = grind_qf only imports
+host_function _ imports B.Host.unmaps = grind_qf only imports
+host_function _ imports B.Host.remaps = grind_qf only imports
 
 -- ---- Where the places are
 
