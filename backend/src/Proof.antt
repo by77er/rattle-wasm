@@ -8,3 +8,6 @@ pub mod Reaches
 pub mod Control
 pub mod Frame
 pub mod Homes
+pub mod Moves
+pub mod Assigning
+pub mod Reading
