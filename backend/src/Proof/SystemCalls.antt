@@ -29,7 +29,10 @@ from RattleLanguage.Layout.Scalars use is_byte
 from RattleLanguage.Value use BlockId, Byte, Pointer, byte, no_provenance, uninit
 from RattleLanguage.Options use all, any
 from RattleMemory.Memory use Block, access, has_address, load_bytes, store_bytes
-from RattleMemory.Result use Result, assume, done, impossible, undefined
+from RattleMemory.Result use Result, assume, done, impossible, require, required, undefined
+from RattleDenotation.Platform use SystemCall
+from Prim.Native.String use String
+from WasmBackend.Proof.Alone use send_alone, start_call_alone
 from RattleMemory.Result use ◌>>=◌ as ◌>>=ʳ◌
 from RattleMemory.Result use ◌>>◌ as ◌>>ʳ◌
 from RattleMemory.Memory use perform_memory
@@ -39,7 +42,9 @@ from native.Bool use eqb, leb
 from std.Path use fun_ext
 from RattleFunction.Proofs.Blocks use PointsInto
 from RattleDenotation.Platform use Buffer
-from WasmBackend.Proof.Host use written_in
+from WasmBackend.Proof.Host use fits_in, written_in
+from RattleLanguage.MemoryOp use load
+from native.Bool use ltb
 from native.List use drop, get_elem?, get_or, set
 from std.Option use none-ne-some
 from RattleFunction.Agreement use Agree, IsWellFormed, MayBecome, has_byte, is_private, is_real, own_part
@@ -695,3 +700,107 @@ mod _ (this : Activation) (before : Memory) (old : ℕ → ℕ) where
             (filled_step filled buffer.start buffer.size new loaded id block (grind_qf only not_empty) short
               (numbers_are_bytes new (grind_qf only passes)) loads points writable)
             is_set
+
+-- ## Neither MIR's request nor its fill is impossible
+
+impossible_bind : {A B : Type 0} (r : Result A) (f : A → Result B)
+    → (r >>=ʳ f) ≡ impossible → (r ≡ impossible) ⊎ ((a : A) × (r ≡ done a) × (f a ≡ impossible))
+impossible_bind (done a) _ is = inr (a, refl, is)
+impossible_bind undefined _ never = absurd (cc only never)
+impossible_bind impossible _ _ = inl refl
+
+load_possible : (m : Memory) (pointer : Pointer) (size align : ℕ)
+    → ¬ (load_bytes m pointer size align ≡ impossible)
+unfolding load_bytes access
+load_possible m pointer size align never = grind_qf only never
+
+store_possible : (m : Memory) (pointer : Pointer) (size align : ℕ) (bytes : Bytes)
+    → ¬ (perform_memory x86_64 (store pointer size align bytes) tt m ≡ impossible)
+unfolding store_bytes access
+store_possible m pointer size align bytes never = grind_qf only never
+
+load_op_possible : (m : Memory) (pointer : Pointer) (size align : ℕ)
+    → ¬ (perform_memory x86_64 (load pointer size align) tt m ≡ impossible)
+load_op_possible m pointer size align never =
+    elim (impossible_bind (load_bytes m pointer size align) _ never) [
+      | inl is ↦ load_possible m pointer size align is
+      | inr (_, _, done_is) ↦ absurd (cc only done_is)
+    ]
+
+are_bytes_of : (new : List ℕ)
+    → all is_byte (map (λ n. byte n no_provenance) new) ≡ all (λ n. ltb n 256) new
+are_bytes_of [] = refl
+are_bytes_of (n ∷ rest) = ap (λ b. ltb n 256 && b) (are_bytes_of rest)
+
+pub fill_possible : (buffers : List Buffer) (received : List (List ℕ)) (m : Memory)
+    → fits_in buffers received ≡ true
+    → ¬ (fill_alone x86_64 buffers received m ≡ impossible)
+fill_possible [] received m fits never = cc only (rw fits at never)
+fill_possible (buffer ∷ rest) received m fits never =
+    let new = get_or received 0 [] in
+    let bytes = map (λ n. byte n no_provenance) new in
+    let passes : (leb (length bytes) buffer.size && all is_byte bytes) ≡ true =
+      grind_qf only (fits, length-map new (λ n. byte n no_provenance), are_bytes_of new) in
+    let after = rw passes at never in
+    elim (impossible_bind (load_bytes m buffer.start buffer.size 1) _ after) [
+      | inl is ↦ load_possible m buffer.start buffer.size 1 is
+      | inr (loaded, _, next) ↦
+          let written = overwrite (range 0 (length bytes)) (from_list bytes) loaded in
+          elim (impossible_bind (perform_memory x86_64 (store buffer.start buffer.size 1 written) tt m) _ next) [
+            | inl is ↦ store_possible m buffer.start buffer.size 1 written is
+            | inr (stored, _, last) ↦
+                fill_possible rest (drop 1 received) stored.1 (grind_qf only fits) last
+          ]
+    ]
+
+required_possible : {A : Type 0} (found : Option A) → ¬ (required found ≡ impossible)
+required_possible (some _) never = cc only never
+required_possible none never = cc only never
+
+require_possible : (test : Bool) → ¬ (require test ≡ impossible)
+require_possible true never = cc only never
+require_possible false never = cc only never
+
+send_possible : (junk : ℕ → ℕ) (buffers : List Buffer) (m : Memory)
+    → ¬ (send_alone x86_64 junk buffers m ≡ impossible)
+send_possible _ [] _ never = cc only never
+send_possible junk (buffer ∷ rest) m never =
+    elim (impossible_bind (perform_memory x86_64 (load buffer.start buffer.size 1) tt m) _ never) [
+      | inl is ↦ load_op_possible m buffer.start buffer.size 1 is
+      | inr (_, _, next) ↦ elim (impossible_bind (send_alone x86_64 junk rest m) _ next) [
+        | inl is ↦ send_possible junk rest m is
+        | inr (_, _, last) ↦ cc only last
+      ]
+    ]
+
+pub start_possible : (found : Option SystemCall) (name : String) (operands : List Value) (junk : ℕ → ℕ)
+    (m : Memory)
+    → ¬ (start_call_alone x86_64 found name operands junk m ≡ impossible)
+start_possible found name operands junk m never =
+    elim (impossible_bind (required found) _ never) [
+      | inl is ↦ required_possible found is
+      | inr (row, _, n1) ↦
+          let header_load = load (row.header operands).start (row.header operands).size 1 in
+          elim (impossible_bind (perform_memory x86_64 header_load tt m) _ n1) [
+            | inl is ↦ load_op_possible m (row.header operands).start (row.header operands).size 1 is
+            | inr (header, _, n2) ↦
+                let list_load = load (row.list header.0 operands).start (row.list header.0 operands).size 1 in
+                elim (impossible_bind (perform_memory x86_64 list_load tt m) _ n2) [
+                  | inl is ↦
+                      load_op_possible m (row.list header.0 operands).start (row.list header.0 operands).size 1 is
+                  | inr (list, _, n3) ↦
+                      elim (impossible_bind (required (row.footprint header.0 list.0 operands)) _ n3) [
+                        | inl is ↦ required_possible _ is
+                        | inr (footprint, _, n4) ↦
+                            elim (impossible_bind (send_alone x86_64 junk footprint.sent m) _ n4) [
+                              | inl is ↦ send_possible junk footprint.sent m is
+                              | inr (sent, _, n5) ↦
+                                  elim (impossible_bind (require (row.accepts sent)) _ n5) [
+                                    | inl is ↦ require_possible _ is
+                                    | inr (_, _, n6) ↦ cc only n6
+                                  ]
+                            ]
+                      ]
+                ]
+          ]
+    ]
