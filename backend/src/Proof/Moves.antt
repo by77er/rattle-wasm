@@ -171,7 +171,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (Fits
       → Then labels m t vs rest o
   chosen is choice (spent it heard e) = spent (chooses is choice it) heard e
   chosen is choice (may_fault it) = may_fault (chooses is choice it)
-  chosen is choice (stops it heard e) = stops (chooses is choice it) heard e
+  chosen is choice (stops it heard asked e) = stops (chooses is choice it) heard asked e
   chosen is choice (halts it heard e) = halts (chooses is choice it) heard e
   chosen is choice (goes_on {fuel = fuel} it fits heard w e) = goes_on {fuel = fuel} (chooses is choice it) fits heard w e
   chosen is choice (leaves {depth = depth} it fits heard e) = leaves {depth = depth} (chooses is choice it) fits heard e
@@ -187,7 +187,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (Fits
       → Then labels (now_of m trace) t vs rest out
   remembered {choice = c} is does (spent it heard e) = spent (remembers {choice = c} is does it) heard e
   remembered {choice = c} is does (may_fault it) = may_fault (remembers {choice = c} is does it)
-  remembered {choice = c} is does (stops it heard e) = stops (remembers {choice = c} is does it) heard e
+  remembered {choice = c} is does (stops it heard asked e) = stops (remembers {choice = c} is does it) heard asked e
   remembered {choice = c} is does (halts it heard e) = halts (remembers {choice = c} is does it) heard e
   remembered {choice = c} is does (goes_on {fuel = fuel} it fits heard w e) =
       goes_on {fuel = fuel} (remembers {choice = c} is does it) fits heard w e
@@ -204,7 +204,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (Fits
       → Then labels (now_of m trace) t vs rest out
   stepped step (spent it heard e) = spent (world-step step it) heard e
   stepped step (may_fault it) = may_fault (world-step step it)
-  stepped step (stops it heard e) = stops (world-step step it) heard e
+  stepped step (stops it heard asked e) = stops (world-step step it) heard asked e
   stepped step (halts it heard e) = halts (world-step step it) heard e
   stepped step (goes_on {fuel = fuel} it fits heard w e) = goes_on {fuel = fuel} (world-step step it) fits heard w e
   stepped step (leaves {depth = depth} it fits heard e) = leaves {depth = depth} (world-step step it) fits heard e

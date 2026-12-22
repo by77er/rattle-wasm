@@ -1,0 +1,83 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! The MIR optimizer over a whole program, as Rattle's O3 build runs it
+//! (`compiler/backend/build/src/rewrites.rt`, `whole_program`, `as_one` and `defined`, and
+//! `optimize.rt`, `apply`; Apache-2.0, Anthropic PBC), with no profile, no plain atomics and no
+//! instances for pointers. One run of `mir_optimizer::rewrite_by` (`IsRewrite`), which
+//! `apply::apply` joins to the crates (`Applies`). The other passes of that build (recursion,
+//! folding statics, pruning) don't run.
+
+use apply::Misfit;
+use base::ItemId;
+use codegen::{Named, Unit};
+use limits::CompilationConfig;
+use mir::PackedFunction;
+use mir_library::{Bodies, Declared, Defined, Hint, Library, Source};
+use mir_optimizer::{Budget, Outgrown};
+use pool::Pool;
+use profile::Profile;
+
+/// The new crates, and how many functions the run changed.
+#[unconfined]
+pub fn whole(
+    crates: &[Unit],
+    hints: &[Bodies],
+    limits: CompilationConfig,
+    pool: &Pool,
+) -> Result<(Vec<Unit>, usize), String> {
+    let hints = Library::of_functions(hints, limits);
+    let own = [as_one(crates, &hints, pool)];
+    let library = Library::new(&own, limits);
+    let budget = Budget {
+        specializes_pointers: false,
+        sees_all_calls: true,
+        ..Budget::large()
+    };
+    let (profile, outgrown) = (Profile::none(), Outgrown::none());
+    let lent = library.lend();
+    let id = ItemId::root("the whole program");
+    let run = mir_optimizer::rewrite_by(id, &own[0], lent, lent, budget, &profile, &outgrown, pool);
+    if !run.exposed().is_empty() {
+        return Err(String::from("error: the run exposed copies, which this build doesn't declare"));
+    }
+    let changed = run.changed().len();
+    let runs = [run];
+    match apply::apply(crates, &runs, limits) {
+        Ok(applied) => Ok((applied, changed)),
+        Err(Misfit::Stale(id)) => Err(format!("error: a stale rewrite of {}", id.to_bits())),
+        Err(Misfit::SameId(id)) => Err(format!("error: two items have the id {}", id.to_bits())),
+        Err(Misfit::OtherLimits) => Err(String::from("error: the run had other limits")),
+    }
+}
+
+fn as_one(units: &[Unit], hints: &Library<'_>, pool: &Pool) -> Bodies {
+    let (mut functions, mut declarations) = (Vec::new(), Vec::new());
+    'units: for unit in units {
+        functions.append(&mut pool.map(unit.functions(), |named: &Named<PackedFunction>| {
+            defined(named, hints)
+        }));
+        'declarations: for named in unit.declarations() {
+            declarations.push(Declared {
+                id: named.id(),
+                name: named.name().clone(),
+                declaration: named.item().clone(),
+            });
+        }
+    }
+    Bodies::new(functions, declarations, Vec::new())
+}
+
+fn defined(named: &Named<PackedFunction>, hints: &Library<'_>) -> Defined {
+    let known = hints.function(named.id());
+    let hint = match hints.find(named.id()) {
+        Some(source) => source.summary.hint,
+        None => Hint::UNMARKED,
+    };
+    Defined {
+        id: named.id(),
+        name: named.name().clone(),
+        header: known.and_then(|it| it.header.clone()),
+        source: Some(Source::new(named.item().clone(), hint)),
+    }
+}

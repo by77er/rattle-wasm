@@ -1,8 +1,9 @@
 #!/bin/bash
 # Plants errors in the statement code (backend/src/Bodies.antt), checks that the statement
 # theorem (backend/src/Proof/Structure.antt) refuses each, and puts the file back.
-# Run it through `heavy low 4`. abort_wrong_host is expected to pass: the theorem does not yet say
-# which host a stop calls.
+# Run it through `heavy low 4`. abort_wrong_host is expected to pass here: the statement theorem does
+# not say which host a stop calls. The final claim does (PlatformSafety's `reported`), and the full
+# check (`./check.sh backend`) refuses it there.
 R=$(cd "$(dirname "$0")/.." && pwd); T=$(mktemp -d)
 cd "$R"
 F=backend/src/Bodies.antt

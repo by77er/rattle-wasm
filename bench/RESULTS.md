@@ -219,3 +219,35 @@ once 2 is in), then 3, then inlining; 6 whenever.
     VARIANTS="copies locals locals,wide opt locals-opt wide-opt" PLACES='.*-wasmtime' bench/run.sh 3
 
 Raw timings: `bench/times/*.tsv`. Binaryen 134 is in `ext/binaryen` (from its GitHub release).
+
+## After change 2: Rattle's MIR optimizer first
+
+Branch `proof/optimizer`: `OPTIMIZE=1 tools/wasm.sh` runs one pass of Rattle's MIR optimizer over
+the whole program (`tools/listing` step `optimize`: `mir_optimizer::rewrite_by`, then
+`apply::apply`, as Rattle's O3 build does, without its recursion, statics and pruning passes and
+with no instances for pointers), and the backend compiles what it gives. `Proof/PlatformOptimized`
+carries the claim across (`module_meets_claim_optimized`). All 7 `tests/wasm` programs give the same
+output and ending in x86-64, the interpreter, Node, Wasmtime, workerd and Chrome; no function is a
+stub. Median of 5 runs through `heavy mid 2` (load 2.5–5.2), "before" re-timed in the same session:
+the modules at `72ff61a` (change 1).
+
+| | before, Wasmtime | **optimized, Wasmtime** | gain | before, Node | **optimized, Node** | gain | optimized / Rust (Wasmtime) | bytes, before → optimized |
+|---|---|---|---|---|---|---|---|---|
+| collatz | 2.866 | **2.874** | – | 3.644 | **6.550** | 0.56× | 4.2× | 252,904 → 305,163 |
+| fib | 3.077 | **2.605** | 1.18× | 2.780 | **2.697** | 1.03× | 5.0× | 335,555 → 304,613 |
+| sieve | 17.49 | **2.369** | 7.4× | 21.97 | **6.092** | 3.6× | 5.5× | 391,629 → 480,123 |
+| sort | 10.65 | **2.079** | 5.1× | 12.76 | **2.224** | 5.7× | 3.2× | 395,101 → 482,123 |
+| mandel | 3.831 | **3.848** | – | 10.14 | **9.953** | – | 7.0× | 253,920 → 306,380 |
+| trees | 4.287 | **1.343** | 3.2× | 6.010 | **1.700** | 3.5× | 2.9× | 372,984 → 465,424 |
+
+Inlining and promoting the library's iterators, `Vec` indexing and `Box` take most of the cost out of
+`sieve`, `sort` and `trees`. `collatz` and `mandel` were already plain loops over locals in memory;
+the optimizer changes little there, and Node runs optimized `collatz` slower. Modules grow, as every
+library function that the run changed is compiled (the build doesn't prune). `fib`'s "before" was
+built here at `72ff61a` (bench/fib.rt). Raw: `bench/times/optimized.tsv`.
+
+The theorem's premise about the optimizer is `AreRewritten (link … old) (link … new)`: for each run,
+`AreOptimized`'s `same_rest` and `passes` (`AreDerived`). Rattle's `rewritten_build` gets those from
+`Every IsRewrite runs` and `Applies`, which the optimizer and `apply` ensure as postconditions of
+verified Rattle code. Nothing in this build checks them again: they rest on that code, as
+`IsVerified` rests on Rattle's verifier.

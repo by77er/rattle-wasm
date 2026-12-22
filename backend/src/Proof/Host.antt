@@ -10,7 +10,8 @@
 --
 -- `portable/host.mjs` and `portable/host.wat` grow the memory for each mapping, copy for a remapping
 -- and unmap nothing. A host that refuses every mapping and answers every call with an error that the
--- row allows meets the contract (`refusing_meets`).
+-- row allows meets the contract (`refusing_meets`), if it ends the program on `exit_group`. The
+-- entry's own request to exit, once `main` has returned, gets no reply (`exit_ends`).
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Prim.Native.String use String
@@ -29,7 +30,7 @@ from Wasm.Memory use page_size
 use Wasm.Memory as WM
 use Wasm.Step as WS
 from Wasm.Syntax use i64_of
-from WasmBackend.Bodies use call_number, calls_system, host_index, maps, remaps, trap_host, unmaps
+from WasmBackend.Bodies use call_number, calls_system, exit_number, host_index, maps, remaps, trap_host, unmaps
 from WasmBackend.Proof.Alone use exchange_of, start_call_alone
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_or, length, replicate, take
@@ -54,6 +55,11 @@ word_of _ = none
 abbrev pub call_arguments : (number : ℕ) (words : List ℕ) → List Wasm.Syntax.Value
 call_arguments number words =
     reverse_aux (map i64_of (take 6 (words ++ replicate 6 0))) [ i64_of (number % 2 ^ 64) ]
+
+-- At store `t` the host, asked by the hook that the module calls to end the program for `kind`
+-- (`Bodies.trap_host`), with no arguments, gave no reply: so the call trapped there.
+abbrev pub Declined : Host → AbortKind → WS.Store → Type 0
+Declined h kind t = h t.history (host_index (trap_host kind)) [] t.memory ≡ none
 
 -- ---- Memory
 
@@ -130,6 +136,11 @@ pub record HostContract (h : Host) (setting : Setting) : Type 0 where
   -- Overflowing and panicking end the program: the host doesn't answer them, whatever came before.
   pub stops : (history : List WS.Event) (wasm : WM.Memory) (kind : AbortKind)
       → h history (host_index (trap_host kind)) [] wasm ≡ none
+
+  -- Once `main` has returned, the entry asks for `exit_group` with `main`'s word: the host doesn't
+  -- answer it, and the program ends, as it would on Linux.
+  pub exit_ends : (history : List WS.Event) (wasm : WM.Memory) (word : ℕ)
+      → h history (host_index calls_system) (call_arguments exit_number [ word ]) wasm ≡ none
 
   -- A system call, by its number and the words of its first six operands. Whatever MIR's memory
   -- is, if it has the host's bytes, the request that MIR makes (sending the host's byte for each
@@ -213,8 +224,10 @@ pub refusing_meets : (setting : Setting) (exits : ℕ → Bool) (error : ℤ)
     → ((name : String) (row : SystemCall) → setting.program.system_calls name ≡ some row
         → row.exits ≡ false → (trace : List Event) (opened : OpenCall)
         → row.allows trace (exchange_of opened [] error) ≡ true)
+    → exits exit_number ≡ true
     → HostContract (refusing exits error) setting
-refusing_meets setting exits error exits_by error_fits allowed = record {
+unfolding RattleCallTable.Abi.Sysno.number RattleCallTable.Abi.Sysno.numbers
+refusing_meets setting exits error exits_by error_fits allowed exit_true = record {
   maps = λ _ _ _ _. inl refl;
   unmaps = λ _ _ _ _ _ _. refl;
   remaps = λ _ _ _ _ _ _ _ _. inl refl;
@@ -231,4 +244,9 @@ refusing_meets setting exits error exits_by error_fits allowed = record {
             (λ trace. allowed name row listed goes_on trace opened),
             nothing_fits opened.filled,
             λ a. sym (nothing_written wasm.bytes opened.filled a)));
+  exit_ends = λ _ _ word.
+      let is_last : last_word (call_arguments exit_number [ word ]) ≡ exit_number % 2 ^ 64 =
+        last_reversed (map i64_of (take 6 ([ word ] ++ replicate 6 0))) (i64_of (exit_number % 2 ^ 64)) [] in
+      let small : exit_number % 2 ^ 64 ≡ exit_number = refl in
+      grind_qf only (is_last, small, exit_true);
 }

@@ -25,6 +25,7 @@ from WasmBackend.Proof.Reaches use
     Answers, End, Now, Platform, Reaches, aborted, faulted, now_of, nowhere, returned, stopped, paused, pauses
 from RattleDenotation.Platform use Event, calls_in
 from WasmBackend.Proof.HostHistory use Exited, Seen
+from WasmBackend.Proof.Host use Declined
 
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from RattleTrees.Node use ◌⊕◌
@@ -48,6 +49,7 @@ mod _ (h : Host) (platform : Platform) (setting : Setting) (image : ℕ) (places
     -- MIR aborts: the code traps, and the host has seen MIR's calls.
     traps : {later : Now} {kind : AbortKind} {t : Store} → Mir later (aborted kind)
         → Seen platform t.history (calls_in later.trace)
+        → Declined h kind t
         → Ends Mir entry (trapping t)
     -- A system call exited the program: the host, asked for it, gave no reply.
     halts : {later : Now} {t : Store} → Mir later stopped → Exited h platform later.trace t

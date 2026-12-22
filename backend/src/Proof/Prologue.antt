@@ -44,6 +44,8 @@ from RattleMiniProof.Control.Entering.Slots use same_count
 from RattleMiniProof.Invariant use Heap
 from WasmBackend.Bodies use argument_local, keep_arguments, overflows, result_local
 from WasmBackend.Bodies use stops as stopping_code
+from WasmBackend.Proof.Host use Declined
+from RattleLanguage.Syntax use stack_overflow
 from WasmBackend.Proof.Convention use HasArgument
 from WasmBackend.Proof.Entering use check_code
 from WasmBackend.Proof.Returned use stored_in
@@ -115,7 +117,8 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
 
   abbrev Result : (rest : Code) (fuel : ℕ) (vs : Stack) → Code → Type 0
   Result rest fuel vs code =
-      (Spends s0 (run h wasm fuel s0 vs code) ⊎ (run h wasm fuel s0 vs code ≡ trapping s0.store))
+      (Spends s0 (run h wasm fuel s0 vs code)
+        ⊎ ((run h wasm fuel s0 vs code ≡ trapping s0.store) × Declined h stack_overflow s0.store))
       ⊎ ((s : State) × Entered s × Goes h wasm fuel (run h wasm fuel s0 vs code) s vs rest)
 
   -- After the check: the result's address, the first words, and the arguments.
@@ -250,7 +253,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
       → B.prologue cf stack_limit planned.context planned.plan t count ≡ some code
       → (rest : Code) (fuel : ℕ) (vs : Stack)
       → (Spends s0 (run h wasm fuel s0 vs (code then rest))
-          ⊎ (run h wasm fuel s0 vs (code then rest) ≡ trapping s0.store))
+          ⊎ ((run h wasm fuel s0 vs (code then rest) ≡ trapping s0.store) × Declined h stack_overflow s0.store))
         ⊎ ((s : State) × Entered s × Goes h wasm fuel (run h wasm fuel s0 vs (code then rest)) s vs rest)
   unfolding B.prologue
   prologue_runs code found rest fuel vs =

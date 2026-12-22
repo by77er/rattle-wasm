@@ -939,8 +939,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
       spent (replies {junk = junk} {received = received} is row started goes filled fit allowed it) heard e
   after_reply {junk = junk} {received = received} is row started goes filled fit allowed (may_fault it) =
       may_fault (replies {junk = junk} {received = received} is row started goes filled fit allowed it)
-  after_reply {junk = junk} {received = received} is row started goes filled fit allowed (stops it heard e) =
-      stops (replies {junk = junk} {received = received} is row started goes filled fit allowed it) heard e
+  after_reply {junk = junk} {received = received} is row started goes filled fit allowed (stops it heard asked e) =
+      stops (replies {junk = junk} {received = received} is row started goes filled fit allowed it) heard asked e
   after_reply {junk = junk} {received = received} is row started goes filled fit allowed (halts it exited e) =
       halts (replies {junk = junk} {received = received} is row started goes filled fit allowed it) exited e
   after_reply {junk = junk} {received = received} is row started goes filled fit allowed

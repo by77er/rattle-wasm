@@ -62,6 +62,7 @@ from Wasm.Syntax use Code, Module, done, ◌then◌, ◌⨾◌
 use WasmBackend.Bodies as B
 from WasmBackend.Bodies use overflows, run_arms, run_body, run_statement, trap_host
 from WasmBackend.Bodies use stops as stopping_code
+from WasmBackend.Proof.Host use Declined
 from WasmBackend.Proof.HostHistory use Heard
 from WasmBackend.Proof.Control use
     After, Follows, Matches, prefixed, goes_on, halts, hands_back, leaves, strays, returns, stops, aborting_ok, block_ok, exit_ok, loop_ok, matches_inside, matches_under,
@@ -190,10 +191,11 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
     pub returns : (a : Operand) → Proves (return a)
     pub storage : (pointer : ℕ) (ty : Ty) (body : Body)
         → ProvesBody body → Proves (with_storage pointer ty body)
-    -- The hosts that stop the program: the call traps, or gives back and `unreachable` traps.
+    -- The hosts that stop the program: the hook for `kind` gives no reply, and the call traps.
     pub ends : (kind : AbortKind) (rest : Code) (fuel : ℕ) (s : State) (vs : Stack)
         → Spends s (run h wasm fuel s vs (stopping_code (trap_host kind) then rest))
-          ⊎ (run h wasm fuel s vs (stopping_code (trap_host kind) then rest) ≡ trapping s.store)
+          ⊎ ((run h wasm fuel s vs (stopping_code (trap_host kind) then rest) ≡ trapping s.store)
+            × Declined h kind s.store)
 
 -- `Leaves.simple_done`, from what the simple statements still take.
 pub simple_from : {target : Target} {this : Activation}
@@ -271,7 +273,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         ⊎ ((depth : ℕ) × (s : State) × (inner : Stack) × (o ≡ branching (labels' depth) s inner))
   lifted _ _ _ (spent it heard is) = inl (spent it heard is)
   lifted _ _ _ (may_fault it) = inl (may_fault it)
-  lifted _ _ _ (stops it heard is) = inl (stops it heard is)
+  lifted _ _ _ (stops it heard declined is) = inl (stops it heard declined is)
   lifted _ _ _ (halts it heard is) = inl (halts it heard is)
   lifted _ _ _ (hands_back it gives heard is) = inl (hands_back it gives heard is)
   lifted _ _ _ (strays it gives) = inl (strays it gives)
@@ -479,10 +481,10 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
             | inl ran_out ↦
                 spent {store = ran_out.0} pauses (ran_out_seen before s ran_out.0 ran_out.2 heard)
                   (rw (← some-injective _ _ found) ran_out.1)
-            | inr trapped ↦
+            | inr (trapped, asked) ↦
                 stops {after = before} {kind = table_overflow} {store = s.store}
                   (rw is (reaches-bind _ (ends (root-node _)) (runs_out (root-node _) refl)))
-                  heard
+                  heard asked
                   (rw (← some-injective _ _ found) trapped)
           ]
 

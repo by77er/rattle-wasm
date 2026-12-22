@@ -11,6 +11,7 @@ from Wasm.Step use Stack, State
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, done, i32_of, i64_of, ◌then◌, ◌⨾◌
 from WasmBackend.Bodies use overflows, trap_host
+from WasmBackend.Proof.Host use Declined
 from WasmBackend.Bodies use stops as stopping_code
 use WasmBackend.Bodies as B
 from WasmBackend.Words use Promoted, inside_homes, number_code, valid
@@ -76,12 +77,13 @@ from std.Logic use inl, inr, ◌⊎◌
 from std.Option use some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
--- The host's calls that stop the program stop it: they trap, unless the fuel runs out first.
+-- The host's calls that stop the program stop it: the hook for the kind gives no reply, and the call
+-- traps, unless the fuel runs out first.
 abbrev pub Stops : Host → Module → Type 0
 Stops h m =
     (kind : AbortKind) (rest : Code) (fuel : ℕ) (s : State) (vs : Stack)
     → Spends s (run h m fuel s vs (stopping_code (trap_host kind) then rest))
-      ⊎ (run h m fuel s vs (stopping_code (trap_host kind) then rest) ≡ trapping s.store)
+      ⊎ ((run h m fuel s vs (stopping_code (trap_host kind) then rest) ≡ trapping s.store) × Declined h kind s.store)
 
 -- ---- The frame check
 
@@ -94,7 +96,8 @@ mod _ (h : Host) (m : Module) (stops : Stops h m) where
   -- An `if` whose arm stops the program.
   if_stops : (s : State) (vs : Stack) (c : ℕ) → eqb c 0 ≡ false → (rest : Code) (fuel : ℕ)
       → Spends s (run h m fuel s (i32_of c ∷ vs) ((W.if W.plain (stopping_code overflows) done ⨾ done) then rest))
-        ⊎ (run h m fuel s (i32_of c ∷ vs) ((W.if W.plain (stopping_code overflows) done ⨾ done) then rest) ≡ trapping s.store)
+        ⊎ ((run h m fuel s (i32_of c ∷ vs) ((W.if W.plain (stopping_code overflows) done ⨾ done) then rest) ≡ trapping s.store)
+          × Declined h stack_overflow s.store)
   unfolding run perform after_label
   if_stops s vs c _ rest zero = inl (_, refl, refl)
   if_stops s vs c _ rest (suc zero) = inl (_, refl, refl)
@@ -109,13 +112,15 @@ mod _ (h : Host) (m : Module) (stops : Stops h m) where
             (if_performs h m fuel s vs c [] (stopping_code overflows) done
               ∙ ap (λ b. label_end h m [] vs (run h m fuel s [] (cond b done (stopping_code overflows))))
                   not_zero) in
-      let ends : Spends s (o) ⊎ (o ≡ trapping s.store) =
-        subst (λ code. Spends s (run h m fuel s [] code) ⊎ (run h m fuel s [] code ≡ trapping s.store))
+      let ends : Spends s (o) ⊎ ((o ≡ trapping s.store) × Declined h stack_overflow s.store) =
+        subst (λ code. Spends s (run h m fuel s [] code)
+            ⊎ ((run h m fuel s [] code ≡ trapping s.store) × Declined h stack_overflow s.store))
           (then-done (stopping_code overflows)) (stops stack_overflow done fuel s []) in
       elim ends [
         | inl spent ↦
             inl (spent.0, same ∙ ap (λ x. after_it h m (suc (suc fuel)) rest (label_end h m [] vs x)) spent.1, spent.2)
-        | inr trapped ↦ inr (same ∙ ap (λ x. after_it h m (suc (suc fuel)) rest (label_end h m [] vs x)) trapped)
+        | inr (trapped, asked) ↦
+            inr (same ∙ ap (λ x. after_it h m (suc (suc fuel)) rest (label_end h m [] vs x)) trapped, asked)
       ]
 
   -- The check passes when the frame pointer is no lower than what is needed, and stops the program
@@ -126,7 +131,7 @@ mod _ (h : Host) (m : Module) (stops : Stops h m) where
       → (rest : Code) (fuel : ℕ)
       → ((pointer < needed)
           × (Spends s (run h m fuel s vs (check_code needed then rest))
-            ⊎ (run h m fuel s vs (check_code needed then rest) ≡ trapping s.store)))
+            ⊎ ((run h m fuel s vs (check_code needed then rest) ≡ trapping s.store) × Declined h stack_overflow s.store)))
         ⊎ ((needed ≤ pointer) × Goes h m fuel (run h m fuel s vs (check_code needed then rest)) s vs rest)
   unfolding compute
   checks s vs pointer needed is_pointer small small' rest fuel = by_test (ltb pointer needed) refl
@@ -142,7 +147,7 @@ mod _ (h : Host) (m : Module) (stops : Stops h m) where
       by_test : (b : Bool) → ltb pointer needed ≡ b
           → ((pointer < needed)
               × (Spends s (run h m fuel s vs (check_code needed then rest))
-                ⊎ (run h m fuel s vs (check_code needed then rest) ≡ trapping s.store)))
+                ⊎ ((run h m fuel s vs (check_code needed then rest) ≡ trapping s.store) × Declined h stack_overflow s.store)))
             ⊎ ((needed ≤ pointer) × Goes h m fuel (run h m fuel s vs (check_code needed then rest)) s vs rest)
       by_test true is =
           inl (grind_qf only is,
@@ -150,7 +155,7 @@ mod _ (h : Host) (m : Module) (stops : Stops h m) where
               | inl ran_out ↦ inl ran_out
               | inr (more, _, at) ↦ elim (if_stops s vs 1 refl rest more) [
                 | inl spent ↦ inl (spent.0, at ∙ spent.1, spent.2)
-                | inr trapped ↦ inr (at ∙ trapped)
+                | inr (trapped, asked) ↦ inr (at ∙ trapped, asked)
               ]
             ])
       by_test false is =

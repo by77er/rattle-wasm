@@ -125,7 +125,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (Fits
       → Then labels m t vs rest o
   called is answer (spent it heard e) = spent (calls is answer it) heard e
   called is answer (may_fault it) = may_fault (calls is answer it)
-  called is answer (stops it heard e) = stops (calls is answer it) heard e
+  called is answer (stops it heard asked e) = stops (calls is answer it) heard asked e
   called is answer (halts it heard e) = halts (calls is answer it) heard e
   called is answer (goes_on {fuel = fuel} it fits heard w e) = goes_on {fuel = fuel} (calls is answer it) fits heard w e
   called is answer (leaves {depth = depth} it fits heard e) = leaves {depth = depth} (calls is answer it) fits heard e
@@ -378,7 +378,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   after_ends c to is_home vs rest g within (A.runs_out mir heard) =
       spent (call_pauses (call_root _ _) mir) heard refl
   after_ends c to is_home vs rest g within (A.may_fault mir) = may_fault (call_faults (call_root _ _) mir)
-  after_ends c to is_home vs rest g within (A.traps mir heard) = stops (call_aborts (call_root _ _) mir) heard refl
+  after_ends c to is_home vs rest g within (A.traps mir heard asked) = stops (call_aborts (call_root _ _) mir) heard asked refl
   after_ends c to is_home vs rest g within (A.halts mir exited) = halts (call_stops (call_root _ _) mir) exited refl
   after_ends {scope} {labels} {before} {locals} {s} c to is_home vs rest g within
         (A.gives {later = later} {s = sc} {word = w} {value = v} mir exit heard) =

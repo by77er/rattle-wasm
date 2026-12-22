@@ -30,6 +30,7 @@
     "RattleMemory": "../../ext/rattle/rattle/logic/semantics/memory",
     "RattleMini": "../../ext/rattle/rattle/bootstrap/backend",
     "RattleMiniProof": "../../ext/rattle/rattle/bootstrap/proof",
+    "RattleMirOptimizer": "../../ext/rattle/rattle/compiler/backend/passes/common/theory",
     "RattleSep": "../../ext/rattle/rattle/logic/sep",
     "RattleTables": "../../ext/rattle/rattle/compiler/backend/abi/tables/model",
     "RattleThreads": "../../ext/rattle/rattle/compiler/backend/refinement/threads",
