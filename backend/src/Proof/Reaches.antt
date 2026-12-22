@@ -278,6 +278,50 @@ mod _ {target : Target} {answers : Answers} {A B : Type 0} (f : A → Tree (Op �
   aborts-bind (remaps {choice = choice} {next = after} is does rest) =
       remaps {choice = choice} {next = λ c. after c >>= f} (begins is) does (aborts-bind rest)
 
+-- A request to the world that goes on, as one of the rules above has it: every run from `t` that
+-- takes it goes on from `t'`.
+pub data WorldStep (target : Target) {A : Type 0}
+    : Memory → Tree (Op ⊕ Call) A → Memory → Tree (Op ⊕ Call) A → Type 0 where
+  atomic_step : {m middle : Memory} {t : Tree (Op ⊕ Call) A} {order : Ordering} {o : AtomicOp}
+      {pointer : Pointer} {size : ℕ} {next : AtomicAnswer o → Tree (Op ⊕ Call) A}
+      {answer : AtomicAnswer o}
+      → root t ≡ op (inl (on_world (atomic order o pointer size))) next
+      → atomic_alone target o pointer size m ≡ done (answer, middle)
+      → WorldStep target m t middle (next answer)
+  fence_step : {m : Memory} {t : Tree (Op ⊕ Call) A} {next : Unit {0} → Tree (Op ⊕ Call) A}
+      → root t ≡ op (inl (on_world fence)) next
+      → WorldStep target m t m (next tt)
+  wait_step : {m : Memory} {t : Tree (Op ⊕ Call) A} {pointer : Pointer} {expected : ℕ}
+      {has_timeout : Bool} {next : Unit {0} → Tree (Op ⊕ Call) A} {held : ℕ}
+      → root t ≡ op (inl (on_world (wait pointer expected has_timeout))) next
+      → futex_word target pointer m ≡ done held
+      → WorldStep target m t m (next tt)
+  wake_step : {m : Memory} {t : Tree (Op ⊕ Call) A} {address : ℕ} {count : Option ℕ}
+      {next : Unit {0} → Tree (Op ⊕ Call) A}
+      → root t ≡ op (inl (on_world (wake address count))) next
+      → WorldStep target m t m (next tt)
+  spawn_step : {m : Memory} {t : Tree (Op ⊕ Call) A} {i : Invocation} {stack_size : ℕ}
+      {next : Bool → Tree (Op ⊕ Call) A}
+      → root t ≡ op (inl (spawn i stack_size)) next
+      → WorldStep target m t m (next false)
+  local_step : {m middle : Memory} {t : Tree (Op ⊕ Call) A} {id : StaticId} {size align address : ℕ}
+      {next : Pointer → Tree (Op ⊕ Call) A} {found : Pointer}
+      → root t ≡ op (inl (on_world (find_thread_local id size align))) next
+      → own_copy target main_thread id size align address m ≡ done (found, middle)
+      → WorldStep target m t middle (next found)
+
+pub world-step : {target : Target} {answers : Answers} {A : Type 0} {m middle m' : Memory}
+    {t t' : Tree (Op ⊕ Call) A} {end : End A}
+    → WorldStep target m t middle t'
+    → Reaches target answers middle t' m' end
+    → Reaches target answers m t m' end
+world-step (atomic_step is does) rest = atomics is does rest
+world-step (fence_step is) rest = fences is rest
+world-step (wait_step is held) rest = waits is held rest
+world-step (wake_step is) rest = wakes is rest
+world-step (spawn_step is) rest = spawn_fails is rest
+world-step (local_step {address = address} is does) rest = finds_local {address = address} is does rest
+
 -- Code that calls nothing: no call has an answer.
 abbrev pub nowhere : Answers
 nowhere _ _ _ _ = ⊥

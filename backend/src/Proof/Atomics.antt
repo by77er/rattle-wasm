@@ -1,0 +1,106 @@
+-- Atomics, fences, waits, wakes and spawns, with one thread.
+--
+-- After the bootstrap's `Control/Atomics.antt` (Copyright 2026 Anthropic PBC, Apache-2.0), which
+-- proves the same intrinsics for x86-64's locked instructions. Here there is one thread, so MIR's
+-- requests are answered as `Reaches` has them for one thread (`Alone.antt`): an atomic is a load and
+-- maybe a store, which the backend's command makes too; a fence does nothing to memory.
+
+from Prim.Native.Nat use ℕ
+from Rattle.x64_refinement.specs.Lemmas.Values use holds_unit
+from RattleDenotation.Denotation use finish_with, write
+use RattleDenotation.Denotation as Den
+use RattleLanguage.Syntax as Syn
+from RattleLanguage.Syntax use Operand, local_types
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Target use Target
+from RattleLanguage.Value use Value, unit
+from RattleMemory.Memory use Memory
+from RattleMini.Frames use Home
+from RattleMini.Words use skip
+from RattleMiniProof.Invariant use Heap
+from RattleMiniProof.Machine.Meaning use CanRun, after
+use RattleMachine.History
+from RattleTrees.Proofs.Tree use node-bind, pure-bind, root-node
+from RattleTrees.Tree use ◌>>=◌
+from Wasm.Interpreter use Host
+from Wasm.Step use Stack, State
+from Wasm.Syntax use Code, Module
+use WasmBackend.Bodies as B
+from WasmBackend.Words use command_code
+from WasmBackend.Proof.Assigning use IsDoneBy, Poised, WritesHome, is_owed, same_rights, scene_at
+from WasmBackend.Proof.Control use Follows
+from WasmBackend.Proof.Frame use Activation, Described, Scope, Stands, the_frame
+from WasmBackend.Proof.Moves use along, regrouped, stepping, unless_fault
+from WasmBackend.Proof.Reaches use Answers, fence_step
+from WasmBackend.Proof.Reading use is_for_x86
+from WasmBackend.Proof.Statements use done_by
+from WasmBackend.Proof.WordCode use Helps, code_frame
+from native.List use get_elem?
+from std.List use List, [], ◌∷◌
+from std.Option use some, some-injective
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+mod _ (target : Target) (this : Activation) (scope : Scope this) where
+  -- A command that does nothing leaves a `()` in any home.
+  writes_unit : {locals : _} {hp : Heap} {bytes : ℕ → ℕ} (now : Poised this scope locals hp bytes)
+      (home : Home)
+      → WritesHome now skip home unit
+  unfolding CanRun after
+  writes_unit {hp = hp} now _ _ = record {
+    changes = record { can_run = tt; only = λ _ _. refl; are_bytes = (scene_at now).are_bytes };
+    holds = holds_unit this.context.declarations (is_for_x86 {this = this}) (Described this) hp.memory _;
+  }
+
+  -- A fence: MIR's request does nothing to memory, and `()` goes to the target.
+  pub fence_done : (to : Syn.Local)
+      → IsDoneBy target this scope
+          (λ locals.
+            Den.run_statement this.context (local_types this.f)
+              (Syn.assign to (Syn.intrinsic Syn.fence [])) locals)
+          skip
+  fence_done to Goal locals hp bytes rest now next =
+      let k = λ (v : Value). finish_with this.context (local_types this.f) locals to v >>= rest in
+      regrouped target _ _ rest (
+        along target (node-bind _ k) (
+          stepping (fence_step (root-node _)) (
+            along target (pure-bind unit k) (
+              unless_fault target _ λ flow found.
+                let (changed, written, same) =
+                  bind_found (write this.context (local_types this.f) locals to unit) _ found in
+                let (ty, listed, _) = bind_found (get_elem? (local_types this.f) to) _ written in
+                let (home, is_home) = this.is_planned.has_home to ty listed in
+                along target (ap rest (sym (some-injective _ _ same)))
+                  (next changed hp (same_rights this hp)
+                    (is_owed now to home skip unit changed is_home written (writes_unit now home)))))))
+
+mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : Activation)
+    (scope : Scope this) (touched : List History.Access) (t : ℕ) (helps : Helps h wasm)
+    (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) (stack_limit : ℕ) where
+  abbrev cf : WasmBackend.Words.Frame
+  cf = code_frame (the_frame this)
+
+  fence_code : (to : ℕ) (operands : List Operand) (code : Code)
+      → B.special cf stack_limit this.context this.plan t to (Syn.intrinsic Syn.fence operands) ≡ some code
+      → (operands ≡ []) × (command_code cf t skip ≡ some code)
+  unfolding WasmBackend.Bodies.atomic
+  fence_code _ [] _ found = (refl, found)
+  fence_code _ (_ ∷ _) _ found = absurd (cc only found)
+
+  pub follows_fence : (labels : ℕ → ℕ) (to : ℕ) (operands : List Operand) (code : Code)
+      → B.special cf stack_limit this.context this.plan t to (Syn.intrinsic Syn.fence operands) ≡ some code
+      → Follows h wasm target answers (Stands this scope touched t) Gives limit labels
+          (λ locals.
+            Den.run_statement this.context (local_types this.f)
+              (Syn.assign to (Syn.intrinsic Syn.fence operands)) locals)
+          code
+  follows_fence labels to operands code found =
+      let (empty, compiled) = fence_code to operands code found in
+      subst
+        (λ os. Follows h wasm target answers (Stands this scope touched t) Gives limit labels
+          (λ locals.
+            Den.run_statement this.context (local_types this.f)
+              (Syn.assign to (Syn.intrinsic Syn.fence os)) locals)
+          code)
+        (sym empty)
+        (done_by h wasm target answers this scope touched t helps Gives limit {labels = labels}
+          (fence_done target this scope to) compiled)
