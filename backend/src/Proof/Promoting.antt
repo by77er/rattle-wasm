@@ -9,8 +9,9 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
 from Rattle.assembler.specs.Machine use bit_count, byte_count, load as read, stored
 from RattleFunction.Proofs.Blocks use by_test
-from RattleMini.Words use Command, Word, below, store, zero_extend
-from RattleMiniProof.Machine.Meaning use AllIn, CanCompute, CanRun, Frame, Rights, after, value
+from RattleMini.Words use ◌⨾◌ as seq
+from RattleMini.Words use Command, Word, below, branch, copy, load, skip, store, zero_extend
+from RattleMiniProof.Machine.Meaning use written, AllIn, CanCompute, CanRun, Frame, Rights, after, value
 from RattleMiniProof.Machine.Scene use Fits, Scene
 from RattleMiniProof.Machine.Words use after_has_bytes, value_is_word
 from Wasm.Interpreter use Host, compute
@@ -24,23 +25,23 @@ from WasmBackend.Proof.WordCode use
     Clear, Held, Helps, Runs, View, access_local, held_home, access_memory, after_both, after_some, code_frame_in, counts,
     local_of, outside, same_width_is, sizes, unary_runs, word_runs
 from WasmBackend.Proof.Commands use
-    Does, Room, get_set_other, get_set_same, inside_of, room_kept, same_stored, sets_local, stored_state, stores,
+    Does, Room, command_runs, written_none, get_set_other, get_set_same, inside_of, room_kept, same_stored, sets_local, stored_state, stores,
     writes_stored
 from WasmBackend.Words use
-    Access, Promoted, access, address_code, one, store_code, width_of, apart_all, home_access, in_local, in_memory, low_part, misses, refused,
+    Access, Promoted, access, address_code, command_code, one, store_code, width_of, apart_all, home_access, in_local, in_memory, low_part, misses, refused,
     same_width, valid, width_for, word_code, ◌>>◌
 from WasmBackend.Words use Frame as CodeFrame
 from WasmCompiler.Correct use IfSome, both
 from WasmCompiler.Straight use execute
 from native.Bool use eqb, leb, leb-eq-true_iff, ltb
 from native.List use get_elem?, length, set
-from native.Nat use add-mul-mod_self_left, mod-add-div, mod-eq_of_lt, mod-lt, mod-mod, mod-one, mul_assoc, mul_comm,
+from native.Nat use add-mul-div_left, div-eq_of_lt, add-mul-mod_self_left, mod-add-div, mod-eq_of_lt, mod-lt, mod-mod, mod-one, mul_assoc, mul_comm,
     one-le-pow, pow-suc
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- Bytes
 
@@ -499,3 +500,147 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
       by_access (in_local i) found = local_at p rest ok t w to a i found
       by_access in_memory found = store_memory (p ∷ rest) t w to a found
       by_access refused _ = tt
+
+  -- ---- Copies of a word's width
+
+  -- A copy of a home's bytes writes them one by one; a load and a store write them all at once,
+  -- having read them first.
+  pub copy_stored : (n vt vf : ℕ) (b : ℕ → ℕ) → ((a : ℕ) → b a < 256) → (x : ℕ)
+      → written vt n (λ i. b (vf + i)) b x ≡ stored n vt (read n vf b) b x
+  unfolding stored read
+  copy_stored zero vt vf b _ x = written_none vt 0 (λ i. b (vf + i)) b x refl
+  copy_stored (suc n) vt vf b are x =
+      let r : ℕ = read n (vf + 1) b in
+      let low : (b vf % 256 + 256 * r) % 256 ≡ b vf =
+        add-mul-mod_self_left (b vf % 256) 256 r ∙ mod-mod (b vf) 256 ∙ mod-eq_of_lt (are vf) in
+      let high : (b vf % 256 + 256 * r) / 256 ≡ r =
+        let positive : 0 < 256 = omega only in
+        let small : b vf % 256 < 256 = mod-lt (b vf) positive in
+        let nothing : 0 + r ≡ r = omega only in
+        add-mul-div_left (b vf % 256) r positive ∙ ap (λ q. q + r) (div-eq_of_lt small) ∙ nothing in
+      by_test (eqb x vt)
+        (λ here.
+          let is_here : x ≡ vt = grind_qf only here in
+          let starts : leb vt x ≡ true = grind_qf only is_here in
+          let inside : ltb x (vt + suc n) ≡ true = grind_qf only is_here in
+          let index : vf + (x - vt) ≡ vf = omega only is_here in
+          rw (here, starts, inside, low) (ap b index))
+        λ elsewhere.
+          let not_here : ¬ (x ≡ vt) = grind_qf only elsewhere in
+          let rest : stored n (vt + 1) r b x ≡ written (vt + 1) n (λ i. b (vf + 1 + i)) b x =
+            sym (copy_stored n (vt + 1) (vf + 1) b are x) in
+          let right : stored (suc n) vt (b vf % 256 + 256 * r) b x ≡ written (vt + 1) n (λ i. b (vf + 1 + i)) b x =
+            rw (elsewhere, high) rest in
+          let left : written vt (suc n) (λ i. b (vf + i)) b x ≡ written (vt + 1) n (λ i. b (vf + 1 + i)) b x =
+            by_test (leb vt x)
+              (λ above.
+                let above_le : vt ≤ x = (leb-eq-true_iff vt x).0 above in
+                let later : leb (vt + 1) x ≡ true = grind_qf only (above, not_here) in
+                let same_end : vt + suc n ≡ vt + 1 + n = omega only in
+                let index : vf + (x - vt) ≡ vf + 1 + (x - (vt + 1)) = omega only (above_le, not_here) in
+                rw (above, later) (ap₂ (λ c v. cond c v (b x)) (ap (ltb x) same_end) (ap b index)))
+              λ below.
+                let not_later : leb (vt + 1) x ≡ false = grind_qf only below in
+                rw (below, not_later) refl in
+          left ∙ sym right
+
+  -- The copy as the store of a load, when its size is a width.
+  pub copy_as_store : (promoted : List Promoted) (t : ℕ) (w : Width) (to from : Word) (code : Code)
+      → DoesIn promoted (store w to (load w from)) t code
+      → DoesIn promoted (copy (byte_count w) to from) t code
+  unfolding after CanRun CanCompute value
+  copy_as_store promoted t w to from code does bytes are can s view held room vs =
+      let can_store : CanRun frame rights bytes (store w to (load w from)) = (can.0, (can.1, can.3), can.2) in
+      reached_same (λ x. sym (copy_stored (byte_count w) (value frame bytes to) (value frame bytes from) bytes are x))
+        (does bytes are can_store s view held room vs)
+
+  -- IfSome, carried along a map of what it gives.
+  pub after_some_same : {P R : Code → Type 0} (o : Option Code) → IfSome o P → ((code : Code) → P code → R code)
+      → IfSome o R
+  after_some_same (some code) it f = f code it
+  after_some_same none _ _ = tt
+
+  -- ---- Every command
+
+  pub commands_run_cons : (p : Promoted) (rest : List Promoted) → valid (p ∷ rest) ≡ true
+      → (t : ℕ) (c : Command) → IfSome (command_code (frame_in (p ∷ rest)) t c) (DoesIn (p ∷ rest) c t)
+  unfolding command_code after CanRun compute
+  commands_run_cons p rest ok t skip = λ bytes are can s view held room vs.
+      reached_same (λ _. refl) (record { state = s; leads = leads_done h m; view = view; held = held; room = room })
+  commands_run_cons p rest ok t (seq first later) =
+      after_both {P = DoesIn (p ∷ rest) first t} {Q = DoesIn (p ∷ rest) later t} {R = DoesIn (p ∷ rest) (seq first later) t}
+        (command_code (frame_in (p ∷ rest)) t first) (command_code (frame_in (p ∷ rest)) t later)
+        (commands_run_cons p rest ok t first) (commands_run_cons p rest ok t later)
+        λ a b does_first does_later bytes are can s view held room vs.
+          let one = does_first bytes are can.0 s view held room vs in
+          let two = does_later (after frame first bytes) (after_has_bytes frame first bytes are) can.1
+            one.state one.view one.held one.room vs in
+          reached_same (λ _. refl)
+            (record { state = two.state; leads = leads_then h m one.leads two.leads; view = two.view; held = two.held;
+              room = two.room })
+  commands_run_cons p rest ok t (branch test a b) =
+      both {Q = PushesIn (p ∷ rest) test} {P = DoesIn (p ∷ rest) (branch test a b) t}
+        (word_code (frame_in (p ∷ rest)) test) (words_run_in (p ∷ rest) test) λ test' pushes.
+        both {Q = DoesIn (p ∷ rest) a t} {P = DoesIn (p ∷ rest) (branch test a b) t}
+          (command_code (frame_in (p ∷ rest)) t a) (commands_run_cons p rest ok t a) λ a' does_a.
+          both {Q = DoesIn (p ∷ rest) b t} {P = DoesIn (p ∷ rest) (branch test a b) t}
+            (command_code (frame_in (p ∷ rest)) t b) (commands_run_cons p rest ok t b) λ b' does_b.
+            λ bytes are can s view held room vs.
+              by_test (eqb (value frame bytes test) 0)
+                (λ zero.
+                  let is_zero : value frame bytes test ≡ 0 = grind_qf only zero in
+                  let did = does_b bytes are (can.2 is_zero) s view held room [] in
+                  let arm : Leads h m s [] (cond (eqb (cond (eqb (value frame bytes test) 0) 1 0) 0) a' b') did.state [] =
+                    rw zero did.leads in
+                  reached_same (λ x. ap (λ c. cond c (after frame b bytes) (after frame a bytes) x) (sym zero))
+                    (record {
+                      state = did.state;
+                      leads = leads_then h m (pushes bytes are s view held can.0 vs)
+                        (leads_then h m {a = W.eqz W.i64 ⨾ done} {b = W.if W.plain b' a' ⨾ done} (leads_straight h m _ refl)
+                          (leads_if h m {s' = did.state} {inner = []} arm));
+                      view = did.view;
+                      held = did.held;
+                      room = did.room;
+                    }))
+                λ other.
+                  let not_zero : ¬ (value frame bytes test ≡ 0) = grind_qf only other in
+                  let did = does_a bytes are (can.1 not_zero) s view held room [] in
+                  let arm : Leads h m s [] (cond (eqb (cond (eqb (value frame bytes test) 0) 1 0) 0) a' b') did.state [] =
+                    rw other did.leads in
+                  reached_same (λ x. ap (λ c. cond c (after frame b bytes) (after frame a bytes) x) (sym other))
+                    (record {
+                      state = did.state;
+                      leads = leads_then h m (pushes bytes are s view held can.0 vs)
+                        (leads_then h m {a = W.eqz W.i64 ⨾ done} {b = W.if W.plain b' a' ⨾ done} (leads_straight h m _ refl)
+                          (leads_if h m {s' = did.state} {inner = []} arm));
+                      view = did.view;
+                      held = did.held;
+                      room = did.room;
+                    })
+  commands_run_cons p rest ok t (store w to a) = store_cons p rest ok t w to a
+  commands_run_cons p rest ok t (copy zero to from) = λ bytes are can s view held room vs.
+      reached_same (λ x. sym (written_none (value frame bytes to) 0 (λ i. bytes (value frame bytes from + i)) bytes x refl))
+        (record { state = s; leads = leads_done h m; view = view; held = held; room = room })
+  commands_run_cons p rest ok t (copy (suc size) to from) = by_width (width_for (suc size)) refl
+    where
+      by_width : (o : Option Width) → width_for (suc size) ≡ o
+          → IfSome (command_code (frame_in (p ∷ rest)) t (copy (suc size) to from)) (DoesIn (p ∷ rest) (copy (suc size) to from) t)
+      by_width (some w) is =
+        let code_is : command_code (frame_in (p ∷ rest)) t (copy (suc size) to from)
+            ≡ store_code w (address_code (frame_in (p ∷ rest)) to) (word_code (frame_in (p ∷ rest)) (load w from))
+                (access (p ∷ rest) to w) = rw is refl in
+        let size_is : byte_count w ≡ suc size = sym (width_size (suc size) w is) in
+        rw code_is (after_some_same (store_code w (address_code (frame_in (p ∷ rest)) to)
+            (word_code (frame_in (p ∷ rest)) (load w from)) (access (p ∷ rest) to w))
+          (store_cons p rest ok t w to (load w from))
+          λ code does. subst (λ k. DoesIn (p ∷ rest) (copy k to from) t code) size_is
+            (copy_as_store (p ∷ rest) t w to from code does))
+      by_width none is = rw is tt
+  commands_run_cons _ _ _ _ _ = tt
+
+  pub commands_run_in : (promoted : List Promoted) → valid promoted ≡ true
+      → (t : ℕ) (c : Command) → IfSome (command_code (frame_in promoted) t c) (DoesIn promoted c t)
+  commands_run_in [] _ t c =
+      after_some_same (command_code (frame_in []) t c) (command_runs h m frame fits rights helps t c)
+        λ code does. from_plain c t code does
+  commands_run_in (p ∷ rest) ok t c = commands_run_cons p rest ok t c
