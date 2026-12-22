@@ -27,8 +27,8 @@ from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from WasmBackend.Proof.HostCalls use HostExit, host_returns_sized, leads_host
-from WasmBackend.Proof.Runs use Leads, Passes, leads_then, passes, passes_then
-from WasmBackend.Proof.HostHistory use Seen, heard_after, heard_map
+from WasmBackend.Proof.Runs use Leads, Passes, leads_passes, leads_then, passes, passes_leads
+from WasmBackend.Proof.HostHistory use Seen, heard_after, heard_map, seen_after
 from Wasm.Interpreter use Reply
 from Wasm.Syntax use i64_of
 from RattleDenotation.Context use as_number, as_usize, has_type, performs
@@ -75,7 +75,7 @@ from RattleTrees.Node use op, ◌⊕◌
 from RattleTrees.Tree use root
 from WasmBackend.Proof.Control use After, Follows, goes_on, halts, hands_back, leaves, may_fault, returns, spent, stops, strays
 from WasmBackend.Proof.Moves use At, Computation
-from WasmBackend.Proof.Reaches use Answers, Now, Platform, now_of
+from WasmBackend.Proof.Reaches use Answers, Now, Platform, now_of, pauses
 use WasmBackend.Proof.Reaches as R
 from Wasm.Interpreter use Host, Outcome, after_host, finished, out_of_fuel, perform, run
 from Wasm.Step use Stack, State, answered, is_reply, split
@@ -857,7 +857,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
       → remap_alone platform.target pointer size new_size choice m ≡ done (answer, middle)
       → ThenR labels (now_of middle trace) (next answer) vs rest out
       → ThenR labels (now_of m trace) t vs rest out
-  remapped _ _ (spent is) = spent is
+  remapped {choice = c} is does (spent it heard e) = spent (R.remaps {choice = c} is does it) heard e
   remapped {choice = c} is does (may_fault it) = may_fault (R.remaps {choice = c} is does it)
   remapped {choice = c} is does (stops it heard e) = stops (R.remaps {choice = c} is does it) heard e
   remapped {choice = c} is does (halts it heard e) = halts (R.remaps {choice = c} is does it) heard e
@@ -990,11 +990,12 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       → Leads h wasm s vs pushed s0 vs0
       → Passes h wasm s0 vs0 (W.call 5 ⨾ done) (record s { store = store' }) (i64_of word ∷ vs)
       → Seen platform store'.history (calls_in trace)
+      → Seen platform s.store.history (calls_in trace)
       → fuel ≤ limit
       → Then labels (now_of later trace) (k_of locals to value) vs rest
           (run h wasm fuel s vs ((pushed then (W.call 5 ⨾ keep cf stack_limit t home)) then rest))
   answering {labels} {before} {later} {locals} {s} {vs} {rest} {fuel} {trace} st to home is_home pushed
-      {s0} {vs0} {store'} {word} {value} exit sized_small pushes calls heard_s within =
+      {s0} {vs0} {store'} {word} {value} exit sized_small pushes calls heard_s heard within =
       reached h wasm platform answers (Stands this scope touched t) Gives limit (ending later locals to value)
         λ m' t' goal trace' same_calls.
           let (same_m, changed, same_t, ty, listed, typed, same_u) = goal in
@@ -1008,7 +1009,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           let (s', kept, st') =
             host_returns_sized h wasm this scope touched t helps stack_limit st exit to home is_home small
               ty listed typed vs in
-          let leads = passes_then h wasm (passes h wasm pushes) (passes_then h wasm calls (passes h wasm kept)) in
+          let leads = leads_passes h wasm pushes (passes_leads h wasm calls kept) in
           let st'' : Stands this scope touched t m' changed s' =
             subst (λ it. Stands this scope touched t m' it s') same_u
               (subst (λ m. Stands this scope touched t m (update locals to value) s') (sym same_m) st') in
@@ -1016,7 +1017,14 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
               (run h wasm fuel s vs ((pushed then (W.call 5 ⨾ keep cf stack_limit t home)) then rest)))
             (sym same_t)
             (elim (leads.goes rest fuel) [
-              | inl ran_out ↦ spent ran_out
+              | inl (t0, is0, inl same0) ↦
+                  spent pauses (seen_after {trace = trace} {trace' = trace'} {s = s} {t = t0} same0 same_calls heard) is0
+              | inl (t0, is0, inr same0) ↦
+                  spent pauses
+                    (seen_after {trace = trace'} {trace' = trace'} {s = s'} {t = t0} same0 refl
+                      (heard_after {trace = trace} {trace' = trace'} {s = record s { store = store' }} {s' = s'} kept.keeps
+                        same_calls heard_s))
+                    is0
               | inr (more, more_le, is) ↦
                   goes_on {fuel = more}
                     (returns h wasm platform answers (Stands this scope touched t) Gives limit
@@ -1107,7 +1115,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
             (subst (λ tr. Then labels (now_of before trace) tr vs rest Out)
               (sym (pure-bind (ptr null) (k_of locals to)))
               (answering st to home is_home pushed exit (pointer_small this before null) pushes calls
-                (heard_map {trace = trace} {s = s} 5 arguments [ i64_of 0 ] s.store.memory (λ same. absurd (omega only same)) heard) within)))
+                (heard_map {trace = trace} {s = s} 5 arguments [ i64_of 0 ] s.store.memory (λ same. absurd (omega only same)) heard)
+                heard within)))
 
     -- The host moves the bytes; MIR's world gives the same address, or MIR faults.
     moves : (trace : List Event) (moved : ℕ) (received : WM.Memory)
@@ -1175,7 +1184,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                       (subst (λ tr. Then labels (now_of L trace) tr vs rest Out)
                         (sym (pure-bind (ptr q) (k_of locals to)))
                         (answering st to home is_home pushed exit (pointer_small this before q) pushes calls
-                          (heard_map {trace = trace} {s = s} 5 arguments [ i64_of moved ] received (λ same. absurd (omega only same)) heard) within)))))
+                          (heard_map {trace = trace} {s = s} 5 arguments [ i64_of moved ] received (λ same. absurd (omega only same)) heard)
+                          heard within)))))
         ]
 
   -- `to = remap_pages(a, b, c)`: the code passes the three words and calls the host, which

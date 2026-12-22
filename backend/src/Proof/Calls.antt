@@ -39,7 +39,7 @@ from WasmBackend.Words use command_code
 from WasmBackend.Proof.Assigning use stays_well_formed
 from WasmBackend.Proof.Commands use Does, command_runs, reshow
 from WasmBackend.Proof.Control use
-    After, goes_on, hands_back, leaves, may_fault, spent, stops, strays, halts
+    After, goes_on, hands_back, leaves, may_fault, spent, stops, strays, halts, ran_out_seen
 from WasmBackend.Proof.Frame use Activation, Scope, Stands, frame_pointer, rights_in, the_frame
 from WasmBackend.Proof.Homes use IsScratch, is_ordered, is_unreachable, with_scratch
 from WasmBackend.Proof.Laying use SameAbove
@@ -74,7 +74,7 @@ from RattleTrees.Proofs.Tree use pure-bind
 from WasmBackend.Proof.CallSite use AtCall, entry_of, invocation_of, params_of
 from WasmBackend.Proof.Convention use Exit
 from WasmBackend.Proof.Returned use after_return, kept_code
-from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, call_aborts, call_faults, call_stops
+from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, call_aborts, call_faults, call_stops, call_pauses, pauses
 use WasmBackend.Proof.Answering as A
 from Wasm.Step use split
 from RattleDenotation.Expressions use read
@@ -123,7 +123,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (Fits
       → answers m i middle (returned v)
       → Then labels middle (next v) vs rest o
       → Then labels m t vs rest o
-  called _ _ (spent is) = spent is
+  called is answer (spent it heard e) = spent (calls is answer it) heard e
   called is answer (may_fault it) = may_fault (calls is answer it)
   called is answer (stops it heard e) = stops (calls is answer it) heard e
   called is answer (halts it heard e) = halts (calls is answer it) heard e
@@ -208,7 +208,7 @@ mod _ (h : Host) (wasm : Module) (answers : Answers) (IsFor : ℕ → W.Function
   -- and the caller goes on with what it gives back.
   pub data Through (m : Memory) (s : State) (i : Invocation) (params : List W.Value) (vs : Stack)
       (rest : Code) (fuel : ℕ) : Outcome → Type 0 where
-    short : {t : Store} → Through m s i params vs rest fuel (out_of_fuel t)
+    short : {t : Store} → t.history ≡ s.store.history → Through m s i params vs rest fuel (out_of_fuel t)
     faults_anyway : {o : Outcome}
         → ((trace : Trace) → (m' : Now) × answers (now_of m trace) i m' faulted)
         → Through m s i params vs rest fuel o
@@ -347,7 +347,10 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
               let (s', leads, stands) =
                 after_return h wasm this scope touched t helps stack_limit c exit to is_home ty listed typed vs in
               rw (listed, typed) (elim (leads.goes rest g) [
-                | inl ran_out ↦ spent ran_out
+                | inl ran_out ↦
+                    spent pauses
+                      (ran_out_seen later (record s { store = store' }) ran_out.0 (ran_out.2 ∙ leads.keeps) heard)
+                      ran_out.1
                 | inr (g', le, is) ↦
                     goes_on {fuel = g'}
                       (returns h wasm platform answers (Stands this scope touched t) (Gives scope) limit _)
@@ -372,7 +375,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           (after_it h wasm g (kept_code h wasm this scope touched t helps stack_limit c.home then rest)
             (after_call 1 s vs o))
   unfolding after_call
-  after_ends c to is_home vs rest g within A.runs_out = spent (_, refl)
+  after_ends c to is_home vs rest g within (A.runs_out mir heard) =
+      spent (call_pauses (call_root _ _) mir) heard refl
   after_ends c to is_home vs rest g within (A.may_fault mir) = may_fault (call_faults (call_root _ _) mir)
   after_ends c to is_home vs rest g within (A.traps mir heard) = stops (call_aborts (call_root _ _) mir) heard refl
   after_ends c to is_home vs rest g within (A.halts mir exited) = halts (call_stops (call_root _ _) mir) exited refl
@@ -399,7 +403,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           (trigger (inr (invocation_of this scope touched t c))
             >>= finish_with this.context (local_types this.f) locals to)
           vs rest o
-  after_through _ c to is_home _ vs rest fuel within short = spent (_, refl)
+  after_through _ {before = before} {s = s} c to is_home heard vs rest fuel within (short {t = t} same) =
+      spent pauses (ran_out_seen before s t same heard) refl
   after_through _ {before = before} c to is_home _ vs rest fuel within (faults_anyway answer) =
       let it = answer before.trace in may_fault {after = it.0} (call_faults (call_root _ _) it.1)
   after_through callees {scope = scope} {before = before} {s = s} c to is_home heard vs rest fuel within
@@ -537,7 +542,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           (callee_frame cf stack_limit this.plan) (W.local_get fp_local ⨾ number_code home.depth then one (W.binary W.i64 W.sub))
           (all_passed cf stack_limit (padded laid.passed)) how kept rest))
         (elim (prefix.goes (how then (kept then rest)) fuel) [
-          | inl ran_out ↦ spent ran_out
+          | inl ran_out ↦ spent pauses (ran_out_seen before s ran_out.0 (ran_out.2 ∙ prefix.keeps) heard) ran_out.1
           | inr (fuel2, le2, is2) ↦
               subst (ThenIn scope labels before tree vs rest) (sym is2)
                 (after_through callees c to is_home

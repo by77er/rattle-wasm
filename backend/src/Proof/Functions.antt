@@ -15,7 +15,7 @@ from RattleDenotation.Context use have_types
 from RattleDenotation.Denotation use Flow
 from native.List use get_elem?, length
 from RattleLanguage.Syntax use local_types
-from WasmBackend.Proof.Reaches use aborts-bind, faults-bind, stops-bind
+from WasmBackend.Proof.Reaches use aborts-bind, faults-bind, stops-bind, pauses-bind, pauses
 from RattleDenotation.Tables use builds_tables
 from RattleLanguage.Syntax use type_overflow
 from RattleTrees.Tree use ◌>>=◌
@@ -55,7 +55,8 @@ from Wasm.Step use entry_in
 from RattleMini.Item use function_item
 from Wasm.Syntax use function_in, own
 from WasmBackend.Bodies use first_own
-from WasmBackend.Proof.Control use Follows
+from WasmBackend.Proof.Control use Follows, ran_out_seen
+from WasmBackend.Proof.Kept use Spends
 from WasmBackend.Proof.Frame use Activation, Scope, Stands, the_frame
 from WasmBackend.Proof.Returning use Gives
 from WasmBackend.Proof.Structure use Proves, ProvesBody
@@ -90,7 +91,7 @@ from Wasm.Interpreter use Outcome
 use WasmBackend.Proof.Answering as A
 from WasmBackend.Proof.Convention use Entry
 from WasmBackend.Proof.Entering use Stops
-from WasmBackend.Proof.Reaches use Now, Platform, Reaches, Trace, aborted, now_of
+from WasmBackend.Proof.Reaches use Now, Platform, Reaches, Trace, aborted, now_of, paused
 from WasmCompiler.Correct use then-done
 from std.List use List, [], map, ◌++◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -127,10 +128,11 @@ mod _ (h : Host) (wasm : Module) (stops : Stops h wasm) (target : Target) (setti
   unfolding answers_at
   stops_at_start depth {i} {memory} {trace} entry fuel s heard =
       let (next, is_reserve) = reserves_first i in
-      let ran = subst (λ code. Spent (run h wasm fuel s [] code) ⊎ (run h wasm fuel s [] code ≡ trapping s.store))
+      let ran = subst (λ code. Spends s (run h wasm fuel s [] code) ⊎ (run h wasm fuel s [] code ≡ trapping s.store))
           (then-done (stopping_code overflows)) (stops stack_overflow done fuel s []) in
       elim ran [
-        | inl spent ↦ rw spent.1 A.runs_out
+        | inl spent ↦
+            rw spent.1 (A.runs_out {later = now_of memory trace} pauses (ran_out_seen (now_of memory trace) s spent.0 spent.2 heard))
         | inr trapped ↦
             rw trapped (A.traps {later = now_of memory trace} {kind = stack_overflow}
               (Reaches.runs_out {next = next} is_reserve refl) heard)
@@ -245,6 +247,13 @@ mod _ (h : Host) (wasm : Module) (stops : Stops h wasm) (target : Target) (setti
             WasmBackend.Proof.Reaches.stopped
         → Reaches (platform_of target setting) answers m (run_function context f arguments) m' WasmBackend.Proof.Reaches.stopped
     body_stops typed body = rw typed (reaches-bind _ (Reaches.ends (root-node _)) (stops-bind _ body))
+
+    pub body_pauses : {m m' : Now}
+        → have_types context arguments f.parameters ≡ true
+        → Reaches (platform_of target setting) answers m (run_body context (local_types f) f.body (get_elem? arguments)) m'
+            WasmBackend.Proof.Reaches.paused
+        → Reaches (platform_of target setting) answers m (run_function context f arguments) m' WasmBackend.Proof.Reaches.paused
+    body_pauses typed body = rw typed (reaches-bind _ (Reaches.ends (root-node _)) (pauses-bind _ body))
 
 -- ---- One more level of calls
 
@@ -511,7 +520,9 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
                   (one W.unreachable) o
               → Ends h platform setting image places Mir entry o
           unfolding answers_at
-          from_after _ (After.spent is) = subst (Ends h platform setting image places Mir entry) (sym is.1) A.runs_out
+          from_after _ (After.spent body heard_at is) =
+              subst (Ends h platform setting image places Mir entry) (sym is)
+                (A.runs_out (to_memory (lift (body_pauses h wasm stops target setting image places {arguments = arguments} {f = mf} {context = context} typed body))) heard_at)
           from_after _ (After.may_fault body) =
               A.may_fault (to_memory (lift (body_faults h wasm stops target setting image places {arguments = arguments} {f = mf} {context = context} typed body)))
           from_after _ (After.stops body heard_at is) =
@@ -577,6 +588,10 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
                   (heard_after {trace = trace} {trace' = trace} {s = record { store = store; locals = [] }} {s' = s1} kept refl heard)
                   le)
 
+          at_start : Mir (now_of memory trace) paused
+          unfolding answers_at
+          at_start = pauses
+
           at_reserve : Mir (now_of memory trace) (aborted stack_overflow)
           unfolding answers_at
           at_reserve =
@@ -590,11 +605,16 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
                 elim (prologue_runs h wasm helps stops touched setting image places thread stack_limit low_limit
                     small_limit planned entry typed c.enter_code c.is_enter (c.body_code then one W.unreachable) fuel []) [
                   | inl stopped ↦ elim stopped [
-                      | inl spent ↦ subst (Ends h platform setting image places Mir entry) (sym spent.1) A.runs_out
+                      | inl spent ↦
+                          subst (Ends h platform setting image places Mir entry) (sym spent.1)
+                            (A.runs_out at_start (subst (λ H. Seen platform H (calls_in trace)) (sym spent.2) heard))
                       | inr trapped ↦ subst (Ends h platform setting image places Mir entry) (sym trapped) (A.traps at_reserve heard)
                     ]
                   | inr (s1, entered, goes) ↦ elim goes [
-                      | inl ran_out ↦ subst (Ends h platform setting image places Mir entry) (sym ran_out.1) A.runs_out
+                      | inl ran_out ↦
+                          subst (Ends h platform setting image places Mir entry) (sym ran_out.1)
+                            (A.runs_out at_start
+                              (subst (λ H. Seen platform H (calls_in trace)) (sym (ran_out.2 ∙ entered.kept)) heard))
                       | inr (more, le, at) ↦
                           subst (Ends h platform setting image places Mir entry) (sym at)
                             (after_body entered.has_room s1 entered.stands entered.kept more (omega only (le, within)))

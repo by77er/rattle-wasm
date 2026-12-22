@@ -59,7 +59,7 @@ from WasmBackend.Bodies use run_body, run_statement
 from WasmBackend.Proof.Assigning use IsOwed, Poised, WritesHome, is_owed, scene_at
 from WasmBackend.Proof.Claims use sets_home
 from WasmBackend.Proof.Commands use command_runs, reshow
-from WasmBackend.Proof.HostHistory use heard_after
+from WasmBackend.Proof.HostHistory use heard_after, seen_after
 from WasmBackend.Proof.Control use
     After, Follows, Matches, goes_on, hands_back, leaves, may_fault, prefixed, returns, spent,
     stops, strays, halts
@@ -71,7 +71,7 @@ from WasmBackend.Proof.Homes use home_facts, still_has_value
 from WasmBackend.Proof.Moves use Computation
 from WasmBackend.Proof.Reaches use
     Now, Platform, Trace, now_of, Answers, Reaches, aborts-bind, faulted, faults, faults-bind, misuses, reaches-bind, remembers,
-    returned, stops-bind
+    returned, stops-bind, pauses, pauses-bind
 from WasmBackend.Proof.Returning use Gives, Returned
 from WasmBackend.Proof.Stack use
     Shrinks, added_formed, all_at, append_nil, clear_misses, is_found, killed_shrinks, readable_before,
@@ -458,7 +458,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         {out : Outcome}
         → ThenIn inner labels m tree vs rest out
         → ThenIn scope labels m (tree >>= end_tree the_pointer slot.size) vs rest out
-    ended (spent is) = spent is
+    ended (spent it heard is) = spent (pauses-bind (end_tree the_pointer slot.size) it) heard is
     ended (may_fault it) = may_fault (faults-bind (end_tree the_pointer slot.size) it)
     ended (stops it heard is) = stops (aborts-bind (end_tree the_pointer slot.size) it) heard is
     ended (halts it heard is) = halts (stops-bind (end_tree the_pointer slot.size) it) heard is
@@ -685,7 +685,11 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                     {later = hp} fewer st.shows)
                   st.room vs in
               elim (did.leads.goes (inner_code then rest) fuel) [
-                | inl ran_out ↦ spent ran_out
+                | inl ran_out ↦
+                    spent pauses
+                      (seen_after {trace = here.trace} {trace' = here.trace} {s = s} {t = ran_out.0}
+                        (ran_out.2 ∙ did.leads.keeps) refl heard)
+                      ran_out.1
                 | inr (more, more_le, is) ↦
                     let st1 : Fits inner m1 changed did.state = record {
                       bytes = RattleMiniProof.Machine.Meaning.after (the_frame this) command st.bytes;

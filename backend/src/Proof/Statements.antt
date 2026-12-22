@@ -39,14 +39,14 @@ from Wasm.Syntax use Code, Module, done, i32_of, i64_of, ◌then◌, ◌⨾◌
 from WasmBackend.Proof.Assigning use SameRights
 from WasmBackend.Proof.Assigning use IsDoneBy, IsOwed, Poised, view_of
 from WasmBackend.Proof.Commands use Does, Pushes, command_runs, reshow, words_run
-from WasmBackend.Proof.Control use After, Follows, Here, choose_here, goes_on, may_fault, prefixed, returns, spent
+from WasmBackend.Proof.Control use After, Follows, Here, choose_here, goes_on, may_fault, prefixed, ran_out_seen, returns, spent
 from WasmBackend.Proof.Frame use Activation, Scope, Stands, rights_in, scene_of, the_frame
 from WasmBackend.Proof.WordCode use Shows
 from Prim.Native.Nat use ◌<◌
 from WasmBackend.Proof.Moves use At, Computation, arrives, reached
 from WasmBackend.Proof.HostHistory use Heard, Seen, heard_after
 from RattleDenotation.Platform use calls_in
-from WasmBackend.Proof.Reaches use Answers, Now, Platform, faults, faults-bind, now_of
+from WasmBackend.Proof.Reaches use Answers, Now, Platform, faults, faults-bind, now_of, pauses
 from RattleDenotation.Platform use Event
 from WasmBackend.Proof.WordCode use Helps, code_frame
 from WasmBackend.Words use command_code, word_code
@@ -109,7 +109,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           (shows_later {hp = record { memory = before; touched = st.seen }} {later = later} same st.shows)
           st.room vs in
       elim (did.leads.goes rest fuel) [
-        | inl ran_out ↦ spent ran_out
+        | inl ran_out ↦ spent pauses (ran_out_seen (now_of later.memory trace) s ran_out.0 (ran_out.2 ∙ did.leads.keeps) heard) ran_out.1
         | inr (more, more_le, is) ↦
             goes_on {fuel = more} (returns h wasm platform answers Fits Gives limit (normally changed))
               (record {
@@ -157,13 +157,14 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   pub decides_here : {labels : ℕ → ℕ} {t_yes t_no : Computation} {test' yes no : Code}
       {before : Now} {s : State} {vs : Stack} (rest : Code) (fuel : ℕ) (b : Bool)
       → fuel ≤ limit
+      → Heard platform before s
       → Leads h wasm s vs test' s (i64_of (bit b) ∷ vs)
       → Here h wasm platform answers Fits Gives limit labels before t_yes s yes
       → Here h wasm platform answers Fits Gives limit labels before t_no s no
       → Then labels before (cond b t_yes t_no) vs rest
           (run h wasm fuel s vs ((test' then W.eqz W.i64 ⨾ W.if W.plain no yes ⨾ done) then rest))
   unfolding compute
-  decides_here {labels} {t_yes} {t_no} {test'} {yes} {no} {before} {s} {vs} rest fuel b within pushes
+  decides_here {labels} {t_yes} {t_no} {test'} {yes} {no} {before} {s} {vs} rest fuel b within heard pushes
         yes_here no_here =
       let c = cond (eqb (bit b) 0) 1 0 in
       let tested : Leads h wasm s vs (test' then W.eqz W.i64 ⨾ done) s (i32_of c ∷ vs) =
@@ -175,10 +176,10 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       subst (λ code. Then labels before (cond b t_yes t_no) vs rest (run h wasm fuel s vs code))
         (sym same)
         (elim (tested.goes (W.if W.plain no yes ⨾ rest) fuel) [
-          | inl ran_out ↦ spent ran_out
+          | inl ran_out ↦ spent pauses (ran_out_seen before s ran_out.0 ran_out.2 heard) ran_out.1
           | inr (more, more_le, is) ↦
               subst (Then labels before (cond b t_yes t_no) vs rest) (sym is)
-                (choose_here h wasm platform answers Fits Gives limit {labels = labels} c no yes (picked b) rest more vs
+                (choose_here h wasm platform answers Fits Gives limit {labels = labels} c no yes (picked b) heard rest more vs
                   (omega only (more_le, within)))
         ])
     where
@@ -199,7 +200,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       → Then labels before (cond b (tree_yes locals) (tree_no locals)) vs rest
           (run h wasm fuel s vs ((test' then W.eqz W.i64 ⨾ W.if W.plain no yes ⨾ done) then rest))
   decides {labels} {before = before} {locals = locals} {s = s} rest fuel b fits heard within pushes yes_ok no_ok =
-      decides_here {labels = labels} rest fuel b within pushes
+      decides_here {labels = labels} rest fuel b within heard pushes
         (λ fuel' within'. yes_ok done fuel' before locals s [] fits heard within')
         (λ fuel' within'. no_ok done fuel' before locals s [] fits heard within')
 

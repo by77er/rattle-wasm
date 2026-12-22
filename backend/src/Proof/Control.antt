@@ -38,6 +38,11 @@ from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
+-- Where the fuel runs out with the history of `s`, the host has seen what MIR has called so far.
+pub ran_out_seen : {platform : Platform} (now : Now) (s : State) (store : Store)
+    → store.history ≡ s.store.history → Heard platform now s → Seen platform store.history (calls_in now.trace)
+ran_out_seen {platform} now _ _ same heard = subst (λ H. Seen platform H (calls_in now.trace)) (sym same) heard
+
 mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : Memory → Locals → State → Type 0)
     (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) where
   -- How the outcome of compiled code follows its MIR's tree `t`. `rest` is the code after it, and
