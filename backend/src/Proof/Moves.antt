@@ -28,7 +28,8 @@ from WasmBackend.Proof.Reaches use
 use WasmBackend.Proof.Reaches as R
 from WasmBackend.Proof.Alone use atomic_alone, futex_word, main_thread, remap_alone
 from RattleDenotation.Operations use AtomicAnswer, AtomicOp, atomic, find_thread_local, on_world, remap_pages, wait
-from RattleDenotation.Platform use Event
+from RattleDenotation.Platform use Event, calls_in
+from WasmBackend.Proof.HostHistory use calls_refusals, calls_step
 from RattleLanguage.Syntax use Ordering, StaticId
 from RattleLanguage.Value use Pointer
 from RattleMachine.World use refusals
@@ -38,7 +39,7 @@ from std.List use List
 from std.Bool use Bool, cond, false, true
 from std.Logic use inl
 from std.Option use Option, none, some
-from std.Path use refl, subst⁻¹, ◌≡◌
+from std.Path use refl, subst⁻¹, ◌∙◌, ◌≡◌
 
 abbrev pub Computation : Type 0
 Computation = Tree (Op ⊕ Call) Flow
@@ -170,11 +171,11 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (Fits
       → Then labels m t vs rest o
   chosen _ _ (spent is) = spent is
   chosen is choice (may_fault it) = may_fault (chooses is choice it)
-  chosen is choice (stops it e) = stops (chooses is choice it) e
-  chosen is choice (halts it e) = halts (chooses is choice it) e
-  chosen is choice (goes_on {fuel = fuel} it fits w e) = goes_on {fuel = fuel} (chooses is choice it) fits w e
-  chosen is choice (leaves {depth = depth} it fits e) = leaves {depth = depth} (chooses is choice it) fits e
-  chosen is choice (hands_back it gives e) = hands_back (chooses is choice it) gives e
+  chosen is choice (stops it heard e) = stops (chooses is choice it) heard e
+  chosen is choice (halts it heard e) = halts (chooses is choice it) heard e
+  chosen is choice (goes_on {fuel = fuel} it fits heard w e) = goes_on {fuel = fuel} (chooses is choice it) fits heard w e
+  chosen is choice (leaves {depth = depth} it fits heard e) = leaves {depth = depth} (chooses is choice it) fits heard e
+  chosen is choice (hands_back it gives heard e) = hands_back (chooses is choice it) gives heard e
   chosen is choice (strays it gives) = strays (chooses is choice it) gives
 
   remembered : {labels : ℕ → ℕ} {m middle : Memory} {trace : List Event} {t : Computation} {o : MemoryOp}
@@ -186,14 +187,14 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (Fits
       → Then labels (now_of m trace) t vs rest out
   remembered _ _ (spent is) = spent is
   remembered {choice = c} is does (may_fault it) = may_fault (remembers {choice = c} is does it)
-  remembered {choice = c} is does (stops it e) = stops (remembers {choice = c} is does it) e
-  remembered {choice = c} is does (halts it e) = halts (remembers {choice = c} is does it) e
-  remembered {choice = c} is does (goes_on {fuel = fuel} it fits w e) =
-      goes_on {fuel = fuel} (remembers {choice = c} is does it) fits w e
-  remembered {choice = c} is does (leaves {depth = depth} it fits e) =
-      leaves {depth = depth} (remembers {choice = c} is does it) fits e
-  remembered {choice = c} is does (hands_back it gives e) =
-      hands_back (remembers {choice = c} is does it) gives e
+  remembered {choice = c} is does (stops it heard e) = stops (remembers {choice = c} is does it) heard e
+  remembered {choice = c} is does (halts it heard e) = halts (remembers {choice = c} is does it) heard e
+  remembered {choice = c} is does (goes_on {fuel = fuel} it fits heard w e) =
+      goes_on {fuel = fuel} (remembers {choice = c} is does it) fits heard w e
+  remembered {choice = c} is does (leaves {depth = depth} it fits heard e) =
+      leaves {depth = depth} (remembers {choice = c} is does it) fits heard e
+  remembered {choice = c} is does (hands_back it gives heard e) =
+      hands_back (remembers {choice = c} is does it) gives heard e
   remembered {choice = c} is does (strays it gives) = strays (remembers {choice = c} is does it) gives
 
   stepped : {labels : ℕ → ℕ} {m middle : Memory} {trace : List Event} {t t' : Computation} {vs : Stack}
@@ -203,23 +204,27 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (Fits
       → Then labels (now_of m trace) t vs rest out
   stepped _ (spent is) = spent is
   stepped step (may_fault it) = may_fault (world-step step it)
-  stepped step (stops it e) = stops (world-step step it) e
-  stepped step (halts it e) = halts (world-step step it) e
-  stepped step (goes_on {fuel = fuel} it fits w e) = goes_on {fuel = fuel} (world-step step it) fits w e
-  stepped step (leaves {depth = depth} it fits e) = leaves {depth = depth} (world-step step it) fits e
-  stepped step (hands_back it gives e) = hands_back (world-step step it) gives e
+  stepped step (stops it heard e) = stops (world-step step it) heard e
+  stepped step (halts it heard e) = halts (world-step step it) heard e
+  stepped step (goes_on {fuel = fuel} it fits heard w e) = goes_on {fuel = fuel} (world-step step it) fits heard w e
+  stepped step (leaves {depth = depth} it fits heard e) = leaves {depth = depth} (world-step step it) fits heard e
+  stepped step (hands_back it gives heard e) = hands_back (world-step step it) gives heard e
   stepped step (strays it gives) = strays (world-step step it) gives
 
   -- MIR's moves add nothing to the trace but a refused mapping or spawn, so the goal holds at any
-  -- trace.
+  -- trace with the same calls.
   pub reached : {Goal : Memory → Computation → Type 0} {labels : ℕ → ℕ} {m : Memory}
       {trace : List Event} {t : Computation} {vs : Stack} {rest : Code} {o : Outcome}
       → At platform.target Goal m t
       → ((m' : Memory) (t' : Computation) → Goal m' t' → (trace' : List Event)
+          → calls_in trace' ≡ calls_in trace
           → Then labels (now_of m' trace') t' vs rest o)
       → Then labels (now_of m trace) t vs rest o
-  reached {trace = trace} (arrives {m = m'} {t = t'} goal) next = next m' t' goal trace
+  reached {trace = trace} (arrives {m = m'} {t = t'} goal) next = next m' t' goal trace refl
   reached (faulting it) _ = may_fault (faulted_at it)
   reached (choosing is choice more) next = chosen is choice (reached more next)
-  reached (remembering {choice = c} is does more) next = remembered {choice = c} is does (reached more next)
-  reached (stepping step more) next = stepped step (reached more next)
+  reached {trace = trace} (remembering {o = o} {choice = c} {answer = answer} is does more) next =
+      remembered {choice = c} is does
+        (reached more λ m' t' goal trace' same. next m' t' goal trace' (same ∙ calls_refusals o answer trace))
+  reached {trace = trace} (stepping step more) next =
+      stepped step (reached more λ m' t' goal trace' same. next m' t' goal trace' (same ∙ calls_step step trace))

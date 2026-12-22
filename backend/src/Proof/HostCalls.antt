@@ -40,7 +40,7 @@ from WasmBackend.Proof.Passing use context_is_for_x86
 from WasmBackend.Proof.Returning use reach_of_shown
 from WasmBackend.Proof.Returned use
     keeps_word, stored_has_bytes, stored_in, stored_same, writable_is_readable
-from WasmBackend.Proof.Runs use Leads, after_it, begins, leads_straight
+from WasmBackend.Proof.Runs use Leads, Passes, after_it, begins, leads_straight
 from WasmBackend.Proof.WordCode use Helps, Shows, code_frame
 from WasmBackend.Proof.Commands use Room, room_kept, set_temporary, writes_stored
 from native.List use get_elem?, length, set
@@ -84,7 +84,7 @@ mod _ (h : Host) (wasm : Module) where
       → split (length type.parameters) vs ≡ some (arguments, rest)
       → h s.store.history x arguments s.store.memory ≡ some reply
       → is_reply wasm type s.store.memory reply.results reply.received ≡ true
-      → Leads h wasm s vs (W.call x ⨾ done)
+      → Passes h wasm s vs (W.call x ⨾ done)
           (answered s x arguments reply.results reply.received) (reply.results ++ rest)
   unfolding run
   leads_host {s} {vs} x type arguments rest reply is_host is_split answers accepts =

@@ -109,10 +109,12 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
         Stands (activation_of setting image places thread planned entry has_room)
           (outermost (activation_of setting image places thread planned entry has_room))
           touched t entry.start.memory (get_elem? (arguments_of i)) s
+    -- The prologue calls no import.
+    pub kept : s.store.history ≡ store.history
 
   abbrev Result : (rest : Code) (fuel : ℕ) (vs : Stack) → Code → Type 0
   Result rest fuel vs code =
-      (Spent (run h wasm fuel s0 vs code) ⊎ Trapped (run h wasm fuel s0 vs code))
+      (Spent (run h wasm fuel s0 vs code) ⊎ (run h wasm fuel s0 vs code ≡ trapping s0.store))
       ⊎ ((s : State) × Entered s × Goes h wasm fuel (run h wasm fuel s0 vs code) s vs rest)
 
   -- After the check: the result's address, the first words, and the arguments.
@@ -218,6 +220,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
             shows = reshow h wasm (the_frame this) this.fits (rights_in this hp) helps did.shows;
             room = did.room;
           };
+          kept = qleads.keeps;
         },
         elim goes [
           | inl ran_out ↦ inl ran_out
@@ -245,7 +248,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
       → B.prologue cf stack_limit planned.context planned.plan t count ≡ some code
       → (rest : Code) (fuel : ℕ) (vs : Stack)
       → (Spent (run h wasm fuel s0 vs (code then rest))
-          ⊎ Trapped (run h wasm fuel s0 vs (code then rest)))
+          ⊎ (run h wasm fuel s0 vs (code then rest) ≡ trapping s0.store))
         ⊎ ((s : State) × Entered s × Goes h wasm fuel (run h wasm fuel s0 vs (code then rest)) s vs rest)
   unfolding B.prologue
   prologue_runs code found rest fuel vs =

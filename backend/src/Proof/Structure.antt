@@ -36,7 +36,7 @@ from RattleDenotation.Tables use late_method
 from RattleLanguage.Proofs.Options use bind_found
 from RattleLanguage.Syntax use
     AbortKind, Arms, Body, FunctionRef, Rvalue, assign, call, return, arm, otherwise, switch, Operand, Statement, Ty, abort, table_overflow, block, exit, label, local_types, loop, seq, skip,
-    unreachable, with_storage, with_witness
+    unreachable, with_storage, with_witness, stack_overflow
 from RattleLanguage.Target use Target
 from RattleLanguage.Types use Concrete
 from RattleLanguage.Value use Value
@@ -51,6 +51,7 @@ from Wasm.Syntax use Code, Module, done, ◌then◌, ◌⨾◌
 use WasmBackend.Bodies as B
 from WasmBackend.Bodies use overflows, run_arms, run_body, run_statement, trap_host
 from WasmBackend.Bodies use stops as stopping_code
+from WasmBackend.Proof.HostHistory use Heard
 from WasmBackend.Proof.Control use
     After, Follows, Matches, prefixed, returns, stops, aborting_ok, block_ok, exit_ok, loop_ok, matches_inside, matches_under,
     may_fault, nothing_ok, reserve_ok, sequence, spent, unreachable_ok
@@ -130,6 +131,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       → (rest : Code) (fuel : ℕ) (before : Now) (locals : Locals) (s : State) (vs : Stack)
       → (st : Stands this scope touched t before.memory locals s) (n : ℕ)
       → HasBits (scene_in (view_of (poised st))) is_long bits n
+      → Heard platform before s
       → fuel ≤ limit
       → After h wasm platform answers (Fits scope) (Gives scope) limit labels before
           (Den.run_arms this.context (local_types this.f) arms n locals) vs rest
@@ -152,9 +154,9 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
     pub storage : (pointer : ℕ) (ty : Ty) (body : Body)
         → ProvesBody body → Proves (with_storage pointer ty body)
     -- The hosts that stop the program: the call traps, or gives back and `unreachable` traps.
-    pub ends : (stopping : B.Host) (rest : Code) (fuel : ℕ) (s : State) (vs : Stack)
-        → Spent (run h wasm fuel s vs (stopping_code stopping then rest))
-          ⊎ Trapped (run h wasm fuel s vs (stopping_code stopping then rest))
+    pub ends : (kind : AbortKind) (rest : Code) (fuel : ℕ) (s : State) (vs : Stack)
+        → Spent (run h wasm fuel s vs (stopping_code (trap_host kind) then rest))
+          ⊎ (run h wasm fuel s vs (stopping_code (trap_host kind) then rest) ≡ trapping s.store)
 
 -- `Leaves.simple_done`, from what the simple statements still take.
 pub simple_from : {target : Target} {this : Activation}
@@ -226,7 +228,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   abort_case kind scope top depth exits labels code matches at_top found =
       subst (F scope labels (λ locals. Den.run_statement this.context (local_types this.f) (abort kind) locals))
         (some-injective _ _ found)
-        (aborting_ok h wasm platform answers _ (Gives scope) limit {labels = labels} {code = stopping_code (trap_host kind)} kind (leaves.ends (trap_host kind)))
+        (aborting_ok h wasm platform answers _ (Gives scope) limit {labels = labels} {code = stopping_code (trap_host kind)} kind (leaves.ends kind))
 
   unreachable_case : P unreachable
   unfolding run_statement
@@ -238,7 +240,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       → P (with_witness table trait terms variables body)
   unfolding run_statement
   witness_case table trait terms variables body scope top depth exits labels code matches at_top found
-        rest fuel before locals s vs fits _ =
+        rest fuel before locals s vs fits heard _ =
       by_found (bind (bind (Mir.read this.context locals table) as_witness)
           (of_trait this.context.declarations trait)) refl
     where
@@ -250,11 +252,12 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
               vs rest (run h wasm fuel s vs (code then rest))
       by_found none is = may_fault {after = before} (rw is (faults-bind _ (faults (root-node _))))
       by_found (some witness) is =
-          elim (leaves.ends overflows rest fuel s vs) [
+          elim (leaves.ends stack_overflow rest fuel s vs) [
             | inl ran_out ↦ spent (rw (← some-injective _ _ found) ran_out)
             | inr trapped ↦
-                stops {after = before} {kind = table_overflow}
+                stops {after = before} {kind = table_overflow} {store = s.store}
                   (rw is (reaches-bind _ (ends (root-node _)) (runs_out (root-node _) refl)))
+                  heard
                   (rw (← some-injective _ _ found) trapped)
           ]
 
@@ -306,7 +309,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       → PA (arm keys body others)
   unfolding run_arms
   arm_case keys body others body_ok others_ok scope top depth exits labels is_long bits code matches
-        at_top found rest fuel before locals s vs st n has within =
+        at_top found rest fuel before locals s vs st n has heard within =
       let c = cframe h wasm platform answers this touched t Gives limit stack_limit result in
       let (test, is_test, r1) = bind_found (word_code c (is_one_of is_long bits keys)) _ found in
       let (when_yes, is_yes, r2) = bind_found (body_code body top (suc depth) exits) _ r1 in
@@ -320,20 +323,20 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           (is_some (find (eqb n) keys)) within
           (pushes_bit st is_test (tests_keys is_long has keys))
           (λ fuel' within'. body_ok scope top (suc depth) exits _ when_yes inside at_top is_yes done fuel' before
-            locals s [] st within')
+            locals s [] st heard within')
           (λ fuel' within'. others_ok scope top (suc depth) exits _ is_long bits when_no inside at_top is_no done
-            fuel' before locals s [] st n has within'))
+            fuel' before locals s [] st n has heard within'))
 
   otherwise_case : (body : Body) → PB body → PA (otherwise body)
   unfolding run_arms
   otherwise_case body body_ok scope top depth exits labels is_long bits code matches at_top found rest fuel
-        before locals s vs st n has within =
-      body_ok scope top depth exits labels code matches at_top found rest fuel before locals s vs st within
+        before locals s vs st n has heard within =
+      body_ok scope top depth exits labels code matches at_top found rest fuel before locals s vs st heard within
 
   switch_case : (a : Operand) (arms : Arms) → PA arms → P (switch a arms)
   unfolding run_statement
   switch_case a arms arms_ok scope top depth exits labels code matches at_top found rest fuel before locals s
-        vs st within =
+        vs st heard within =
       by_read (bind (Mir.read this.context locals a) as_bits) refl
     where
       by_read : (o : Option ℕ)
@@ -353,7 +356,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
               locals s vs st n
               (bits_found (view_of (poised h wasm platform answers this touched t Gives limit stack_limit result st))
                 result a bits it n is_bits is_read as_n)
-              within)
+              heard within)
 
   -- ---- Simple statements
 
@@ -419,7 +422,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
             ] ≡ some code
           → F scope labels (λ locals. Den.run_body this.context (local_types this.f) (seq first others) locals) code
       by_late (some _) is is_code = rw is (subst (F scope labels _) (some-injective _ _ is_code)
-          (reserve_ok h wasm platform answers _ (Gives scope) limit {labels = labels} {code = stopping_code overflows} {room = for_tables} refl (leaves.ends overflows)))
+          (reserve_ok h wasm platform answers _ (Gives scope) limit {labels = labels} {code = stopping_code overflows} {room = for_tables} refl (leaves.ends stack_overflow)))
       by_late none is is_code =
           let (a, is_a, r) =
             bind_found (run_statement (cframe h wasm platform answers this touched t Gives limit stack_limit result)

@@ -59,6 +59,7 @@ from WasmBackend.Bodies use run_body, run_statement
 from WasmBackend.Proof.Assigning use IsOwed, Poised, WritesHome, is_owed, scene_at
 from WasmBackend.Proof.Claims use sets_home
 from WasmBackend.Proof.Commands use command_runs, reshow
+from WasmBackend.Proof.HostHistory use heard_after
 from WasmBackend.Proof.Control use
     After, Follows, Matches, goes_on, hands_back, leaves, may_fault, prefixed, returns, spent,
     stops, strays, halts
@@ -459,25 +460,25 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         → ThenIn scope labels m (tree >>= end_tree the_pointer slot.size) vs rest out
     ended (spent is) = spent is
     ended (may_fault it) = may_fault (faults-bind (end_tree the_pointer slot.size) it)
-    ended (stops it is) = stops (aborts-bind (end_tree the_pointer slot.size) it) is
-    ended (halts it is) = halts (stops-bind (end_tree the_pointer slot.size) it) is
-    ended (goes_on {locals = locals} {fuel = fuel} it st within is) =
+    ended (stops it heard is) = stops (aborts-bind (end_tree the_pointer slot.size) it) heard is
+    ended (halts it heard is) = halts (stops-bind (end_tree the_pointer slot.size) it) heard is
+    ended (goes_on {locals = locals} {fuel = fuel} it st heard within is) =
         freeing (RattleDenotation.Denotation.normally locals)
           (λ fails. may_fault (reaches-bind (end_tree the_pointer slot.size) it fails))
           λ _ _ does frees.
             goes_on {fuel = fuel} (reaches-bind (end_tree the_pointer slot.size) it frees)
-              (outer_stands does st) within is
-    ended (leaves {depth = depth} {locals = locals} it st is) =
+              (outer_stands does st) heard within is
+    ended (leaves {depth = depth} {locals = locals} it st heard is) =
         freeing (RattleDenotation.Denotation.exiting depth locals)
           (λ fails. may_fault (reaches-bind (end_tree the_pointer slot.size) it fails))
           λ _ _ does frees.
             leaves {depth = depth} (reaches-bind (end_tree the_pointer slot.size) it frees)
-              (outer_stands does st) is
-    ended (hands_back {v = v} it gives is) =
+              (outer_stands does st) heard is
+    ended (hands_back {v = v} it gives heard is) =
         freeing (RattleDenotation.Denotation.Flow.returning v)
           (λ fails. may_fault (reaches-bind (end_tree the_pointer slot.size) it fails))
           λ _ _ does frees.
-            hands_back (reaches-bind (end_tree the_pointer slot.size) it frees) (regive does gives) is
+            hands_back (reaches-bind (end_tree the_pointer slot.size) it frees) (regive does gives) heard is
     ended (strays {v = v} it gives) =
         freeing (RattleDenotation.Denotation.Flow.returning v)
           (λ fails. may_fault (reaches-bind (end_tree the_pointer slot.size) it fails))
@@ -553,7 +554,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
             locals)
           cd)
         (ap (λ (b : Code × ℕ). b.0 then inner_code) (sym is_begun') ∙ some-injective _ _ is_code)
-        λ rest fuel here locals s vs st within.
+        λ rest fuel here locals s vs st heard within.
           let before = here.memory in
           -- MIR allocates the block where the code put it.
           let (id, m1, is_done, is_fresh, changes, grows, in_frame) =
@@ -697,7 +698,9 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                     subst (λ o. ThenIn inner labels (now_of m1 here.trace) (Den.run_body this.context (local_types this.f) body changed) vs rest o)
                       (sym is)
                       (body_ok inner at.0 depth exits labels inner_code matches (omega) is_inner rest
-                        more (now_of m1 here.trace) changed did.state vs st1 (omega only (more_le, within)))
+                        more (now_of m1 here.trace) changed did.state vs st1
+                        (heard_after {trace = here.trace} {trace' = here.trace} {s = s} {s' = did.state} did.leads.keeps refl heard)
+                        (omega only (more_le, within)))
               ] in
           let wrote : ThenIn scope labels (now_of m1 here.trace) (K (ptr the_pointer)) vs rest
               (run h wasm fuel s vs (code0 then (inner_code then rest))) =

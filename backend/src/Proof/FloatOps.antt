@@ -69,6 +69,8 @@ from Wasm.Syntax use Code, Instr, Module, done, float_of, i64_of, ◌then◌, �
 from Wasm.Floats use canonical_bits, chosen, float_binary_of, float_compare_of, format, settled
 from WasmBackend.Proof.Assigning use stays_well_formed
 from WasmBackend.Proof.Commands use room_kept, set_temporary, writes_stored
+from WasmBackend.Proof.HostHistory use Seen, heard_after
+from RattleDenotation.Platform use calls_in
 from WasmBackend.Proof.Control use After, Follows, goes_on, may_fault, returns, spent
 from WasmBackend.Proof.Entering use Stops
 from WasmBackend.Proof.Frame use
@@ -206,8 +208,9 @@ mod _ (h : Host) (wasm : Module) where
   -- An instruction that only computes, whatever the fuel.
   pub leads_computed : {s s' : State} {vs vs' : Stack} (i : Instr)
       → ((fuel : ℕ) → perform h wasm (suc fuel) s vs i ≡ finished s' vs')
+      → s'.store.history ≡ s.store.history
       → Leads h wasm s vs (i ⨾ done) s' vs'
-  leads_computed i performs = record { goes = goes_computed i performs }
+  leads_computed i performs kept = record { goes = goes_computed i performs; keeps = kept }
 
   pub to_float_leads : (s : State) (f : W.FloatTy) (w : ℕ) (vs : Stack)
       → Leads h wasm s (i64_of w ∷ vs) (B.to_float f) s (float_of f (low f w) ∷ vs)
@@ -225,8 +228,8 @@ mod _ (h : Host) (wasm : Module) where
       → Leads h wasm s (float_of f b ∷ float_of f a ∷ vs) (W.float_binary f op ⨾ done) s
           (float_of f (chosen f (float_binary_of f op a b)) ∷ vs)
   unfolding perform compute
-  binary_leads s W.f32 op a b vs = leads_computed (W.float_binary W.f32 op) λ _. refl
-  binary_leads s W.f64 op a b vs = leads_computed (W.float_binary W.f64 op) λ _. refl
+  binary_leads s W.f32 op a b vs = leads_computed (W.float_binary W.f32 op) (λ _. refl) refl
+  binary_leads s W.f64 op a b vs = leads_computed (W.float_binary W.f64 op) (λ _. refl) refl
 
   pub test_leads : (s : State) (f : W.FloatTy) (c : W.FloatComparison) (a b : ℕ) (vs : Stack)
       → Leads h wasm s (float_of f b ∷ float_of f a ∷ vs) (B.float_test f c) s
@@ -234,10 +237,10 @@ mod _ (h : Host) (wasm : Module) where
   unfolding perform compute
   test_leads s W.f32 c a b vs =
       leads_then h wasm {a = W.float_compare W.f32 c ⨾ done}
-        (leads_computed (W.float_compare W.f32 c) λ _. refl) (leads_straight h wasm _ refl)
+        (leads_computed (W.float_compare W.f32 c) (λ _. refl) refl) (leads_straight h wasm _ refl)
   test_leads s W.f64 c a b vs =
       leads_then h wasm {a = W.float_compare W.f64 c ⨾ done}
-        (leads_computed (W.float_compare W.f64 c) λ _. refl) (leads_straight h wasm _ refl)
+        (leads_computed (W.float_compare W.f64 c) (λ _. refl) refl) (leads_straight h wasm _ refl)
 
   -- What a rounding cast's code gives from the operand's bits.
   pub change_leads : (s : State) (from into : W.FloatTy) (a : ℕ) (vs : Stack)
@@ -842,13 +845,14 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
 
   -- The code keeps the word, and MIR writes the value.
   finish_word : {labels : ℕ → ℕ} {before : Memory} {trace : Trace} {locals : Locals} {s : State} {vs : Stack}
-      (st : Stands this scope touched t before locals s) (rest : Code) (fuel : ℕ) (within : fuel ≤ limit)
+      (st : Stands this scope touched t before locals s) (heard : Seen platform s.store.history (calls_in trace))
+      (rest : Code) (fuel : ℕ) (within : fuel ≤ limit)
       (to : ℕ) (home : Home) (is_home : this.plan.home to ≡ some home) (code : Code)
       (v : V.Value) (word : ℕ) (rep : Represents (IsPublic (Described this) before) word v)
       (joins : Keeps s vs home code word)
       → Then labels (now_of before trace) (finish_with this.context (local_types this.f) locals to v) vs rest
           (run h wasm fuel s vs (code then rest))
-  finish_word {labels} {before} {trace} {locals} {s} {vs} st rest fuel within to home is_home code v word rep joins =
+  finish_word {labels} {before} {trace} {locals} {s} {vs} st heard rest fuel within to home is_home code v word rep joins =
       by_write (Den.write this.context (local_types this.f) locals to v) refl
     where
       by_write : (o : Option Locals) → Den.write this.context (local_types this.f) locals to v ≡ o
@@ -870,21 +874,24 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                 goes_on {fuel = more}
                   (returns h wasm platform answers (Stands this scope touched t) Gives limit (normally changed))
                   (subst (λ l. Stands this scope touched t before l s') is_changed st')
+                  (heard_after {trace = trace} {trace' = trace} {s = s} {s' = s'} (joins s' keeps).keeps refl heard)
                   (omega only (more_le, within))
                   is
           ]
 
   finish_at : {labels : ℕ → ℕ} {before : Memory} {trace : Trace} {locals : Locals} {s : State} {vs : Stack}
-      (st : Stands this scope touched t before locals s) (rest : Code) (fuel : ℕ) (within : fuel ≤ limit)
+      (st : Stands this scope touched t before locals s) (heard : Seen platform s.store.history (calls_in trace))
+      (rest : Code) (fuel : ℕ) (within : fuel ≤ limit)
       (to : ℕ) (home : Home) (is_home : this.plan.home to ≡ some home) (code : Code) (tree : Computation)
       → At target (Ends before locals s vs to home code) before tree
       → Then labels (now_of before trace) tree vs rest (run h wasm fuel s vs (code then rest))
-  finish_at {labels} {before} {trace} {locals} {s} {vs} st rest fuel within to home is_home code tree at =
-      reached h wasm platform answers (Stands this scope touched t) Gives limit at λ m' t' goal trace'.
+  finish_at {labels} {before} {trace} {locals} {s} {vs} st heard rest fuel within to home is_home code tree at =
+      reached h wasm platform answers (Stands this scope touched t) Gives limit at λ m' t' goal trace' same_calls.
         let (is_m, v, word, rep, is_t, joins) = goal in
         subst (λ m. Then labels (now_of m trace') t' vs rest (run h wasm fuel s vs (code then rest))) (sym is_m)
           (subst (λ tr. Then labels (now_of before trace') tr vs rest (run h wasm fuel s vs (code then rest))) (sym is_t)
-            (finish_word st rest fuel within to home is_home code v word rep joins))
+            (finish_word st (heard_after {trace = trace} {trace' = trace'} {s = s} {s' = s} refl same_calls heard)
+              rest fuel within to home is_home code v word rep joins))
 
   pub binary_follows : (labels : ℕ → ℕ) (to : ℕ) (op : BinaryOp) (ty : Ty) (a b : Operand) (code : Code)
       → B.special (code_frame (the_frame this)) stack_limit this.context this.plan t to (Syn.binary op ty a b)
@@ -892,7 +899,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       → Follows h wasm platform answers (Stands this scope touched t) Gives limit labels
           (λ locals. Den.run_statement this.context (local_types this.f) (assign to (Syn.binary op ty a b)) locals)
           code
-  binary_follows labels to op ty a b code found rest fuel here locals s vs st within =
+  binary_follows labels to op ty a b code found rest fuel here locals s vs st heard within =
       let before = here.memory in
       let (home, is_home, found1) = bind_found (this.plan.home to) _ found in
       let (f, is_f, found2) = bind_found (bind (concrete this.context ty) B.float_type) _ found1 in
@@ -936,7 +943,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                           (pushes_passed h wasm this helps st stack_limit second inside_b (float_of f (low f wa) ∷ vs))
                           (leads_then h wasm (to_float_leads h wasm s f wb (float_of f (low f wa) ∷ vs))
                             (leads_then h wasm (spec.leads s (low f wa) (low f wb) vs) keeps)))))) in
-      finish_at st rest fuel within to home is_home code _ at
+      finish_at st heard rest fuel within to home is_home code _ at
 
   pub cast_follows : (labels : ℕ → ℕ) (to : ℕ) (mode : Mode) (old new : Ty) (a : Operand) (code : Code)
       → B.special (code_frame (the_frame this)) stack_limit this.context this.plan t to
@@ -945,7 +952,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           (λ locals.
             Den.run_statement this.context (local_types this.f) (assign to (Syn.rounding_cast mode old new a)) locals)
           code
-  cast_follows labels to mode old new a code found rest fuel here locals s vs st within =
+  cast_follows labels to mode old new a code found rest fuel here locals s vs st heard within =
       let before = here.memory in
       let (home, is_home, found1) = bind_found (this.plan.home to) _ found in
       let (from, is_from, found2) = bind_found (bind (concrete this.context old) B.float_type) _ found1 in
@@ -991,7 +998,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                     (leads_then h wasm (to_float_leads h wasm s from wa vs)
                       (leads_then h wasm (change_leads h wasm s from into (low from wa) vs)
                         (leads_then h wasm (from_float_leads h wasm s into word vs) keeps))))) in
-      finish_at st rest fuel within to home is_home code _ at
+      finish_at st heard rest fuel within to home is_home code _ at
 
 -- ---- In `Functions.Rest.specials`' terms
 

@@ -44,6 +44,8 @@ from WasmBackend.Proof.Frame use Activation, Scope, Stands, rights_in, scene_of,
 from WasmBackend.Proof.WordCode use Shows
 from Prim.Native.Nat use ◌<◌
 from WasmBackend.Proof.Moves use At, Computation, arrives, reached
+from WasmBackend.Proof.HostHistory use Heard, Seen, heard_after
+from RattleDenotation.Platform use calls_in
 from WasmBackend.Proof.Reaches use Answers, Now, Platform, faults, faults-bind, now_of
 from RattleDenotation.Platform use Event
 from WasmBackend.Proof.WordCode use Helps, code_frame
@@ -94,8 +96,9 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       → SameRights this (record { memory = before; touched = st.seen }) later
       → IsOwed this scope c changed later st.bytes
       → (trace : List Event)
+      → Seen platform s.store.history (calls_in trace)
       → Then labels (now_of later.memory trace) (pure (normally changed)) vs rest (run h wasm fuel s vs (code then rest))
-  owed_runs {labels} {c} {code} found rest fuel before locals s vs st within changed later same owed trace =
+  owed_runs {labels} {c} {code} found rest fuel before locals s vs st within changed later same owed trace heard =
       let rights = rights_in this later in
       let does =
         from_some {P = Does h wasm (the_frame this) this.fits rights helps c t}
@@ -117,6 +120,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                 shows = reshow h wasm (the_frame this) this.fits rights helps did.shows;
                 room = did.room;
               })
+              (heard_after {trace = trace} {trace' = trace} {s = s} {s' = did.state} did.leads.keeps refl heard)
               (omega only (more_le, within))
               is
       ]
@@ -126,7 +130,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       → IsDoneBy platform.target this scope tree c
       → command_code (code_frame (the_frame this)) t c ≡ some code
       → Follows h wasm platform answers Fits Gives limit labels tree code
-  done_by {labels} {tree} {c} {code} is_done found rest fuel before locals s vs st within =
+  done_by {labels} {tree} {c} {code} is_done found rest fuel before locals s vs st heard within =
       let hp : RattleMiniProof.Invariant.Heap = record { memory = before.memory; touched = st.seen } in
       let now : Poised this scope locals hp st.bytes =
         record { frame = st.frame; well_formed = st.well_formed } in
@@ -139,12 +143,13 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           λ changed later same owed. arrives (later, refl, same, changed, refl, owed) in
       subst (λ tr. Then labels before tr vs rest (run h wasm fuel s vs (code then rest)))
         (bind-pure (tree locals))
-        (reached h wasm platform answers Fits Gives limit at λ m' t' goal trace'.
+        (reached h wasm platform answers Fits Gives limit at λ m' t' goal trace' same_calls.
           let (later, is_m, same, changed, is_tree, owed) = goal in
           subst (λ m. Then labels (now_of m trace') t' vs rest (run h wasm fuel s vs (code then rest))) (sym is_m)
             (subst (λ tr. Then labels (now_of later.memory trace') tr vs rest (run h wasm fuel s vs (code then rest)))
               (sym is_tree)
-              (owed_runs found rest fuel before.memory locals s vs st within changed later same owed trace')))
+              (owed_runs found rest fuel before.memory locals s vs st within changed later same owed trace'
+                (heard_after {trace = before.trace} {trace' = trace'} {s = s} {s' = s} refl same_calls heard))))
 
   -- ---- Tests
 
@@ -186,16 +191,17 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   pub decides : {labels : ℕ → ℕ} {tree_yes tree_no : Locals → Computation} {test' yes no : Code}
       {before : Now} {locals : Locals} {s : State} {vs : Stack} (rest : Code) (fuel : ℕ) (b : Bool)
       → Fits before.memory locals s
+      → Heard platform before s
       → fuel ≤ limit
       → Leads h wasm s vs test' s (i64_of (bit b) ∷ vs)
       → Follows h wasm platform answers Fits Gives limit (λ depth. suc (labels depth)) tree_yes yes
       → Follows h wasm platform answers Fits Gives limit (λ depth. suc (labels depth)) tree_no no
       → Then labels before (cond b (tree_yes locals) (tree_no locals)) vs rest
           (run h wasm fuel s vs ((test' then W.eqz W.i64 ⨾ W.if W.plain no yes ⨾ done) then rest))
-  decides {labels} {before = before} {locals = locals} {s = s} rest fuel b fits within pushes yes_ok no_ok =
+  decides {labels} {before = before} {locals = locals} {s = s} rest fuel b fits heard within pushes yes_ok no_ok =
       decides_here {labels = labels} rest fuel b within pushes
-        (λ fuel' within'. yes_ok done fuel' before locals s [] fits within')
-        (λ fuel' within'. no_ok done fuel' before locals s [] fits within')
+        (λ fuel' within'. yes_ok done fuel' before locals s [] fits heard within')
+        (λ fuel' within'. no_ok done fuel' before locals s [] fits heard within')
 
   is_bool : (it : Value) (b : Bool) → as_bool it ≡ some b → it ≡ bool b
   is_bool (bool own) b same = ap bool (some-injective own b same)
@@ -214,7 +220,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           (test' then W.eqz W.i64 ⨾ W.if W.plain no yes ⨾ done)
   unfolding read_word
   cond_ok {labels} condition on_true on_false {test} {test'} {yes} {no} is_test is_code yes_ok no_ok
-        rest fuel before locals s vs st within =
+        rest fuel before locals s vs st heard within =
       by_read (bind (Mir.read this.context locals condition) as_bool) refl
     where
       next : Bool → Computation
@@ -247,4 +253,4 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           let leads : Leads h wasm s vs test' s (i64_of (bit b) ∷ vs) =
             rw (← value_is) (pushes st.bytes st.well_formed.has_bytes s st.shows is_word.can_compute vs) in
           prefixed h wasm platform answers Fits Gives limit (returns h wasm platform answers Fits Gives limit b)
-            (decides rest fuel b st within leads yes_ok no_ok)
+            (decides rest fuel b st heard within leads yes_ok no_ok)

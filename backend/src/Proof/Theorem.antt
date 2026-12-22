@@ -27,7 +27,6 @@ from WasmBackend.Program use
     Layout, Tree, data_bytes, entry, has_static, image, laid, leaf, module_of, numbered, page,
     places_in
 from WasmBackend.Proof.Emitted use is_at, placement, program
-from WasmBackend.Proof.Entering use Stops
 from WasmBackend.Proof.Frame use Activation
 from WasmBackend.Proof.Held use has_tables, locals_in_segment, locals_ready
 from WasmBackend.Proof.Image use HasTables
@@ -35,7 +34,8 @@ from WasmBackend.Proof.Launching use
     agree, exposed_real, first as mir_start, memory, no_own, setting_here, shown, well_formed
 from WasmBackend.Proof.Linking use
     Listed, both_true, main_first, item_from, listing, one_tree, places_fit, segment_of, static_from
-from WasmBackend.Proof.Whole use Launch, Mir, ProgramEnds, program_ends, rest_here
+from WasmBackend.Proof.Whole use Gives, Launch, Mir, ProgramEnds, program_ends, rest_here
+from WasmBackend.Proof.Functions use platform_of
 from Rattle.x64_refinement.specs.Convention use padded, type_size
 from RattleMini.Statements.Calls use is_word
 from native.List use get_elem?, length
@@ -58,7 +58,7 @@ first_is {source} (first ∷ _) holds =
     ap some (λ i. record { id = facts.0 i; generic_args = no_args first.generic_args facts.1 i })
 
 mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of source layout ≡ some m)
-    (h : Host) (stops : Stops h m)
+    (h : Host)
     (is_for_x86 : source.declarations.target ≡ x86_64)
     where
   -- ---- `main`, as Rattle's runtime calls it: no generic arguments, no arguments, a `u8` back
@@ -188,13 +188,16 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
   -- asks the host for `exit_group` with it.
   pub program_runs : (contract : HostContract h setting)
       → (fuel : ℕ)
-      → ProgramEnds h m
-          (Mir source layout m is_module h stops setting refl refl is_for_x86 refl tree end is_laid
-            launch main is_main result result_ok static_address tables (rest_here source layout m is_module h stops setting refl refl is_for_x86 refl tree end
-            is_laid launch main is_main result result_ok static_address tables contract no_cache) fuel)
+      → ProgramEnds h m (platform_of x86_64 setting)
+          (Mir source layout m is_module h setting contract refl refl is_for_x86 refl tree end is_laid
+            launch main is_main result result_ok static_address tables 
+            (rest_here source layout m is_module h setting contract refl refl is_for_x86 refl tree end
+            is_laid launch main is_main result result_ok static_address tables no_cache) fuel)
+          (Gives source layout m is_module h setting contract refl refl is_for_x86 refl tree end is_laid launch
+            main is_main result result_ok)
           (run h m fuel (record { store = initial m; locals = [] }) [] entry.body)
   program_runs contract fuel =
-      program_ends source layout m is_module h stops setting refl refl is_for_x86 refl tree end
+      program_ends source layout m is_module h setting contract refl refl is_for_x86 refl tree end
         is_laid launch main is_main result result_ok static_address tables
-        (rest_here source layout m is_module h stops setting refl refl is_for_x86 refl tree end
-          is_laid launch main is_main result result_ok static_address tables contract no_cache) fuel
+        (rest_here source layout m is_module h setting contract refl refl is_for_x86 refl tree end
+          is_laid launch main is_main result result_ok static_address tables no_cache) fuel

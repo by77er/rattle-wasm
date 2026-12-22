@@ -27,7 +27,8 @@ from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from WasmBackend.Proof.HostCalls use HostExit, host_returns_sized, leads_host
-from WasmBackend.Proof.Runs use Leads, leads_then
+from WasmBackend.Proof.Runs use Leads, Passes, leads_then, passes, passes_then
+from WasmBackend.Proof.HostHistory use Seen, heard_after, heard_map
 from Wasm.Interpreter use Reply
 from Wasm.Syntax use i64_of
 from RattleDenotation.Context use as_number, as_usize, has_type, performs
@@ -68,7 +69,7 @@ from RattleLanguage.Proofs.Options use bind_found
 from RattleDenotation.Expressions use Locals
 use RattleDenotation.Operations as Ops
 from RattleDenotation.Operations use on_world
-from RattleDenotation.Platform use Event
+from RattleDenotation.Platform use Event, calls_in
 from RattleLanguage.Value use Value
 from RattleTrees.Node use op, ◌⊕◌
 from RattleTrees.Tree use root
@@ -858,13 +859,13 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
       → ThenR labels (now_of m trace) t vs rest out
   remapped _ _ (spent is) = spent is
   remapped {choice = c} is does (may_fault it) = may_fault (R.remaps {choice = c} is does it)
-  remapped {choice = c} is does (stops it e) = stops (R.remaps {choice = c} is does it) e
-  remapped {choice = c} is does (halts it e) = halts (R.remaps {choice = c} is does it) e
-  remapped {choice = c} is does (goes_on {fuel = fuel} it fits w e) =
-      goes_on {fuel = fuel} (R.remaps {choice = c} is does it) fits w e
-  remapped {choice = c} is does (leaves {depth = depth} it fits e) =
-      leaves {depth = depth} (R.remaps {choice = c} is does it) fits e
-  remapped {choice = c} is does (hands_back it gives e) = hands_back (R.remaps {choice = c} is does it) gives e
+  remapped {choice = c} is does (stops it heard e) = stops (R.remaps {choice = c} is does it) heard e
+  remapped {choice = c} is does (halts it heard e) = halts (R.remaps {choice = c} is does it) heard e
+  remapped {choice = c} is does (goes_on {fuel = fuel} it fits heard w e) =
+      goes_on {fuel = fuel} (R.remaps {choice = c} is does it) fits heard w e
+  remapped {choice = c} is does (leaves {depth = depth} it fits heard e) =
+      leaves {depth = depth} (R.remaps {choice = c} is does it) fits heard e
+  remapped {choice = c} is does (hands_back it gives heard e) = hands_back (R.remaps {choice = c} is does it) gives heard e
   remapped {choice = c} is does (strays it gives) = strays (R.remaps {choice = c} is does it) gives
 
 -- A test that is not true is false.
@@ -987,14 +988,15 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       → HostExit this before st.bytes later store' word value
       → value_size this.context.declarations value ≤ 8
       → Leads h wasm s vs pushed s0 vs0
-      → Leads h wasm s0 vs0 (W.call 5 ⨾ done) (record s { store = store' }) (i64_of word ∷ vs)
+      → Passes h wasm s0 vs0 (W.call 5 ⨾ done) (record s { store = store' }) (i64_of word ∷ vs)
+      → Seen platform store'.history (calls_in trace)
       → fuel ≤ limit
       → Then labels (now_of later trace) (k_of locals to value) vs rest
           (run h wasm fuel s vs ((pushed then (W.call 5 ⨾ keep cf stack_limit t home)) then rest))
   answering {labels} {before} {later} {locals} {s} {vs} {rest} {fuel} {trace} st to home is_home pushed
-      {s0} {vs0} {store'} {word} {value} exit sized_small pushes calls within =
+      {s0} {vs0} {store'} {word} {value} exit sized_small pushes calls heard_s within =
       reached h wasm platform answers (Stands this scope touched t) Gives limit (ending later locals to value)
-        λ m' t' goal trace'.
+        λ m' t' goal trace' same_calls.
           let (same_m, changed, same_t, ty, listed, typed, same_u) = goal in
           let (_, _, is_own, is_concrete, _, _, _, _) = this.is_planned.is_home to home is_home in
           let is_typed =
@@ -1006,7 +1008,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           let (s', kept, st') =
             host_returns_sized h wasm this scope touched t helps stack_limit st exit to home is_home small
               ty listed typed vs in
-          let leads = leads_then h wasm pushes (leads_then h wasm calls kept) in
+          let leads = passes_then h wasm (passes h wasm pushes) (passes_then h wasm calls (passes h wasm kept)) in
           let st'' : Stands this scope touched t m' changed s' =
             subst (λ it. Stands this scope touched t m' it s') same_u
               (subst (λ m. Stands this scope touched t m (update locals to value) s') (sym same_m) st') in
@@ -1019,7 +1021,10 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                   goes_on {fuel = more}
                     (returns h wasm platform answers (Stands this scope touched t) Gives limit
                       (normally changed))
-                    st'' (omega only (more_le, within)) is
+                    st''
+                    (heard_after {trace = trace} {trace' = trace'} {s = record s { store = store' }} {s' = s'} kept.keeps
+                      same_calls heard_s)
+                    (omega only (more_le, within)) is
             ])
 
   -- What MIR does once the world answers, as the code does once the host answers.
@@ -1059,13 +1064,14 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
 
     -- The host changes nothing and gives 0; MIR's world refuses, and `to` is null.
     refused : (trace : List Event)
+        → Seen platform s.store.history (calls_in trace)
         → h s.store.history 5 arguments s.store.memory
           ≡ some (record { results = [ i64_of 0 ]; received = s.store.memory })
         → Then labels (now_of before trace)
             (run_action (performs (on_world (Ops.remap_pages pointer size ns)) f) >>=ᵗ k_of locals to)
             vs rest Out
     unfolding native.List.replicate
-    refused trace replied =
+    refused trace heard replied =
         let reply : Reply = record { results = [ i64_of 0 ]; received = s.store.memory } in
         let accepts : is_reply wasm (host_type remaps) s.store.memory [ i64_of 0 ] s.store.memory ≡ true =
           grind_qf only (max_pages, st.shows.small) in
@@ -1100,10 +1106,12 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
             (sym f_none)
             (subst (λ tr. Then labels (now_of before trace) tr vs rest Out)
               (sym (pure-bind (ptr null) (k_of locals to)))
-              (answering st to home is_home pushed exit (pointer_small this before null) pushes calls within)))
+              (answering st to home is_home pushed exit (pointer_small this before null) pushes calls
+                (heard_map {trace = trace} {s = s} 5 arguments [ i64_of 0 ] s.store.memory (λ same. absurd (omega only same)) heard) within)))
 
     -- The host moves the bytes; MIR's world gives the same address, or MIR faults.
     moves : (trace : List Event) (moved : ℕ) (received : WM.Memory)
+        → Seen platform s.store.history (calls_in trace)
         → h s.store.history 5 arguments s.store.memory
           ≡ some (record { results = [ i64_of moved ]; received = received })
         → Fresh s.store.memory received moved wc
@@ -1113,7 +1121,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
             (run_action (performs (on_world (Ops.remap_pages pointer size ns)) f) >>=ᵗ k_of locals to)
             vs rest Out
     unfolding native.List.replicate
-    moves trace moved received replied fresh_w copied_w zeros_w =
+    moves trace moved received heard replied fresh_w copied_w zeros_w =
         let fresh : Fresh s.store.memory received moved ns =
           subst (λ n. Fresh s.store.memory received moved n) is_wc fresh_w in
         let copied : (i : ℕ) → i < size → i < ns
@@ -1166,7 +1174,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                       (sym (f_some q))
                       (subst (λ tr. Then labels (now_of L trace) tr vs rest Out)
                         (sym (pure-bind (ptr q) (k_of locals to)))
-                        (answering st to home is_home pushed exit (pointer_small this before q) pushes calls within)))))
+                        (answering st to home is_home pushed exit (pointer_small this before q) pushes calls
+                          (heard_map {trace = trace} {s = s} 5 arguments [ i64_of moved ] received (λ same. absurd (omega only same)) heard) within)))))
         ]
 
   -- `to = remap_pages(a, b, c)`: the code passes the three words and calls the host, which
@@ -1177,7 +1186,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       → Follows h wasm platform answers (Stands this scope touched t) Gives limit labels
           (Statement_of to (Syn.intrinsic Syn.remap_pages [ a, b, c ])) code
   unfolding WasmBackend.Bodies.host_call all_passed as_word native.List.replicate
-  follows_remap labels to a b c code found rest fuel here locals s vs st within =
+  follows_remap labels to a b c code found rest fuel here locals s vs st heard within =
       let before = here.memory in
       let (home, is_home, found1) = bind_found (this.plan.home to) _ found in
       let (passed, is_passed, found2) =
@@ -1223,7 +1232,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         (subst (λ tr. Then labels here tr vs rest (run h wasm fuel s vs (main then rest)))
           (bind-pure (Statement_of to (Syn.intrinsic Syn.remap_pages [ a, b, c ]) locals))
           (reached h wasm platform answers (Stands this scope touched t) Gives limit at
-            λ m' t' goal trace'.
+            λ m' t' goal trace' same_calls.
               let (pointer, size, ns, ((ia, ib, ic), is_wa, is_wb, is_wc), same_m, f, same_t, f_none, f_some) =
                 goal in
               subst (λ m. Then labels (now_of m trace') t' vs rest (run h wasm fuel s vs (main then rest)))
@@ -1234,8 +1243,11 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                       (passed_is_small this st.bytes pb) (passed_is_small this st.bytes pc)) [
                     | inl replied ↦
                         refused st within to home is_home pa pb pc (ia, ib, ic) pointer size ns is_wa is_wb is_wc
-                          f f_none f_some trace' replied
+                          f f_none f_some trace' (heard_after {trace = here.trace} {trace' = trace'} {s = s} {s' = s} refl same_calls heard)
+                          replied
                     | inr (moved, received, replied, fresh, copied, zeros) ↦
                         moves st within to home is_home pa pb pc (ia, ib, ic) pointer size ns is_wa is_wb is_wc
-                          f f_none f_some trace' moved received replied fresh copied zeros
+                          f f_none f_some trace' moved received
+                          (heard_after {trace = here.trace} {trace' = trace'} {s = s} {s' = s} refl same_calls heard)
+                          replied fresh copied zeros
                   ]))))

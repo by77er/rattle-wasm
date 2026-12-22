@@ -81,7 +81,7 @@ from Wasm.Interpreter use Spent, Trapped, Outcome, after_host, out_of_fuel, perf
 from Wasm.Step use split
 from WasmBackend.Proof.Runs use after_it, begins
 use RattleDenotation.Operations as Ops
-from RattleDenotation.Platform use OpenCall, replied, requested
+from RattleDenotation.Platform use OpenCall, calls_in, replied, requested
 from RattleTrees.Node use op
 from RattleTrees.Tree use root
 from WasmBackend.Proof.Alone use exchange_of, main_thread
@@ -121,7 +121,8 @@ from WasmBackend.Proof.Frame use Activation, Described, Scope, Stands, the_frame
 from WasmBackend.Proof.Homes use value_is_of
 from WasmBackend.Proof.Passing use constant_holds, context_is_for_x86, pushes_passed, word_for, word_found
 from WasmBackend.Proof.Returning use passed_is_small
-from WasmBackend.Proof.Runs use Leads, leads_done, leads_straight, leads_then
+from WasmBackend.Proof.Runs use Leads, Passes, leads_done, leads_straight, leads_then, passes, passes_then
+from WasmBackend.Proof.HostHistory use Seen, calls_pair, heard_after
 from WasmBackend.Proof.WordCode use Helps, code_frame, not_zero
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
@@ -899,12 +900,12 @@ mod _ (h : Host) (wasm : Module) where
       → split (length type.parameters) vs ≡ some (arguments, rest)
       → h s.store.history x arguments s.store.memory ≡ none
       → Spent (run h wasm fuel s vs (W.call x ⨾ more))
-        ⊎ Trapped (run h wasm fuel s vs (W.call x ⨾ more))
+        ⊎ (run h wasm fuel s vs (W.call x ⨾ more) ≡ trapping s.store)
   unfolding run
   host_traps x type arguments rest more zero _ _ _ = inl (_, refl)
   host_traps {s} {vs} x type arguments rest more (suc zero) _ _ _ = inl (_, begins h wasm zero s vs (W.call x) more)
   host_traps {s} {vs} x type arguments rest more (suc (suc fuel)) is_host is_split answers =
-      inr (_, begins h wasm (suc fuel) s vs (W.call x) more
+      inr (begins h wasm (suc fuel) s vs (W.call x) more
         ∙ ap (after_it h wasm (suc fuel) more)
             (performs_trap fuel x type arguments rest is_host is_split answers))
 
@@ -935,20 +936,20 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
   after_reply _ _ _ _ _ _ _ (spent e) = spent e
   after_reply {junk = junk} {received = received} is row started goes filled fit allowed (may_fault it) =
       may_fault (replies {junk = junk} {received = received} is row started goes filled fit allowed it)
-  after_reply {junk = junk} {received = received} is row started goes filled fit allowed (stops it e) =
-      stops (replies {junk = junk} {received = received} is row started goes filled fit allowed it) e
-  after_reply {junk = junk} {received = received} is row started goes filled fit allowed (halts it e) =
-      halts (replies {junk = junk} {received = received} is row started goes filled fit allowed it) e
+  after_reply {junk = junk} {received = received} is row started goes filled fit allowed (stops it heard e) =
+      stops (replies {junk = junk} {received = received} is row started goes filled fit allowed it) heard e
+  after_reply {junk = junk} {received = received} is row started goes filled fit allowed (halts it exited e) =
+      halts (replies {junk = junk} {received = received} is row started goes filled fit allowed it) exited e
   after_reply {junk = junk} {received = received} is row started goes filled fit allowed
-      (goes_on {fuel = fuel} it fitting w e) =
+      (goes_on {fuel = fuel} it fitting heard w e) =
       goes_on {fuel = fuel} (replies {junk = junk} {received = received} is row started goes filled fit allowed it)
-        fitting w e
+        fitting heard w e
   after_reply {junk = junk} {received = received} is row started goes filled fit allowed
-      (leaves {depth = depth} it fitting e) =
+      (leaves {depth = depth} it fitting heard e) =
       leaves {depth = depth} (replies {junk = junk} {received = received} is row started goes filled fit allowed it)
-        fitting e
-  after_reply {junk = junk} {received = received} is row started goes filled fit allowed (hands_back it gives e) =
-      hands_back (replies {junk = junk} {received = received} is row started goes filled fit allowed it) gives e
+        fitting heard e
+  after_reply {junk = junk} {received = received} is row started goes filled fit allowed (hands_back it gives heard e) =
+      hands_back (replies {junk = junk} {received = received} is row started goes filled fit allowed it) gives heard e
   after_reply {junk = junk} {received = received} is row started goes filled fit allowed (strays it gives) =
       strays (replies {junk = junk} {received = received} is row started goes filled fit allowed it) gives
 
@@ -1014,10 +1015,11 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   landing : {m' : Memory} {trace' : Trace} {changed : Locals} {s s' : State} {vs : Stack}
       {tree : Computation} (labels : ℕ → ℕ) (rest : Code) (fuel : ℕ) (within : fuel ≤ limit) (code : Code)
       → tree ≡ pure (normally changed)
-      → Leads h wasm s vs code s' vs
+      → Passes h wasm s vs code s' vs
       → Stands this scope touched t m' changed s'
+      → Seen platform s'.store.history (calls_in trace')
       → Then_ labels (now_of m' trace') tree vs rest (run h wasm fuel s vs (code then rest))
-  landing {m'} {trace'} {changed} {s} {s'} {vs} labels rest fuel within code same_t leads st' =
+  landing {m'} {trace'} {changed} {s} {s'} {vs} labels rest fuel within code same_t leads st' heard' =
       subst (λ tr. Then_ labels (now_of m' trace') tr vs rest (run h wasm fuel s vs (code then rest)))
         (sym same_t)
         (elim (leads.goes rest fuel) [
@@ -1026,7 +1028,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
               goes_on {fuel = more}
                 (returns h wasm platform answers (Stands this scope touched t) Gives limit
                   (normally changed))
-                st' (omega only (more_le, within)) is
+                st' heard' (omega only (more_le, within)) is
         ])
 
   mod _ {before : Memory} {locals : Locals} {s : State} (st : Stands this scope touched t before locals s) where
@@ -1119,10 +1121,11 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       → traverse (B.call_word sf stack_limit this.context this.plan t) (take 6 operands) ≡ some passed
       → traverse (Meaning.read this.context locals) operands ≡ some values
       → t' ≡ run_action (intrinsic_action this.context (Syn.system_call name) values) >>= k_of locals to
+      → Seen platform s.store.history (calls_in trace')
       → Then_ labels (now_of before trace') t' vs rest (run h wasm fuel s vs (call_code number passed home then rest))
   unfolding compute
   calling {before} {locals} {s} st labels to name operands values home number passed trace' t' vs rest fuel
-      within is_home is_number is_passed read same_t =
+      within is_home is_number is_passed read same_t heard =
       let nn = i64_of (number % 2 ^ 64) in
       let read6 = traverse_take (Meaning.read this.context locals) 6 operands values read in
       let (words, words_are, count, pushed) =
@@ -1185,8 +1188,18 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                             is_calls is_split (exits_none exits)) [
                           | inl ran_out ↦ spent (ran_out.0, regrouped_run ∙ is ∙ ran_out.1)
                           | inr traps ↦
-                              halts (exits_program {junk = s.store.memory.bytes} is_root row_p started_p exits)
-                                (traps.0, regrouped_run ∙ is ∙ traps.1)
+                              halts {store = s.store} (exits_program {junk = s.store.memory.bytes} is_root row_p started_p exits)
+                                (record {
+                                  earlier = trace'; request = opened.request; is_trace = refl; heard = heard;
+                                  asked = record {
+                                    memory = before; name = name; number = number; operands = values;
+                                    words = words; row = row; opened = opened; listed = row_p;
+                                    numbered = is_number; has_words = words_are; has_bytes = has_bytes_of st;
+                                    opens = started_p; exits = exits; asked = exits_none exits;
+                                    is_request = refl;
+                                  };
+                                })
+                                (regrouped_run ∙ is ∙ traps)
                         ]
                   ])
                 λ goes.
@@ -1218,7 +1231,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                         is_root row_p started_p goes (rw is_x86 fill_is) (rw is_x86 fit)
                         (allowed (trace' ++ [ requested main_thread opened.request ]))
                         (reached h wasm platform answers (Stands this scope touched t) Gives limit at
-                          λ m'' t'' goal trace''.
+                          λ m'' t'' goal trace'' same_calls''.
                             let (is_mid, changed, same_t2, ty, listed_ty, typed, same_u) = goal in
                             let (_, _, is_own, is_concrete, _, _, _, _) = this.is_planned.is_home to home is_home in
                             let is_typed =
@@ -1234,16 +1247,32 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                                 (run h wasm fuel s vs (call_code number passed home then rest)))
                               (sym is_mid)
                               (landing labels rest fuel within (call_code number passed home) same_t2
-                                (leads_then h wasm n_leads (leads_then h wasm pushed
-                                  (leads_then h wasm z_leads (leads_then h wasm calls kept))))
-                                (subst (λ it. Stands this scope touched t middle it s') same_u st')))
+                                (passes_then h wasm (passes h wasm n_leads) (passes_then h wasm (passes h wasm pushed)
+                                  (passes_then h wasm (passes h wasm z_leads) (passes_then h wasm calls (passes h wasm kept)))))
+                                (subst (λ it. Stands this scope touched t middle it s') same_u st')
+                                (heard_after {trace = trace' ++ [ requested main_thread opened.request,
+                                    replied main_thread (exchange_of opened received result) ]}
+                                  {trace' = trace''} {s = s1} {s' = s'} kept.keeps same_calls''
+                                  (subst (Seen platform s1.store.history)
+                                    (sym (calls_pair trace' (requested main_thread opened.request)
+                                      (replied main_thread (exchange_of opened received result)) refl refl))
+                                    (Seen.calls {exchange = exchange_of opened received result}
+                                      (record {
+                                        memory = before; name = name; number = number; operands = values;
+                                        words = words; row = row; opened = opened; received = received;
+                                        result = result; listed = row_p; numbered = is_number;
+                                        has_words = words_are; has_bytes = has_bytes_of st; opens = started_p;
+                                        function = refl; arguments = refl; results = refl;
+                                        writes = bytes_are; is_exchange = refl;
+                                      })
+                                      heard)))))
 
   pub follows_system_call : (labels : ℕ → ℕ) (to : ℕ) (name : String) (operands : List Operand) (code : Code)
       → B.special sf stack_limit this.context this.plan t to (Syn.intrinsic (Syn.system_call name) operands)
         ≡ some code
       → Follows h wasm platform answers (Stands this scope touched t) Gives limit labels
           (Statement_of to (Syn.intrinsic (Syn.system_call name) operands)) code
-  follows_system_call labels to name operands code found rest fuel here locals s vs st within =
+  follows_system_call labels to name operands code found rest fuel here locals s vs st heard within =
       let before = here.memory in
       let (home, is_home, f1) = bind_found (this.plan.home to) _ found in
       let (number, is_number, f2) = bind_found (B.call_number name) _ f1 in
@@ -1265,9 +1294,10 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       subst (λ c. Then_ labels here tree vs rest (run h wasm fuel s vs (c then rest))) same_code
         (subst (λ tr. Then_ labels here tr vs rest (run h wasm fuel s vs (main then rest))) (bind-pure tree)
           (reached h wasm platform answers (Stands this scope touched t) Gives limit at
-            λ m' t' goal trace'.
+            λ m' t' goal trace' same_calls.
               let (is_m, values, read, same_t) = goal in
               subst (λ m. Then_ labels (now_of m trace') t' vs rest (run h wasm fuel s vs (main then rest)))
                 (sym is_m)
                 (calling st labels to name operands values home number passed trace' t' vs rest fuel within
-                  is_home is_number is_passed read same_t)))
+                  is_home is_number is_passed read same_t
+                  (heard_after {trace = here.trace} {trace' = trace'} {s = s} {s' = s} refl same_calls heard))))

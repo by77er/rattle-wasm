@@ -11,6 +11,7 @@ use Wasm.Syntax as W
 from Wasm.Syntax use Code, FunctionType, Instr, Module, ValueTy, done, i32_of, ◌then◌, ◌⨾◌
 from WasmCompiler.Correct use then-done, then-then
 from WasmCompiler.Straight use Goes, execute, goes_within, straight
+from WasmBackend.Proof.Kept use execute_same
 from native.Bool use eqb
 from native.List use length
 from std.Bool use cond, false, true
@@ -28,21 +29,23 @@ mod _ (h : Host) (m : Module) where
   -- A record, so that the checker sees the code and the states without unfolding anything.
   pub record Leads (s : State) (vs : Stack) (code : Code) (s' : State) (vs' : Stack) : Type 0 where
     pub goes : (rest : Code) (fuel : ℕ) → Goes h m fuel (run h m fuel s vs (code then rest)) s' vs' rest
+    -- It calls no import: the host's history stays.
+    pub keeps : s'.store.history ≡ s.store.history
 
   pub leads_done : {s : State} {vs : Stack} → Leads s vs done s vs
-  leads_done {s} {vs} = record { goes = λ rest fuel. inr (fuel, omega, refl) }
+  leads_done {s} {vs} = record { goes = λ rest fuel. inr (fuel, omega, refl); keeps = refl }
 
   pub leads_straight : {s s' : State} {vs vs' : Stack} (code : Code)
       → execute code s vs ≡ some (s', vs')
       → Leads s vs code s' vs'
   leads_straight {s} {s'} {vs} {vs'} code is =
-      record { goes = λ rest fuel. straight h m rest s' vs' code fuel s vs is }
+      record { goes = λ rest fuel. straight h m rest s' vs' code fuel s vs is; keeps = execute_same code s s' vs vs' is }
 
   pub leads_then : {s s₁ s₂ : State} {vs vs₁ vs₂ : Stack} {a b : Code}
       → Leads s vs a s₁ vs₁
       → Leads s₁ vs₁ b s₂ vs₂
       → Leads s vs (a then b) s₂ vs₂
-  leads_then {s} {s₁} {s₂} {vs} {vs₁} {vs₂} {a} {b} first second = record { goes = joined }
+  leads_then {s} {s₁} {s₂} {vs} {vs₁} {vs₂} {a} {b} first second = record { goes = joined; keeps = second.keeps ∙ first.keeps }
     where
       go : (rest : Code) (fuel : ℕ) {o : Outcome} → Goes h m fuel o s₁ vs₁ (b then rest)
           → Goes h m fuel o s₂ vs₂ rest
@@ -63,6 +66,30 @@ mod _ (h : Host) (m : Module) where
       → Leads s vs code t' ws'
   leads_as {s} {vs = vs} {code = code} same_state same_stack it =
       subst (λ t. Leads s vs code t _) same_state (subst (λ ws. Leads s vs code _ ws) same_stack it)
+
+  -- As `Leads`, for code that may call an import: the host's history may grow.
+  pub record Passes (s : State) (vs : Stack) (code : Code) (s' : State) (vs' : Stack) : Type 0 where
+    pub goes : (rest : Code) (fuel : ℕ) → Goes h m fuel (run h m fuel s vs (code then rest)) s' vs' rest
+
+  pub passes : {s s' : State} {vs vs' : Stack} {code : Code} → Leads s vs code s' vs' → Passes s vs code s' vs'
+  passes it = record { goes = it.goes }
+
+  pub passes_then : {s s₁ s₂ : State} {vs vs₁ vs₂ : Stack} {a b : Code}
+      → Passes s vs a s₁ vs₁
+      → Passes s₁ vs₁ b s₂ vs₂
+      → Passes s vs (a then b) s₂ vs₂
+  passes_then {s} {s₁} {s₂} {vs} {vs₁} {vs₂} {a} {b} first second = record { goes = joined }
+    where
+      go : (rest : Code) (fuel : ℕ) {o : Outcome} → Goes h m fuel o s₁ vs₁ (b then rest)
+          → Goes h m fuel o s₂ vs₂ rest
+      go rest fuel (inl spent) = inl spent
+      go rest fuel (inr (more, within, is)) =
+          subst (λ o. Goes h m fuel o s₂ vs₂ rest) (sym is) (goes_within within (second.goes rest more))
+
+      joined : (rest : Code) (fuel : ℕ) → Goes h m fuel (run h m fuel s vs ((a then b) then rest)) s₂ vs₂ rest
+      joined rest fuel =
+          subst (λ code. Goes h m fuel (run h m fuel s vs code) s₂ vs₂ rest) (sym (then-then a b rest))
+            (go rest fuel (first.goes (b then rest) fuel))
 
   -- ---- Instructions with a body
 
@@ -163,7 +190,7 @@ mod _ (h : Host) (m : Module) where
       → Leads s [] body s' inner
       → Leads s vs (W.block (giving results) body ⨾ done) s' (inner ++ vs)
   unfolding run perform after_label
-  leads_block {s} {s'} {vs} {inner} {results} {body} it = record { goes = block_goes it }
+  leads_block {s} {s'} {vs} {inner} {results} {body} it = record { goes = block_goes it; keeps = it.keeps }
 
   if_goes : {s s' : State} {vs inner : Stack} {c : ℕ} {results : List ValueTy} {yes no : Code}
       → Leads s [] (cond (eqb c 0) no yes) s' inner
@@ -195,7 +222,7 @@ mod _ (h : Host) (m : Module) where
       → Leads s [] (cond (eqb c 0) no yes) s' inner
       → Leads s (i32_of c ∷ vs) (W.if (giving results) yes no ⨾ done) s' (inner ++ vs)
   unfolding run perform after_label
-  leads_if {s} {s'} {vs} {inner} {c} {results} {yes} {no} it = record { goes = if_goes it }
+  leads_if {s} {s'} {vs} {inner} {c} {results} {yes} {no} it = record { goes = if_goes it; keeps = it.keeps }
 
   -- ---- Code that ends in a branch
 
@@ -205,10 +232,11 @@ mod _ (h : Host) (m : Module) where
     pub goes : (rest : Code) (fuel : ℕ)
         → Spent (run h m fuel s vs (code then rest))
           ⊎ (run h m fuel s vs (code then rest) ≡ branching depth s' vs')
+    pub keeps : s'.store.history ≡ s.store.history
 
   pub exits_br : {s : State} {vs : Stack} (depth : ℕ) → Exits s vs (W.br depth ⨾ done) depth s vs
   unfolding compute perform run
-  exits_br {s} {vs} depth = record { goes = by_fuel }
+  exits_br {s} {vs} depth = record { goes = by_fuel; keeps = refl }
     where
       by_fuel : (rest : Code) (fuel : ℕ)
           → Spent (run h m fuel s vs (W.br depth ⨾ rest))
@@ -221,7 +249,7 @@ mod _ (h : Host) (m : Module) where
   pub exits_br_if : {s : State} {vs : Stack} {c : ℕ} (depth : ℕ) → eqb c 0 ≡ false
       → Exits s (i32_of c ∷ vs) (W.br_if depth ⨾ done) depth s vs
   unfolding compute perform run
-  exits_br_if {s} {vs} {c} depth taken = record { goes = by_fuel }
+  exits_br_if {s} {vs} {c} depth taken = record { goes = by_fuel; keeps = refl }
     where
       by_fuel : (rest : Code) (fuel : ℕ)
           → Spent (run h m fuel s (i32_of c ∷ vs) (W.br_if depth ⨾ rest))
@@ -234,7 +262,7 @@ mod _ (h : Host) (m : Module) where
   pub leads_br_if : {s : State} {vs : Stack} {c : ℕ} (depth : ℕ) → eqb c 0 ≡ true
       → Leads s (i32_of c ∷ vs) (W.br_if depth ⨾ done) s vs
   unfolding compute perform run
-  leads_br_if {s} {vs} {c} depth kept = record { goes = by_fuel }
+  leads_br_if {s} {vs} {c} depth kept = record { goes = by_fuel; keeps = refl }
     where
       by_fuel : (rest : Code) (fuel : ℕ) → Goes h m fuel (run h m fuel s (i32_of c ∷ vs) (W.br_if depth ⨾ rest)) s vs rest
       by_fuel rest zero = inl (_, refl)
@@ -245,7 +273,7 @@ mod _ (h : Host) (m : Module) where
       → Leads s vs a s₁ vs₁
       → Exits s₁ vs₁ b depth s' vs'
       → Exits s vs (a then b) depth s' vs'
-  exits_after {s} {s₁} {s'} {vs} {vs₁} {vs'} {a} {b} {depth} first second = record { goes = joined }
+  exits_after {s} {s₁} {s'} {vs} {vs₁} {vs'} {a} {b} {depth} first second = record { goes = joined; keeps = second.keeps ∙ first.keeps }
     where
       go : (rest : Code) (fuel : ℕ) (o : Outcome) → Goes h m fuel o s₁ vs₁ (b then rest)
           → Spent (o) ⊎ (o ≡ branching depth s' vs')
@@ -268,7 +296,7 @@ mod _ (h : Host) (m : Module) where
 
   pub exits_before : {s s' : State} {vs vs' : Stack} {a b : Code} {depth : ℕ}
       → Exits s vs a depth s' vs' → Exits s vs (a then b) depth s' vs'
-  exits_before {s} {s'} {vs} {vs'} {a} {b} {depth} it = record { goes = by_fuel }
+  exits_before {s} {s'} {vs} {vs'} {a} {b} {depth} it = record { goes = by_fuel; keeps = it.keeps }
     where
       by_fuel : (rest : Code) (fuel : ℕ)
           → Spent (run h m fuel s vs ((a then b) then rest))
@@ -325,10 +353,10 @@ mod _ (h : Host) (m : Module) where
         by_end (inr is) (inr ends) = inr (rw is ends)
 
     -- A loop that ends so, in a block of its own: what the backend's loops look like.
-    pub leads_ending : (s s' : State) → Ends s s' → {vs : Stack}
+    pub leads_ending : (s s' : State) → Ends s s' → s'.store.history ≡ s.store.history → {vs : Stack}
         → Leads s vs (W.block W.plain (W.loop W.plain body ⨾ done) ⨾ done) s' vs
     unfolding run perform after_label
-    leads_ending s s' ends {vs} = record { goes = by_fuel }
+    leads_ending s s' ends kept {vs} = record { goes = by_fuel; keeps = kept }
       where
         inner : (fuel : ℕ)
             → Spent (run h m fuel s [] (W.loop W.plain body ⨾ done))
@@ -369,18 +397,20 @@ mod _ (h : Host) (m : Module) where
         pub state : State
         pub final : Final state
         pub ends : Ends s state
+        pub kept : state.store.history ≡ s.store.history
 
       pub loops : (n : ℕ) (s : State) → Inv n s → Looped s
       loops zero s inv =
-          let o = out s inv in record { state = o.0; final = o.2; ends = loop_out s o.0 o.1 }
+          let o = out s inv in record { state = o.0; final = o.2; ends = loop_out s o.0 o.1; kept = o.1.keeps }
       loops (suc k) s inv =
           let step = again k s inv in
           let later = loops k step.0 step.2 in
-          record { state = later.state; final = later.final; ends = loop_again s step.0 later.state step.1 later.ends }
+          record { state = later.state; final = later.final; ends = loop_again s step.0 later.state step.1 later.ends;
+            kept = later.kept ∙ step.1.keeps }
 
       pub leads_loop : (n : ℕ) (s : State) (inv : Inv n s) {vs : Stack}
           → Leads s vs (W.block W.plain (W.loop W.plain body ⨾ done) ⨾ done) (loops n s inv).state vs
-      leads_loop n s inv {vs} = leads_ending s (loops n s inv).state (loops n s inv).ends {vs = vs}
+      leads_loop n s inv {vs} = leads_ending s (loops n s inv).state (loops n s inv).ends (loops n s inv).kept {vs = vs}
 
     -- As above, but a round may also branch out of the label around the loop, with `Final`.
     mod _ (Inv : ℕ → State → Type 0) (Final : State → Type 0)
@@ -391,17 +421,19 @@ mod _ (h : Host) (m : Module) where
         pub state : State
         pub final : Final state
         pub ends : Ends s state
+        pub kept : state.store.history ≡ s.store.history
 
       pub stops : (n : ℕ) (s : State) → Inv n s → Stopped s
       stops zero s inv =
-          let o = out s inv in record { state = o.0; final = o.2; ends = loop_out s o.0 o.1 }
+          let o = out s inv in record { state = o.0; final = o.2; ends = loop_out s o.0 o.1; kept = o.1.keeps }
       stops (suc k) s inv = elim (step k s inv) [
         | inl next ↦
             let later = stops k next.0 next.2 in
-            record { state = later.state; final = later.final; ends = loop_again s next.0 later.state next.1 later.ends }
-        | inr o ↦ record { state = o.0; final = o.2; ends = loop_out s o.0 o.1 }
+            record { state = later.state; final = later.final; ends = loop_again s next.0 later.state next.1 later.ends;
+              kept = later.kept ∙ next.1.keeps }
+        | inr o ↦ record { state = o.0; final = o.2; ends = loop_out s o.0 o.1; kept = o.1.keeps }
       ]
 
       pub leads_stopping : (n : ℕ) (s : State) (inv : Inv n s) {vs : Stack}
           → Leads s vs (W.block W.plain (W.loop W.plain body ⨾ done) ⨾ done) (stops n s inv).state vs
-      leads_stopping n s inv {vs} = leads_ending s (stops n s inv).state (stops n s inv).ends {vs = vs}
+      leads_stopping n s inv {vs} = leads_ending s (stops n s inv).state (stops n s inv).ends (stops n s inv).kept {vs = vs}
