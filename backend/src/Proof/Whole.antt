@@ -42,6 +42,7 @@ from WasmBackend.Proof.Indirect use tabled_here
 from Wasm.Step use entry_in
 from WasmBackend.Proof.WordCode use Helps
 use WasmBackend.Proof.Functions as F
+use WasmBackend.Proof.Specials as S
 from WasmBackend.Proof.Answering use Answered, Ends, answers_at
 from RattleDenotation.Program use enter
 from WasmBackend.Bodies use function_code
@@ -243,6 +244,21 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     RestHere =
         F.Rest h m helps stops x86_64 setting image places 0 stack_bottom low_limit (omega only)
           (omega only) stack_low (omega only) static_address has_tables fits_here is_for_x86 refl []
+
+    -- What a function's frame still assumes (`Specials.Assumed`).
+    abbrev pub AssumedHere : WasmBackend.Proof.Frame.Activation → ℕ → ℕ → Concrete → Type 1
+    AssumedHere =
+        S.Assumed h m helps stops x86_64 setting image places 0 stack_bottom low_limit (omega only)
+          (omega only) stack_low (omega only) static_address has_tables fits_here is_for_x86 refl []
+
+    pub rest_here : ((this : WasmBackend.Proof.Frame.Activation) (t depth : ℕ) (result : Concrete)
+          → AssumedHere this t depth result)
+        → (this : WasmBackend.Proof.Frame.Activation) (t depth : ℕ) (result : Concrete)
+        → RestHere this t depth result
+    rest_here assumed this t depth result =
+        S.rest_from h m helps stops x86_64 setting image places 0 stack_bottom low_limit (omega only)
+          (omega only) stack_low (omega only) static_address has_tables fits_here is_for_x86 refl []
+          this t depth result (assumed this t depth result)
 
     mod _ (rest : (this : WasmBackend.Proof.Frame.Activation) (t depth : ℕ) (result : Concrete)
             → RestHere this t depth result)
