@@ -91,8 +91,8 @@ before. Median of 5 runs through `heavy mid 2` (load 2.5–4.8), with the small 
 | mandel | 3.577 | **4.016** | 9.736 | **10.16** | 24 of 229 |
 | trees | 3.885 | **4.316** | 5.171 | **5.395** | – |
 
-No change beyond noise: the hot functions (`steps`, `fib`, the loops) still fall back, because each
-has a statement that 1a leaves to memory (calls, or the special assignments of checked arithmetic).
+No change beyond noise: the hot functions (`steps`, `fib`, the loops) still fall back, most likely because each
+has a statement that 1a leaves to memory (calls, or special assignments such as checked arithmetic; not yet confirmed per function).
 Stage 1b, which lets every function keep its homes, is what should move these. Raw:
 `bench/times/promote-1a.tsv`.
 
