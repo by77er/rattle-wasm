@@ -26,6 +26,16 @@ from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from RattleFunction.Agreement use Agree, IsWellFormed, MayBecome, block_is, has_byte, is_own, is_private, is_real, own_part
+from RattleFunction.Processor use Setting
+from RattleFunction.Proofs.Blocks use any_at, any_found
+from WasmBackend.Proof.Convention use Shown
+from WasmBackend.Proof.Exposed use ExposedAreReal, IsPlaced
+from WasmBackend.Proof.Frame use Activation, Described, is_readable_in
+from WasmBackend.Proof.Host use Fresh
+from Wasm.Memory use page_size
+use Wasm.Memory as WM
+from Wasm.Step use Store
 
 -- ---- Results that are not `impossible`
 
@@ -269,3 +279,107 @@ mod _ (m : Memory) (p : Pointer) (size ns moved : ℕ) where
                   λ i inside. c_is i inside
                     ∙ loaded_at l.0 id old points_m loaded i) in
               rw (mapped_is) (rw (stored_is) (inr (_, refl, spec)))
+
+-- ---- MIR's memory and bytes after the host moves the pages
+
+get_before_last : {A : Type 0} (list : List A) (new : A) (other : ℕ)
+    → ¬ (other ≡ length list)
+    → get_elem? (list ++ [ new ]) other ≡ get_elem? list other
+get_before_last [] _ zero differs = absurd (differs refl)
+get_before_last [] _ (suc _) _ = refl
+get_before_last (_ ∷ _) _ zero _ = refl
+get_before_last (_ ∷ rest) new (suc other) differs =
+    get_before_last rest new other λ same. differs (ap suc same)
+
+get_past : {A : Type 0} (list : List A) (k : ℕ) → length list ≤ k → get_elem? list k ≡ none
+get_past [] _ _ = refl
+get_past (_ ∷ _) zero never = absurd (omega only never)
+get_past (_ ∷ rest) (suc k) le = get_past rest k (omega only le)
+
+get_inside : {A : Type 0} (list : List A) (k : ℕ) (x : A) → get_elem? list k ≡ some x → k < length list
+get_inside [] _ x found = absurd (cc only found)
+get_inside (_ ∷ _) zero _ _ = omega
+get_inside (_ ∷ rest) (suc k) x found = omega only (get_inside rest k x found)
+
+mod _ (this : Activation) {memory : Memory} {bytes : ℕ → ℕ} {store : Store}
+    (shown : Shown this.setting this.image this.places memory bytes store)
+    (real : ExposedAreReal memory)
+    (p : Pointer) (size ns moved : ℕ) (id : BlockId) (old : Block) (c : ℕ → Byte)
+    (points : PointsInto memory p size (id, old))
+    (received : WM.Memory) (fresh : Fresh store.memory received moved ns) where
+  abbrev pub old_end : ℕ
+  old_end = store.memory.pages * page_size
+
+  abbrev pub freed : Block
+  freed = freed_block old p size
+
+  abbrev pub nb : Block
+  nb = new_block pages (range moved ns) c
+
+  abbrev pub later : Memory
+  later = set memory id freed ++ [ nb ]
+
+  pub byte_low : (k : BlockId) (b : Block) (a : ℕ) → get_elem? memory k ≡ some b → has_byte a b ≡ true
+      → a < old_end
+  byte_low k b a found has =
+      shown.readable a (grind_qf only (any_at (has_byte a) memory k b found has))
+
+  pub address_low : (k : BlockId) (b : Block) (a : ℕ) → get_elem? memory k ≡ some b
+      → has_address b a ≡ true → a < old_end
+  address_low k b a found has =
+      let placed = (real k b found).1 in
+      byte_low k b a found (grind_qf only (has, placed (grind_qf only has)))
+
+  pub new_high : (a : ℕ) → in_range (range moved ns) a ≡ true → old_end ≤ a
+  new_high a inside =
+      let low : moved ≤ a = grind_qf only inside in
+      omega only (fresh.past, low)
+
+  length_later : length (set memory id freed) ≡ length memory
+  length_later = length_set memory id freed
+
+  pub freed_later : get_elem? later id ≡ some freed
+  freed_later =
+      get_before_last (set memory id freed) nb id
+        (λ same. absurd (omega only (get_inside memory id old points.1, same, length_later)))
+      ∙ get_set_same memory id old freed points.1
+
+  pub nb_later : get_elem? later (length memory) ≡ some nb
+  nb_later = ap (get_elem? later) (sym length_later) ∙ get_last (set memory id freed) nb
+
+  pub kept_later : (k : BlockId) (b : Block) → get_elem? memory k ≡ some b → ¬ (k ≡ id)
+      → get_elem? later k ≡ some b
+  kept_later k b found differs =
+      get_before_last (set memory id freed) nb k
+        (λ same. absurd (omega only (get_inside memory k b found, same, length_later)))
+      ∙ get_set_other memory id k freed differs ∙ found
+
+  pub later_found : (k : BlockId) (b : Block) → get_elem? later k ≡ some b
+      → ((k ≡ length memory) × (b ≡ nb)) ⊎ (((k ≡ id) × (b ≡ freed)) ⊎ (get_elem? memory k ≡ some b))
+  later_found k b found =
+      by_test (eqb k (length memory))
+        (λ yes.
+          let is : k ≡ length memory = grind_qf only yes in
+          inl (is, some-injective _ _ (sym found ∙ ap (get_elem? later) is ∙ nb_later)))
+        λ no.
+          let before : get_elem? (set memory id freed) k ≡ some b =
+            sym (get_before_last (set memory id freed) nb k
+              (λ same. absurd (grind_qf only (no, same ∙ length_later)))) ∙ found in
+          inr (set_found memory id k freed b before)
+
+  -- A block of MIR's after, with an address: the new one, or one it had, with the same bytes.
+  pub later_address : (k : BlockId) (b : Block) (a : ℕ) → get_elem? later k ≡ some b
+      → has_address b a ≡ true
+      → ((k ≡ length memory) × (b ≡ nb) × (in_range (range moved ns) a ≡ true))
+        ⊎ ((b0 : Block) × (get_elem? memory k ≡ some b0) × (has_address b0 a ≡ true)
+          × (b.contents ≡ b0.contents) × (b.writable ≡ b0.writable) × (b.addresses ≡ b0.addresses)
+          × (b.kind ≡ b0.kind) × (b.exposed ≡ b0.exposed))
+  later_address k b a found has = elim (later_found k b found) [
+    | inl (is, is_nb) ↦ inl (is, is_nb, grind_qf only (rw is_nb at has))
+    | inr (inl (is, is_freed)) ↦
+        inr (old, ap (get_elem? memory) is ∙ points.1, grind_qf only (rw is_freed at has),
+          ap (λ (x : Block). x.contents) is_freed, ap (λ (x : Block). x.writable) is_freed,
+          ap (λ (x : Block). x.addresses) is_freed, ap (λ (x : Block). x.kind) is_freed,
+          ap (λ (x : Block). x.exposed) is_freed)
+    | inr (inr was) ↦ inr (b, was, has, refl, refl, refl, refl, refl)
+  ]
