@@ -1,0 +1,158 @@
+-- A system call: the code passes the host its number and its first six words, widened with zeros
+-- as Rattle's x86-64 backend passes them, and keeps the host's answer. The host answers as its
+-- contract says (`Host.HostContract`): what MIR's request may get, and the bytes that its reply
+-- writes, which are the bytes that MIR's reply writes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌/◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Machine use bit
+from Rattle.x64_refinement.specs.Convention use Holds, type_of, word_bytes
+from Rattle.x64_refinement.specs.Internal.Frame use a_bool, an_int
+from Rattle.x64_refinement.specs.Lemmas.Values use holds_int, own_layout, represents_of_holds
+from RattleFunction.Agreement use Encodes
+from RattleIntegers.Integer use modulo, pos, ℤ
+from RattleIntegers.Proofs.Modulo use modulo-lt
+from RattleLanguage.Syntax use IntTy, Ty, non_null, raw_pointer
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Types use Concrete, Declarations, scalar
+from RattleLanguage.Value use Provenance, Value, aggregate, bool, int, ptr, to_bits, width
+from RattleLanguage.Layout use layout_of
+from RattleLanguage.Layout.Scalars use scalar_layout
+from Rattle.x64_refinement.specs.Lemmas.Values use on_x86
+from RattleMemory.Memory use Memory
+from RattleMiniProof.Objects.Claims use IsOf
+from RattleMiniProof.Objects.Typing use encoding_of
+use WasmBackend.Bodies as B
+from WasmBackend.Proof.Host use word_of
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The words
+
+-- What the code keeps of a word, by `call_modulus`.
+abbrev pub narrowed : Option ℕ → ℕ → ℕ
+narrowed none word = word
+narrowed (some modulus) word = word % modulus
+
+bit_is : (b : Bool) → bit b ≡ cond b 1 0
+bit_is true = refl
+bit_is false = refl
+
+-- An integer's word, kept as `call_modulus` keeps it, is its bits.
+int_word : (ty : IntTy) (n : ℤ) (modulus : Option ℕ) (word : ℕ)
+    → B.call_modulus (scalar (Ty.int ty)) ≡ some modulus
+    → word < 2 ^ 64
+    → word % 256 ^ (width ty / 8) ≡ to_bits ty n % 256 ^ (width ty / 8)
+    → narrowed modulus word ≡ to_bits ty n
+int_word IntTy.u8 n _ word found _ same =
+    rw (← some-injective _ _ found) (omega only (same, modulo-lt (2 ^ 8) omega n))
+int_word IntTy.i8 n _ word found _ same =
+    rw (← some-injective _ _ found) (omega only (same, modulo-lt (2 ^ 8) omega n))
+int_word IntTy.u16 n _ word found _ same =
+    rw (← some-injective _ _ found) (omega only (same, modulo-lt (2 ^ 16) omega n))
+int_word IntTy.i16 n _ word found _ same =
+    rw (← some-injective _ _ found) (omega only (same, modulo-lt (2 ^ 16) omega n))
+int_word IntTy.u32 n _ word found _ same =
+    rw (← some-injective _ _ found) (omega only (same, modulo-lt (2 ^ 32) omega n))
+int_word IntTy.i32 n _ word found _ same =
+    rw (← some-injective _ _ found) (omega only (same, modulo-lt (2 ^ 32) omega n))
+int_word IntTy.u64 n _ word found small same =
+    rw (← some-injective _ _ found) (omega only (small, same, modulo-lt (2 ^ 64) omega n))
+int_word IntTy.i64 n _ word found small same =
+    rw (← some-injective _ _ found) (omega only (small, same, modulo-lt (2 ^ 64) omega n))
+int_word _ _ _ _ found _ _ = absurd (cc only found)
+
+mod _ (declarations : Declarations) (is_for_x86 : declarations.target ≡ x86_64)
+    (Describes : Provenance → Type 0) (memory : Memory) where
+  abbrev HoldsHere : Value → (ℕ → ℕ) → Type 0
+  HoldsHere = Holds declarations (Encodes Describes memory)
+
+  -- The layout that a held value's own type has.
+  layout_here : (ty : Ty) (v : Value) (word : ℕ)
+      → type_of v ≡ scalar ty
+      → (holds : HoldsHere v (word_bytes word))
+      → scalar_layout x86_64 ty ≡ some holds.layout
+  layout_here ty v word is holds =
+      sym (on_x86 declarations is_for_x86 Describes memory ty) ∙ ap (layout_of declarations) (sym is)
+      ∙ holds.has_layout
+
+  bool_word : (v : Value) (word : ℕ)
+      → type_of v ≡ scalar Ty.bool
+      → word < 2 ^ 64
+      → HoldsHere v (word_bytes word)
+      → word_of v ≡ some (word % 2 ^ 8)
+  bool_word (bool b) word _ small holds =
+      let same : word % 2 ^ 8 ≡ bit b =
+        represents_of_holds declarations is_for_x86 Describes memory word (bool b) a_bool refl small
+          holds in
+      ap some (sym (bit_is b) ∙ sym same)
+  bool_word (aggregate c variant fields) word is _ holds =
+      absurd (cc only (layout_here Ty.bool _ word is holds, holds.encodes))
+  bool_word _ _ never _ _ = absurd (cc only never)
+
+  int_value : (ty : IntTy) (v : Value) (modulus : Option ℕ) (word : ℕ)
+      → B.call_modulus (scalar (Ty.int ty)) ≡ some modulus
+      → type_of v ≡ scalar (Ty.int ty)
+      → word < 2 ^ 64
+      → HoldsHere v (word_bytes word)
+      → word_of v ≡ some (narrowed modulus word)
+  int_value ty (int other n) modulus word found is_int small holds =
+      let same : other ≡ ty = cc only is_int in
+      let held = subst (λ t. HoldsHere (int t n) (word_bytes word)) same holds in
+      let (_, low) = (holds_int declarations is_for_x86 Describes memory ty n word).0 held in
+      ap some (ap (λ t. to_bits t n) same ∙ sym (int_word ty n modulus word found small low))
+  int_value ty (aggregate c variant fields) _ word _ is _ holds =
+      absurd (cc only (layout_here (Ty.int ty) _ word is holds, holds.encodes))
+  int_value _ _ _ _ _ never _ _ = absurd (cc only never)
+
+  pointer_value : (v : Value) (word : ℕ)
+      → type_of v ≡ scalar raw_pointer
+      → word < 2 ^ 64
+      → HoldsHere v (word_bytes word)
+      → word_of v ≡ some word
+  pointer_value (ptr pointer) word _ small holds =
+      let (_, same, _) =
+        represents_of_holds declarations is_for_x86 Describes memory word (ptr pointer)
+          (an_int IntTy.u64) refl small holds in
+      ap some (omega only (same, small))
+  pointer_value (aggregate c variant fields) word is _ holds =
+      absurd (cc only (layout_here raw_pointer _ word is holds, holds.encodes))
+  pointer_value _ _ never _ _ = absurd (cc only never)
+
+  -- No value's own type is a pointer that isn't null.
+  never_non_null : (v : Value) (word : ℕ)
+      → type_of v ≡ scalar non_null
+      → HoldsHere v (word_bytes word)
+      → ⊥
+  never_non_null (aggregate c variant fields) word is holds =
+      absurd (cc only (layout_here non_null _ word is holds, holds.encodes))
+  never_non_null _ _ never _ = absurd (cc only never)
+
+  -- The word that the code keeps for an operand of type `own` is the operand's `word_of`.
+  pub kept_word : (own : Concrete) (v : Value) (modulus : Option ℕ) (word : ℕ)
+      → B.call_modulus own ≡ some modulus
+      → IsOf declarations v own
+      → word < 2 ^ 64
+      → HoldsHere v (word_bytes word)
+      → word_of v ≡ some (narrowed modulus word)
+  kept_word own v modulus word found is_typed small holds =
+      let (layout, bytes, has_layout, encodes) = encoding_of declarations v own is_typed in
+      let (_, _, _, _, kind) = own_layout declarations own layout 0 v bytes has_layout encodes in
+      by_type own found kind
+    where
+      by_type : (ty : Concrete) → B.call_modulus ty ≡ some modulus
+          → (type_of v ≡ ty) ⊎ ((type_of v ≡ scalar raw_pointer) × (ty ≡ scalar non_null))
+          → word_of v ≡ some (narrowed modulus word)
+      by_type (scalar Ty.bool) found (inl same) =
+          rw (← some-injective _ _ found) (bool_word v word same small holds)
+      by_type (scalar (Ty.int ty)) found (inl same) = int_value ty v modulus word found same small holds
+      by_type (scalar raw_pointer) found (inl same) =
+          rw (← some-injective _ _ found) (pointer_value v word same small holds)
+      by_type (scalar non_null) found (inr (same, _)) =
+          rw (← some-injective _ _ found) (pointer_value v word same small holds)
+      by_type (scalar non_null) _ (inl same) = absurd (never_non_null v word same holds)
+      by_type (scalar Ty.usize) _ (inl same) = absurd (cc only (layout_here Ty.usize v word same holds))
+      by_type (scalar Ty.isize) _ (inl same) = absurd (cc only (layout_here Ty.isize v word same holds))
+      by_type _ _ (inr (_, is_non_null)) = absurd (cc only is_non_null)
+      by_type _ never _ = absurd (cc only never)
