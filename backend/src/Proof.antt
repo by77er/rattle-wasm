@@ -32,3 +32,4 @@ pub mod CallSite
 pub mod Entering
 pub mod Receiving
 pub mod Prologue
+pub mod Functions

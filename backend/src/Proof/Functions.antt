@@ -1,0 +1,184 @@
+-- Each function of the module, against MIR's call: one more level of calls (`Answered`).
+--
+-- A function that could not be compiled stops the program as it starts, where MIR may run out of
+-- room for the frame. A compiled one runs its prologue (`Prologue`), its body (`Structure`), and
+-- hands back what MIR's call returns (`Returning`), or traps where MIR faults or aborts.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleDenotation.Operations use Call, Invocation, Op, for_frame, for_tables, reserve
+from RattleDenotation.Denotation use
+    aborting, can_start, check_result, context_of, goes_on, or_fault, reserving, returned_value, run_body,
+    run_function
+from RattleDenotation.Context use have_types
+from RattleDenotation.Denotation use Flow
+from native.List use get_elem?
+from RattleLanguage.Syntax use local_types
+from WasmBackend.Proof.Reaches use aborts-bind, faults-bind
+from RattleDenotation.Tables use builds_tables
+from RattleLanguage.Syntax use type_overflow
+from RattleTrees.Tree use ◌>>=◌
+from WasmBackend.Proof.Reaches use reaches-bind
+from std.Bool use Bool, cond, false, true
+from RattleDenotation.Program use enter
+from RattleFunction.Processor use Setting
+from RattleLanguage.Syntax use AbortKind, stack_overflow
+from RattleLanguage.Target use Target
+from RattleMemory.Memory use Memory
+from RattleMini.Item use Places
+from RattleTrees.Node use op, ◌⊕◌
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use Tree, root
+from Wasm.Interpreter use Host, Outcome, out_of_fuel, run, trapping
+from Wasm.Numbers use zero_of
+from Wasm.Step use Stack, State, Store
+use Wasm.Syntax as W
+from Wasm.Syntax use Code, Module, done, ◌then◌
+from WasmBackend.Bodies use overflows
+from WasmBackend.Bodies use stops as stopping_code
+from WasmBackend.Proof.Answering use Ends, answers_at
+use WasmBackend.Proof.Answering as A
+from WasmBackend.Proof.Convention use Entry
+from WasmBackend.Proof.Entering use Stops
+from WasmBackend.Proof.Reaches use Reaches, aborted
+from WasmCompiler.Correct use then-done
+from std.List use List, [], map, ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (h : Host) (wasm : Module) (stops : Stops h wasm) (target : Target) (setting : Setting)
+    (image : ℕ) (places : Places) where
+  abbrev pub mir_enter : Invocation → Tree (Op ⊕ Call) RattleLanguage.Value.Value
+  mir_enter = enter setting.program
+
+  -- MIR's call first reserves the callee's frame, whether the callee has MIR or not.
+  pub reserves_first : (i : Invocation)
+      → (next : Unit {0} → Tree (Op ⊕ Call) RattleLanguage.Value.Value)
+        × (root (mir_enter i) ≡ op (inl (reserve for_frame)) next)
+  reserves_first (Invocation.call callee arguments result) = by_function (setting.program.functions callee.id) refl
+    where
+      by_function : (found : _) → setting.program.functions callee.id ≡ found
+          → (next : Unit {0} → Tree (Op ⊕ Call) RattleLanguage.Value.Value)
+            × (root (mir_enter (Invocation.call callee arguments result)) ≡ op (inl (reserve for_frame)) next)
+      by_function (some f) is = rw is (_, root-node _)
+      by_function none is = rw is (_, root-node _)
+
+  -- So code that stops the program as it starts does what MIR may.
+  pub stops_at_start : (depth : ℕ) {i : Invocation} {memory : Memory} {store : Store} {params : List W.Value}
+      (entry : Entry setting image places i memory store params) (fuel : ℕ) (s : State)
+      → Ends setting image places (answers_at target mir_enter (suc depth) memory i) entry
+          (run h wasm fuel s [] (stopping_code overflows))
+  unfolding answers_at
+  stops_at_start depth {i} {memory} entry fuel s =
+      let (next, is_reserve) = reserves_first i in
+      let ran = subst (λ code. (run h wasm fuel s [] code ≡ out_of_fuel) ⊎ (run h wasm fuel s [] code ≡ trapping))
+          (then-done (stopping_code overflows)) (stops overflows done fuel s []) in
+      elim ran [
+        | inl spent ↦ rw spent A.runs_out
+        | inr trapped ↦
+            rw trapped (A.traps {later = memory} {kind = stack_overflow}
+              (Reaches.runs_out {next = next} is_reserve refl))
+      ]
+
+  -- ---- MIR's call, past its prologue
+
+  mod _ {answers : WasmBackend.Proof.Reaches.Answers} {callee : RattleLanguage.Value.Callee}
+      {arguments : List RattleLanguage.Value.Value} {result : RattleLanguage.Types.Concrete}
+      {f : RattleLanguage.Syntax.Function} {context : RattleDenotation.Context.Context}
+      (has_function : setting.program.functions callee.id ≡ some f)
+      (has_context : context_of setting.program.declarations f callee.generic_args ≡ some context)
+      (has_started : can_start context f ≡ true)
+      (has_result : check_result context f result ≡ some tt) where
+    -- What the function's run reaches, the call reaches.
+    pub lifts : {m m' : Memory} {e : WasmBackend.Proof.Reaches.End RattleLanguage.Value.Value}
+        → Reaches target answers m (run_function context f arguments) m' e
+        → Reaches target answers m (mir_enter (Invocation.call callee arguments result)) m' e
+    lifts {m} {m'} {e} it =
+        rw has_function (Reaches.reserves (root-node _) (by_tables (builds_tables f)))
+      where
+        past_context : Reaches target answers m
+            (or_fault (context_of setting.program.declarations f callee.generic_args) >>= λ c.
+              cond (goes_on c f arguments result)
+                (or_fault (check_result c f result) >>= λ _. run_function c f arguments)
+                (aborting type_overflow))
+            m' e
+        past_context =
+            rw has_context (reaches-bind _ (Reaches.ends (root-node _))
+              (rw has_started (rw has_result (reaches-bind _ (Reaches.ends (root-node _)) it))))
+
+        by_tables : (b : Bool) → Reaches target answers m
+            (reserving b for_tables
+              (or_fault (context_of setting.program.declarations f callee.generic_args) >>= λ c.
+                cond (goes_on c f arguments result)
+                  (or_fault (check_result c f result) >>= λ _. run_function c f arguments)
+                  (aborting type_overflow)))
+            m' e
+        by_tables true = Reaches.reserves (root-node _) past_context
+        by_tables false = past_context
+
+  -- When the result's type is not the one the call expects, MIR's call faults.
+  pub faults_unchecked : {answers : WasmBackend.Proof.Reaches.Answers} {callee : RattleLanguage.Value.Callee}
+      {arguments : List RattleLanguage.Value.Value} {result : RattleLanguage.Types.Concrete}
+      {f : RattleLanguage.Syntax.Function} {context : RattleDenotation.Context.Context} {m : Memory}
+      → setting.program.functions callee.id ≡ some f
+      → context_of setting.program.declarations f callee.generic_args ≡ some context
+      → can_start context f ≡ true
+      → check_result context f result ≡ none
+      → Reaches target answers m (mir_enter (Invocation.call callee arguments result)) m
+          WasmBackend.Proof.Reaches.faulted
+  faults_unchecked {answers} {callee} {arguments} {result} {f} {context} {m} has_function has_context
+        has_started unchecked =
+      rw has_function (Reaches.reserves (root-node _) (by_tables (builds_tables f)))
+    where
+      past_context : Reaches target answers m
+          (or_fault (context_of setting.program.declarations f callee.generic_args) >>= λ c.
+            cond (goes_on c f arguments result)
+              (or_fault (check_result c f result) >>= λ _. run_function c f arguments)
+              (aborting type_overflow))
+          m WasmBackend.Proof.Reaches.faulted
+      past_context =
+          rw has_context (reaches-bind _ (Reaches.ends (root-node _))
+            (rw has_started (rw unchecked (faults-bind _ (Reaches.faults (root-node _))))))
+
+      by_tables : (b : Bool) → Reaches target answers m
+          (reserving b for_tables
+            (or_fault (context_of setting.program.declarations f callee.generic_args) >>= λ c.
+              cond (goes_on c f arguments result)
+                (or_fault (check_result c f result) >>= λ _. run_function c f arguments)
+                (aborting type_overflow)))
+          m WasmBackend.Proof.Reaches.faulted
+      by_tables true = Reaches.reserves (root-node _) past_context
+      by_tables false = past_context
+
+  mod _ {answers : WasmBackend.Proof.Reaches.Answers} {arguments : List RattleLanguage.Value.Value}
+      {f : RattleLanguage.Syntax.Function} {context : RattleDenotation.Context.Context} where
+    -- Arguments of the wrong types fault.
+    pub faults_untyped : {m : Memory}
+        → have_types context arguments f.parameters ≡ false
+        → Reaches target answers m (run_function context f arguments) m WasmBackend.Proof.Reaches.faulted
+    faults_untyped typed = rw typed (faults-bind _ (Reaches.faults (root-node _)))
+
+    -- The run goes through the body.
+    pub through_body : {m middle m' : Memory} {flow : Flow}
+        {e : WasmBackend.Proof.Reaches.End RattleLanguage.Value.Value}
+        → have_types context arguments f.parameters ≡ true
+        → Reaches target answers m (run_body context (local_types f) f.body (get_elem? arguments)) middle
+            (WasmBackend.Proof.Reaches.returned flow)
+        → Reaches target answers middle (or_fault (returned_value context f.result flow)) m' e
+        → Reaches target answers m (run_function context f arguments) m' e
+    through_body typed body after =
+        rw typed (reaches-bind _ (Reaches.ends (root-node _)) (reaches-bind _ body after))
+
+    pub body_faults : {m m' : Memory}
+        → have_types context arguments f.parameters ≡ true
+        → Reaches target answers m (run_body context (local_types f) f.body (get_elem? arguments)) m'
+            WasmBackend.Proof.Reaches.faulted
+        → Reaches target answers m (run_function context f arguments) m' WasmBackend.Proof.Reaches.faulted
+    body_faults typed body = rw typed (reaches-bind _ (Reaches.ends (root-node _)) (faults-bind _ body))
+
+    pub body_aborts : {m m' : Memory} {kind : AbortKind}
+        → have_types context arguments f.parameters ≡ true
+        → Reaches target answers m (run_body context (local_types f) f.body (get_elem? arguments)) m'
+            (aborted kind)
+        → Reaches target answers m (run_function context f arguments) m' (aborted kind)
+    body_aborts typed body = rw typed (reaches-bind _ (Reaches.ends (root-node _)) (aborts-bind _ body))
