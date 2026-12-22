@@ -33,7 +33,7 @@ from std.Bool use Bool, cond, false, not, true, ◌||◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 from Rattle.assembler.specs.Lemmas.Bytes use stored_writes
-from Rattle.assembler.specs.Machine use bit
+from Rattle.assembler.specs.Machine use bit, bit_count
 from Rattle.x64_refinement.specs.Convention use Holds, word_bytes
 from Rattle.x64_refinement.specs.Internal.Value.Words use IsWordSized, Represents
 from Rattle.x64_refinement.specs.Lemmas.Values use holds_of_represents, word_bytes-stored
@@ -123,7 +123,7 @@ from RattleLanguage.Options use only_if
 from Rattle.x64_refinement.specs.Lemmas.Values use holds_unit
 from RattleDenotation.Context use has_type
 from RattleDenotation.Expressions use update
-from RattleLanguage.Value use byte, no_provenance, uninit, unit
+from RattleLanguage.Value use byte, float, maybe_nan, no_provenance, uninit, unit
 from native.List use get_elem?
 use RattleMini.Operands as Operands
 from RattleMiniProof.Control.Atomics.Spelling use Spells
@@ -996,6 +996,98 @@ mod _ {this : Activation} {h : Heap} (ty : Ty) (own : IntTy) (layout : Layout)
           new_v is_total is_low small has_old has_v
           (subst (λ o. fetched this.context op o v ≡ some new_v) same fetches))
         encodes_new
+
+-- ## Comparing words
+
+width_pow : (w : Width) → 2 ^ bit_count w ≡ 256 ^ byte_count w
+width_pow Bits8 = refl
+width_pow Bits16 = refl
+width_pow Bits32 = refl
+width_pow Bits64 = refl
+
+width_small : (w : Width) → 256 ^ byte_count w ≤ 2 ^ 64
+width_small Bits8 = omega
+width_small Bits16 = omega
+width_small Bits32 = omega
+width_small Bits64 = omega
+
+-- Extending a word keeps its low bits.
+signed_8 : (a : ℕ) → a < 256 → sign_extend 8 a % 2 ^ 8 ≡ a
+unfolding sign_extend
+signed_8 a small =
+    by_test (ltb (a % 256) 128)
+      (λ yes.
+        let done : a % 256 % 256 ≡ a = omega only small in
+        subst⁻¹ (λ b. cond b (a % 256) (a % 256 + (2 ^ 64 - 256)) % 256 ≡ a) yes done)
+      (λ no.
+        let done : (a % 256 + (2 ^ 64 - 256)) % 256 ≡ a = omega only small in
+        subst⁻¹ (λ b. cond b (a % 256) (a % 256 + (2 ^ 64 - 256)) % 256 ≡ a) no done)
+
+signed_16 : (a : ℕ) → a < 65536 → sign_extend 16 a % 2 ^ 16 ≡ a
+unfolding sign_extend
+signed_16 a small =
+    by_test (ltb (a % 65536) 32768)
+      (λ yes.
+        let done : a % 65536 % 65536 ≡ a = omega only small in
+        subst⁻¹ (λ b. cond b (a % 65536) (a % 65536 + (2 ^ 64 - 65536)) % 65536 ≡ a) yes done)
+      (λ no.
+        let done : (a % 65536 + (2 ^ 64 - 65536)) % 65536 ≡ a = omega only small in
+        subst⁻¹ (λ b. cond b (a % 65536) (a % 65536 + (2 ^ 64 - 65536)) % 65536 ≡ a) no done)
+
+signed_32 : (a : ℕ) → a < 4294967296 → sign_extend 32 a % 2 ^ 32 ≡ a
+unfolding sign_extend
+signed_32 a small =
+    by_test (ltb (a % 4294967296) 2147483648)
+      (λ yes.
+        let done : a % 4294967296 % 4294967296 ≡ a = omega only small in
+        subst⁻¹ (λ b. cond b (a % 4294967296) (a % 4294967296 + (2 ^ 64 - 4294967296)) % 4294967296 ≡ a) yes done)
+      (λ no.
+        let done : (a % 4294967296 + (2 ^ 64 - 4294967296)) % 4294967296 ≡ a = omega only small in
+        subst⁻¹ (λ b. cond b (a % 4294967296) (a % 4294967296 + (2 ^ 64 - 4294967296)) % 4294967296 ≡ a) no done)
+
+extend_low : (kind : Scalar) (a : ℕ) → a < 2 ^ bit_count (scalar_width kind)
+    → extend kind a % 2 ^ bit_count (scalar_width kind) ≡ a
+extend_low kind a small =
+    elim (scalar_width kind) as (λ w. a < 2 ^ bit_count w
+        → cond (is_narrow w)
+            (cond (has_sign kind) (sign_extend (bit_count w) a) (a % 2 ^ bit_count w)) a
+          % 2 ^ bit_count w ≡ a) [
+      | Bits64 ↦ λ is_small. omega only is_small
+      | Bits8 ↦ λ is_small. elim (has_sign kind) as (λ b.
+            cond b (sign_extend 8 a) (a % 2 ^ 8) % 2 ^ 8 ≡ a) [
+          | true ↦ signed_8 a is_small
+          | false ↦ omega only is_small
+        ]
+      | Bits16 ↦ λ is_small. elim (has_sign kind) as (λ b.
+            cond b (sign_extend 16 a) (a % 2 ^ 16) % 2 ^ 16 ≡ a) [
+          | true ↦ signed_16 a is_small
+          | false ↦ omega only is_small
+        ]
+      | Bits32 ↦ λ is_small. elim (has_sign kind) as (λ b.
+            cond b (sign_extend 32 a) (a % 2 ^ 32) % 2 ^ 32 ≡ a) [
+          | true ↦ signed_32 a is_small
+          | false ↦ omega only is_small
+        ]
+    ] small
+
+pub eqb_extend : (kind : Scalar) (a b : ℕ)
+    → a < 2 ^ bit_count (scalar_width kind) → b < 2 ^ bit_count (scalar_width kind)
+    → eqb a b ≡ eqb (extend kind a) (extend kind b)
+eqb_extend kind a b small_a small_b =
+    let low_a = extend_low kind a small_a in
+    let low_b = extend_low kind b small_b in
+    by_test (eqb a b)
+      (λ yes. let same : a ≡ b = grind_qf only yes in
+        rw (yes, same) (grind_qf))
+      (λ no. rw no (grind_qf only (no, low_a, low_b)))
+
+-- Two words that stand for one value are one word.
+pub represents_unique : {Public : Provenance → Type 0} (x y : ℕ) (v : Value) → IsSmall v
+    → Represents Public x v → Represents Public y v → x ≡ y
+represents_unique _ _ (bool _) _ first second = first ∙ sym second
+represents_unique _ _ (int _ _) _ first second = first.1 ∙ sym second.1
+represents_unique _ _ (ptr _) _ first second = first.1 ∙ sym second.1
+represents_unique _ _ _ never _ _ = absurd never
 
 -- ## Each atomic
 
