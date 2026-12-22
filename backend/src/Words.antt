@@ -131,6 +131,21 @@ unfoldable pub stores_of : (at : ℕ) → List W.Width → Code
 stores_of _ [] = done
 stores_of at (w ∷ ws) = stores_of (at + size_of w) ws then one (W.store W.i64 w at)
 
+-- Through the temporaries `t` and `t + 1`, the loads, then the stores.
+abbrev pub through_temporaries : (t : ℕ) (word_to word_from : Option Code) → List W.Width → Option Code
+through_temporaries t word_to word_from ws =
+    word_to >> some (one (W.local_set t)) >> word_from >> some (one (W.local_set (t + 1)))
+    >> some (loads_of t 0 ws then stores_of 0 ws)
+
+-- A small copy, from the code for its two addresses and for its two words. One piece needs only the
+-- addresses; more go through the temporaries.
+abbrev pub small_copy_code : (t : ℕ) (at_to at_from word_to word_from : Option Code) → List W.Width
+    → Option Code
+small_copy_code _ at_to at_from _ _ (w ∷ []) =
+    at_to >> at_from >> some (W.load W.i64 w W.unsigned 0 ⨾ W.store W.i64 w 0 ⨾ done)
+small_copy_code t _ _ word_to word_from [] = through_temporaries t word_to word_from []
+small_copy_code t _ _ word_to word_from (w ∷ v ∷ ws) = through_temporaries t word_to word_from (w ∷ v ∷ ws)
+
 -- With the count on the stack, and the two other operands in the temporaries `t` and `t + 1`: the
 -- bulk instruction, unless the count is 0.
 abbrev pub unless_none : (t : ℕ) → Instr → Code
@@ -198,8 +213,8 @@ mod _ (frame : Frame) where
   command_code _ (copy zero _ _) = some done
   command_code t (copy (suc size) to from) =
       cond (leb (suc size) small_copy)
-        (word_code to >> some (one (W.local_set t)) >> word_code from >> some (one (W.local_set (t + 1)))
-          >> some (loads_of t 0 (pieces (suc size) (suc size)) then stores_of 0 (pieces (suc size) (suc size))))
+        (small_copy_code t (address_code to) (address_code from) (word_code to) (word_code from)
+          (pieces (suc size) (suc size)))
         (address_code to >> address_code from
           >> some (W.const (i32_of (suc size % 2 ^ 32)) ⨾ W.memory_copy ⨾ done))
   command_code t (move_bytes to from count) =
