@@ -271,6 +271,14 @@ abbrev pub unless_promoted : List Promoted → Option Code → Option Code → O
 unless_promoted [] plain _ = plain
 unless_promoted _ _ promoted = promoted
 
+-- Code that needs every home in the frame, such as a call: the promoted homes go back to the
+-- frame before it and come back to their locals after it. Their locals must come before `temporary`.
+abbrev pub around : List Promoted → (temporary : ℕ) → Option Code → Option Code
+around [] _ code = code
+around (p ∷ rest) temporary code =
+    cond (indexed_below temporary (p ∷ rest))
+      (code >>= λ c. some (flush_code (p ∷ rest) then (c then fill_code (p ∷ rest)))) none
+
 mod _ (frame : Frame) where
   abbrev pub address_for : Item → ℕ
   address_for item = elim (frame.places item) [ some offset ↦ frame.image + offset | none ↦ 0 ]

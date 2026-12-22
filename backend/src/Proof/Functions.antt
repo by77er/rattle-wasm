@@ -59,7 +59,7 @@ from WasmBackend.Proof.Control use Follows, ran_out_seen
 from WasmBackend.Proof.Kept use Spends
 from WasmBackend.Proof.Frame use Activation, Scope, Stands, StandsIn, rights_in, the_frame
 from WasmBackend.Proof.Promoting use fill_runs, indexed_of, missing_zero, view_filled
-from WasmBackend.Proof.Returning use homes_readable
+from WasmBackend.Proof.Structure use homes_readable
 from WasmBackend.Words use Promoted, fill_code, indexed_below, inside_homes, temporaries, valid
 from WasmCompiler.Correct use then-then
 from RattleMiniProof.Invariant use Heap

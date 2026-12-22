@@ -44,7 +44,7 @@ from WasmBackend.Proof.Frame use
     scene_of, the_frame
 from WasmBackend.Proof.Passing use IsInside, pushes_passed_in, word_for, word_found
 from WasmBackend.Proof.Promoting use Readable, Writable, flush_runs, held_kept
-from WasmBackend.Proof.Structure use guarded_empty
+from WasmBackend.Proof.Structure use guarded_empty, homes_writable
 from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers, ends, faults, pauses
 from WasmBackend.Proof.Structure use Proves, cframe
 from WasmBackend.Proof.WordCode use Held, Helps, Shows, View, code_frame_in, held_in, view_in
@@ -201,44 +201,6 @@ mod _ (this : Activation) where
     writable = it.writable;
     has_bytes = λ a r. it.has_bytes a (grind_qf only r);
   }
-
-  -- The promoted homes are the frame's own bytes, which the code may write.
-  pub homes_writable : (h : Host) (m : Module) (helps : Helps h m) (promoted : List Promoted) {kept : List Promoted}
-      {scope : Scope this} {touched : List History.Access} {t : ℕ} {memory : Memory} {locals : Locals} {s : State}
-      (st : StandsP this kept scope touched t memory locals s)
-      → inside_homes this.plan.homes_end promoted ≡ true
-      → Writable h m (the_frame this) this.fits (rights_in this (record { memory = memory; touched = touched })) helps
-          promoted
-  unfolding inside_homes
-  homes_writable _ _ _ [] _ _ = tt
-  homes_writable h m helps (p ∷ rest) {touched = touched} {memory = memory} st ok =
-      let order = is_ordered this in
-      let deep : 64 + byte_count p.width ≤ p.depth = (leb-eq-true_iff _ _).0 (grind_qf only ok) in
-      let in_homes : p.depth ≤ this.plan.homes_end = (leb-eq-true_iff _ _).0 (grind_qf only ok) in
-      (frame_is_writable st.frame.is_laid_out st.well_formed (record { memory = memory; touched = touched }) refl
-          (frame_pointer this - p.depth) (byte_count p.width)
-          (inl (omega only (deep, in_homes, order.has_frame, order.has_plan)))
-          λ a low high. inl (inl (omega only (deep, in_homes, low, high, order.has_frame, order.has_plan))),
-        homes_writable h m helps rest st (grind_qf only ok))
-
-  -- And read.
-  pub homes_readable : (h : Host) (m : Module) (helps : Helps h m) (promoted : List Promoted) {kept : List Promoted}
-      {scope : Scope this} {touched : List History.Access} {t : ℕ} {memory : Memory} {locals : Locals} {s : State}
-      (st : StandsP this kept scope touched t memory locals s)
-      → inside_homes this.plan.homes_end promoted ≡ true
-      → Readable h m (the_frame this) this.fits (rights_in this (record { memory = memory; touched = touched })) helps
-          promoted
-  unfolding inside_homes
-  homes_readable _ _ _ [] _ _ = tt
-  homes_readable h m helps (p ∷ rest) {touched = touched} {memory = memory} st ok =
-      let order = is_ordered this in
-      let deep : 64 + byte_count p.width ≤ p.depth = (leb-eq-true_iff _ _).0 (grind_qf only ok) in
-      let in_homes : p.depth ≤ this.plan.homes_end = (leb-eq-true_iff _ _).0 (grind_qf only ok) in
-      (omega only (in_homes, order.has_frame, order.has_plan),
-        frame_is_readable st.frame.is_laid_out st.well_formed (record { memory = memory; touched = touched }) refl
-          (frame_pointer this - p.depth) (byte_count p.width)
-          λ a low high. inl (inl (omega only (deep, in_homes, low, high, order.has_frame, order.has_plan))),
-        homes_readable h m helps rest st (grind_qf only ok))
 
 mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation)
     (touched : List History.Access) (t : ℕ) (helps : Helps h wasm) (limit stack_limit : ℕ)
