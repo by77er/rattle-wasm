@@ -355,8 +355,19 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       code ← command_code frame temporary command
       some (code, at.0)
 
+    abbrev pub either : Option Code → (Unit {0} → Option Code) → Option Code
+    either (some code) _ = some code
+    either none other = other tt
+
+    -- A command with the promoted homes in their locals, if it has code so; else `around` its code
+    -- with every home in the frame, such as a copy of other than a word's width or a store through
+    -- a pointer.
+    abbrev pub command_or_around : Command → Option Code
+    command_or_around command = either (command_code frame temporary command)
+        λ _. around frame.promoted temporary (command_code (record frame { promoted = [] }) temporary command)
+
     abbrev pub simply : Statement → Option Code
-    simply statement = Simple.simple context plan frame.places statement >>= command_code frame temporary
+    simply statement = Simple.simple context plan frame.places statement >>= command_or_around
 
     abbrev pub call_statement : (to : ℕ) → FunctionRef → List Operand → (top : ℕ) → Option Code
     call_statement to name arguments top = do
@@ -458,10 +469,6 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       some (passed_code it then to_float from then float_change from into then from_float into
           then keep temporary home)
     special _ _ = none
-
-    abbrev pub either : Option Code → (Unit {0} → Option Code) → Option Code
-    either (some code) _ = some code
-    either none other = other tt
 
     -- `depth` counts the WebAssembly labels around the code, and `exits` has the depth of each of
     -- MIR's: a block's end or a loop's start.
