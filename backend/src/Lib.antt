@@ -5,4 +5,5 @@ pub mod Words
 pub mod Bodies
 pub mod Program
 pub mod Loading
+pub mod Sinking
 pub mod Proof

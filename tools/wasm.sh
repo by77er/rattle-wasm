@@ -22,8 +22,12 @@ step "MIR"
 # OPTIMIZE=1 runs Rattle's O3 passes over the whole program first (`listing optimize`: the MIR
 # optimizer, recursion into loops, folding loads of statics, pruning), and the backend compiles
 # what they give. `Proof.PlatformOptimized` then carries the claim of the crates as written over to
-# the module, given that the passes ensure what they say (its header names them).
+# the module, given that the passes ensure what they say (its header names them). The backend
+# then compiles the functions with their panics' values sunk into the branches that use them
+# (`WasmBackend.Sinking`, computed here), and `module_meets_claim_sunk` covers that too.
+indexed='with_inputs indices'
 if [ "${OPTIMIZE:-0}" = 1 ]; then
+  indexed='sunk_indices (with_inputs indices)'
   step "optimizing"
   mv whole.mir written.mir
   "$here/ext/tools/listing" optimize "$JOBS" < written.mir > whole.mir 2> optimize.log || { cat optimize.log >&2; exit 1; }
@@ -74,6 +78,7 @@ from RattleLanguage.Limits use CompilationConfig
 from RattleMini.Index use source_of
 from RattleMini.Source use Source
 from WasmBackend.Loading use with_inputs
+from WasmBackend.Sinking use sunk_indices
 
 abbrev pub limits : CompilationConfig
 limits = record { max_type_depth = $depth }
@@ -82,7 +87,7 @@ abbrev pub main : ℕ
 main = $main
 
 abbrev pub value : Source
-value = source_of limits (with_inputs indices) main
+value = source_of limits ($indexed) main
 END
 python3 - "$here" "$R" << 'END'
 import json, os, sys

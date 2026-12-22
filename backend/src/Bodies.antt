@@ -11,7 +11,7 @@
 -- caller's frame, as the bootstrap backend leaves them: the callee's frame is 16 bytes below that.
 
 from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌^◌
-from Rattle.assembler.specs.Instructions use Bits64
+from Rattle.assembler.specs.Instructions use Bits64, Bits8
 from Rattle.object.types use symbol-Runtime as Runtime
 from RattleDenotation.Context use Context, concrete
 from RattleDenotation.Denotation use context_of
@@ -652,19 +652,36 @@ unfoldable pub promoted_types : List Promoted → List ValueTy
 promoted_types [] = []
 promoted_types (p ∷ rest) = cond p.float (W.float W.f64) (int W.i64) ∷ promoted_types rest
 
-unfoldable pub candidates : (Local → Option Home) → (index local remaining : ℕ) → List Promoted → List Promoted
-candidates _ _ _ zero _ = []
-candidates home index local (suc remaining) seen = elim (home local) [
-  | none ↦ candidates home index (suc local) remaining seen
-  | some it ↦ elim (width_for it.size) [
-      | none ↦ candidates home index (suc local) remaining seen
-      | some w ↦
-          let p : Promoted = record { depth = it.depth; index = index; width = w; float = is_f64 it.type } in
-          cond (apart_all p seen)
-            (p ∷ candidates home (suc index) (suc local) remaining (p ∷ seen))
-            (candidates home index (suc local) remaining seen)
-    ]
+-- The parts of a home that can each have a local: the home, if it is a word's width; or, if `split`,
+-- for a home of 9 to 16 bytes, its first 8 bytes and the byte after them: the parts of a pair such as
+-- `(u64, bool)`, which checked arithmetic gives.
+abbrev pub home_slots : (split : Bool) → Home → List Promoted
+home_slots split it = elim (width_for it.size) [
+  | some w ↦ record { depth = it.depth; index = 0; width = w; float = is_f64 it.type } ∷ []
+  | none ↦ cond (split && leb 9 it.size && leb it.size 16)
+      (record { depth = it.depth; index = 0; width = Bits64; float = false }
+        ∷ record { depth = it.depth - 8; index = 0; width = Bits8; float = false } ∷ [])
+      []
 ]
+
+-- The parts of the homes of `remaining` locals from `local` on.
+unfoldable pub all_slots : (split : Bool) → (Local → Option Home) → (local remaining : ℕ) → List Promoted
+all_slots _ _ _ zero = []
+all_slots split home local (suc remaining) = elim (home local) [
+  | none ↦ all_slots split home (suc local) remaining
+  | some it ↦ home_slots split it ++ all_slots split home (suc local) remaining
+]
+
+-- The parts apart from those `seen` and from each other, numbered from `index` on.
+unfoldable pub number_apart : (index : ℕ) → List Promoted → (seen : List Promoted) → List Promoted
+number_apart _ [] _ = []
+number_apart index (p ∷ rest) seen =
+    let q : Promoted = record p { index = index } in
+    cond (apart_all q seen) (q ∷ number_apart (suc index) rest (q ∷ seen)) (number_apart index rest seen)
+
+abbrev pub candidates : (split : Bool) → (Local → Option Home) → (index local remaining : ℕ) → List Promoted
+    → List Promoted
+candidates split home index local remaining seen = number_apart index (all_slots split home local remaining) seen
 
 -- Whether a body is on its way to a trap: it is `unreachable` or an abort.
 abbrev pub is_cold : Body → Bool
@@ -823,11 +840,11 @@ keep_used used index (p ∷ rest) =
 -- statements once for many runs of an inner loop, so they may go around. Of the homes, only those
 -- that the innermost loops use are kept in locals: the others would cost at each `around` and gain
 -- little. (A choice of the compiler: the code is proved whichever it makes.)
-abbrev pub chosen_homes : Frame → (stack_limit : ℕ) → Context → Plan → (count locals : ℕ) → Body
+abbrev pub chosen_among : Frame → (stack_limit : ℕ) → Context → Plan → (count locals : ℕ) → Body → (split : Bool)
     → List Promoted
-chosen_homes frame stack_limit context plan count locals body =
+chosen_among frame stack_limit context plan count locals body split =
     let base = first_temporary count in
-    let found = candidates plan.home base 0 locals [] in
+    let found = candidates split plan.home base 0 locals [] in
     let with_found = record frame { promoted = found } in
     let temporary = base + length found in
     cond (not (loops_body body) || costly_body with_found stack_limit context plan temporary false body) []
@@ -839,6 +856,25 @@ abbrev pub promoted_for : Plan → (count : ℕ) → List Promoted → List Prom
 promoted_for plan count found =
     let base = first_temporary count in
     cond (valid found && inside_homes plan.homes_end found && indexed_below (base + length found) found) found []
+
+-- Whether the whole body has code with these promoted homes, and there are some.
+abbrev pub has_code_with : Frame → (stack_limit : ℕ) → Context → Plan → (count : ℕ) → Concrete → Body
+    → List Promoted → Bool
+has_code_with _ _ _ _ _ _ _ [] = false
+has_code_with frame stack_limit context plan count result body (p ∷ rest) =
+    elim (run_body (record frame { promoted = p ∷ rest }) stack_limit context plan
+        (first_temporary count + length (p ∷ rest)) result body plan.homes_end 0 []) [
+      | some _ ↦ true
+      | none ↦ false
+    ]
+
+-- Pairs split in two only if the whole body has code with them; else whole homes only.
+abbrev pub chosen_homes : Frame → (stack_limit : ℕ) → Context → Plan → (count locals : ℕ) → Concrete → Body
+    → List Promoted
+chosen_homes frame stack_limit context plan count locals result body =
+    let split = chosen_among frame stack_limit context plan count locals body true in
+    cond (has_code_with frame stack_limit context plan count result body (promoted_for plan count split)) split
+      (chosen_among frame stack_limit context plan count locals body false)
 
 -- The body with the promoted homes, if it has code with them; else with none.
 -- Its temporaries come after the promoted homes' locals, from `base + length promoted` on.
@@ -862,7 +898,8 @@ compiled_in frame stack_limit declarations context f = do
     let count = length f.parameters
     let base = first_temporary count
     chosen ← body_for frame stack_limit context plan base result f.body
-      (promoted_for plan count (chosen_homes frame stack_limit context plan count (length (local_types f)) f.body))
+      (promoted_for plan count
+        (chosen_homes frame stack_limit context plan count (length (local_types f)) result f.body))
     enter ← prologue frame stack_limit context plan (base + length chosen.0) count
     some (record {
       type = function_type count;

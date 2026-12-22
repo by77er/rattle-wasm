@@ -29,6 +29,11 @@
 -- `Applies limits old runs new`. `IsRecurredTo`, `IsFoldedTo` and `IsPrunedTo` are, at the level of
 -- programs, what the build's crates-level postconditions give, as that build's lemmas join them.
 --
+-- `module_meets_claim_sunk` adds a pass of this library's own (`IsSunkTo`, proved in `Proof.Sunk`):
+-- the build compiles the functions with each panic's value built only in the branch that reads it
+-- (`WasmBackend.Sinking`), sinking them itself from the optimized crates' indices, so it adds
+-- nothing to what is trusted.
+--
 -- What is trusted, then, is `ArePassed`, and behind it exactly what Rattle's own -O3 build trusts
 -- (`compiler/backend/build/src/rewrites.rt`, `optimize.rt` and `recur.rt`): the postconditions of
 -- verified functions of Rattle's, for the values that `listing optimize` gets from them.
@@ -102,7 +107,9 @@ from Wasm.Interpreter use Host
 use Wasm.Interpreter as I
 from Wasm.Syntax use Module
 from WasmBackend.Loading use AreIndices, no_inputs
+from WasmBackend.Sinking use sunk_crates, sunk_indices
 from WasmBackend.Program use Layout, module_of
+from WasmBackend.Proof.Sunk use IsSunkTo, sinking_composes, sunk_are_indices, sunk_to
 from WasmBackend.Proof.Host use HostContract
 from WasmBackend.Proof.PlatformEnds use
     EndsAs, EndsAsClaimed, EndsOnly, EndsWithin, among_calls, can_show, from_correct
@@ -610,12 +617,19 @@ pub data IsPass (main : FunctionId) (old new : Program) : Type 0 where
   recurs : IsRecurredTo old new → IsPass main old new
   folds : IsFoldedTo old new → IsPass main old new
   prunes : IsPrunedTo main old new → IsPass main old new
+  sinks : IsSunkTo old new → IsPass main old new
 
 -- Any number of them, one after another.
 pub data ArePassed (main : FunctionId) : Program → Program → Type 0 where
   as_written : (it : Program) → ArePassed main it it
   passed : {old middle new : Program}
       → IsPass main old middle → ArePassed main middle new → ArePassed main old new
+
+-- One more at the end.
+pub then_pass : {main : FunctionId} {old middle new : Program}
+    → ArePassed main old middle → IsPass main middle new → ArePassed main old new
+then_pass (as_written _) last = passed last (as_written _)
+then_pass (passed one rest) last = passed one (then_pass rest last)
 
 abbrev calls_of : Program → String → Option SystemCall
 calls_of program = program.system_calls
@@ -627,6 +641,7 @@ step_calls (rewrites one) = ap calls_of one.same_rest
 step_calls (recurs one) = ap calls_of one.same_rest
 step_calls (folds one) = ap calls_of one.same_rest
 step_calls (prunes one) = ap calls_of one.same_rest
+step_calls (sinks one) = ap calls_of one.same_rest
 
 same_calls : {main : FunctionId} {old new : Program} → ArePassed main old new
     → new.system_calls ≡ old.system_calls
@@ -648,6 +663,9 @@ step_replaces {main} {old} {new} (folds one) ignores =
 step_replaces {main} {old} {new} (prunes one) _ =
     subst (λ p. Replaces old p main) (sym one.same_rest)
       (pruning_composes launched old main one.kept _ one.pruned)
+step_replaces {main} {old} {new} (sinks one) ignores =
+    subst (λ p. Replaces old p main) (sym one.same_rest)
+      (sinking_composes launched old new.functions (main_call main) one.sunk (λ _. refl) ignores)
 
 -- The original starts too: the same way, if only functions change; else as Rattle's proof of
 -- pruning finds, where a start that faults at once counts.
@@ -657,6 +675,8 @@ step_starts : {main : FunctionId} {old new : Program} {first : State} → IsPass
 step_starts {main} {first = first} (rewrites one) it =
     (first, subst (λ p. Starts (as_loaded launched p) (main_call main) first) one.same_rest it)
 step_starts {main} {first = first} (recurs one) it =
+    (first, subst (λ p. Starts (as_loaded launched p) (main_call main) first) one.same_rest it)
+step_starts {main} {first = first} (sinks one) it =
     (first, subst (λ p. Starts (as_loaded launched p) (main_call main) first) one.same_rest it)
 step_starts {main} {first = first} (folds one) it =
     (first, subst (λ p. Starts (as_loaded launched p) (main_call main) first) one.same_rest it)
@@ -844,3 +864,26 @@ module_meets_claim_optimized {limits = limits} {old = old} {new = new} {it = it}
           inl (out, so_far first' last starts' steps')
       | inr shown ↦ inr shown
     ]
+
+-- The same, where the build compiles the functions with their panics' values sunk
+-- (`WasmBackend.Sinking`): it computes the sunk functions from the indices of the optimized crates,
+-- and they are the indices of the crates with their functions sunk, which link to the program with
+-- its functions sunk (`Proof.Sunk`), one more pass.
+pub module_meets_claim_sunk {κ μ} :
+    {limits : CompilationConfig} {old new : List CrateCode} {it : Indices} {main : FunctionId}
+    {claim : Inputs → Claim {κ, μ}}
+    → IsVerified x86_64 limits linux_calls linux_loader old main claim
+    → ArePassed main (link x86_64 limits linux_calls old) (link x86_64 limits linux_calls new)
+    → (layout : Layout) (m : Module)
+      (is_module : module_of (Ix.source_of limits (sunk_indices it) main) layout ≡ some m)
+    → AreIndices limits new it main layout.statics
+    → (h : Host)
+    → HostContract h (S.setting (Ix.source_of limits (sunk_indices it) main) layout m is_module h refl)
+    → (fuel : ℕ)
+    → WasmKeepsSoFar (Ix.source_of limits (sunk_indices it) main) layout m is_module h refl
+        (claim no_inputs)
+        (S.runs (Ix.source_of limits (sunk_indices it) main) layout m is_module h refl fuel)
+module_meets_claim_sunk {new = new} verified runs layout m is_module are h contract fuel =
+    module_meets_claim_optimized {new = sunk_crates new} verified
+      (then_pass runs (sinks (sunk_to x86_64 _ linux_calls new)))
+      layout m is_module (sunk_are_indices are) h contract fuel
