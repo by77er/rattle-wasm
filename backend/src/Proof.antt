@@ -54,5 +54,7 @@ pub mod Emitted
 pub mod Launching
 pub mod Held
 pub mod Bulk
+pub mod Lanes
+pub mod Vectors
 pub mod Whole
 pub mod Theorem
