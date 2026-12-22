@@ -47,6 +47,10 @@ from RattleMiniProof.Objects.Claims use Changes
 from WasmBackend.Proof.Returned use stored_has_bytes
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
+from RattleMini.Words use ◌⨾◌
+from RattleMini.Operands use is_local, unless_among
+from RattleMiniProof.Operands.Reading use among_found
+from RattleLanguage.Options use any
 from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
 from Rattle.assembler.specs.Machine use byte_count, load, wrap
 from RattleDenotation.Context use Context, concrete
@@ -104,12 +108,11 @@ from RattleDenotation.Context use has_type
 from RattleDenotation.Expressions use update
 from RattleLanguage.Value use unit
 from native.List use get_elem?
-from std.Logic use inl
 use RattleMini.Operands as Operands
 from RattleMiniProof.Control.Atomics.Spelling use Spells
 from WasmBackend.Proof.Accesses use HasLoaded, has_loaded, is_hidden, mirs_are_low, mirs_are_readable
 from WasmBackend.Proof.Assigning use
-    IsDoneBy, IsOwed, Poised, SameRights, WritesHome, finishes, object_of, same_rights, scene_at,
+    IsDoneBy, IsOwed, Poised, SameRights, WritesHome, finishes, is_owed, object_of, same_rights, scene_at,
     view_of
 from WasmBackend.Proof.Frame use Activation, Described, PublicIn, Scope, encoding_in, rights_in, the_frame
 from WasmBackend.Proof.Homes use IsHome, home_facts
@@ -727,6 +730,62 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {memory : Memor
           })
           λ _. inl refl)
 
+-- ## The old value goes to the target first
+
+reads_updated : (context : Context) (locals : Locals) (target : Local) (v : Value) (it : Operand)
+    → is_local target it ≡ false
+    → Meaning.read context (update locals target v) it ≡ Meaning.read context locals it
+reads_updated _ locals _ v (Syn.copy index) differs =
+    ap (λ test. cond test (some v) (locals index)) differs
+reads_updated _ _ _ _ (Syn.constant _ _) _ = refl
+
+two_apart : (target : Local) (a b : Operand)
+    → any (is_local target) [ a, b ] ≡ false
+    → (is_local target a ≡ false) × (is_local target b ≡ false)
+two_apart target a b apart = (grind_qf only apart, grind_qf only apart)
+
+three_apart : (target : Local) (a b c : Operand)
+    → any (is_local target) [ a, b, c ] ≡ false
+    → (is_local target a ≡ false) × (is_local target b ≡ false) × (is_local target c ≡ false)
+three_apart target a b c apart = (grind_qf only apart, grind_qf only apart, grind_qf only apart)
+
+written_is : (context : Context) (types : List Ty) (locals changed : Locals) (target : Local) (v : Value)
+    → write context types locals target v ≡ some changed
+    → update locals target v ≡ changed
+written_is context types locals changed target v written =
+    let (ty, _, kept) = bind_found (get_elem? types target) _ written in
+    (only_if_found (has_type context v ty) (update locals target v) kept).1
+
+mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap} {bytes : ℕ → ℕ}
+    (now : Poised this scope locals h bytes) where
+  -- The command loads the old value into the target's home, and then does the rest.
+  pub old_then : (to : Local) (home : Home) (own : IntTy) (address : Word) (first second : Command)
+      (v : Value) (changed : Locals) (later : Heap)
+      → this.plan.home to ≡ some home
+      → set (object_of home) (load_integer own address) ≡ some first
+      → Found now address own v
+      → write this.context (local_types this.f) locals to v ≡ some changed
+      → ((after_first : Poised this scope changed h (after (the_frame this) first bytes))
+          → SameRights this h later
+            × IsOwed this scope second changed later (after (the_frame this) first bytes))
+      → SameRights this h later × IsOwed this scope (first ⨾ second) changed later bytes
+  unfolding CanRun after
+  old_then to home own address first second v changed later is_home sets it written rest =
+      let writes =
+        sets_home now home (load_integer own address) first v it.n (home_facts this to home is_home)
+          sets it.is_number (public_of v it.usable)
+          (gives_of_denotes (scene_at now) _ v it.n it.is_number it.denotes) in
+      let owed = is_owed now to home first v changed is_home written writes in
+      let (same, then) = rest (record { frame = owed.gives; well_formed = owed.well_formed }) in
+      (same, record {
+        can_run =
+            (subst (λ r. CanRun (the_frame this) r bytes first) (sym (rights_path this h later same))
+                owed.can_run,
+              then.can_run);
+        gives = then.gives;
+        well_formed = then.well_formed;
+      })
+
 -- ## Each atomic
 
 mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t : ℕ) where
@@ -865,5 +924,90 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
           λ values found_values.
             store_values to order ty p n own address number is_own is_word is_number Goal locals h
               bytes rest now
+              (subst (λ c. Then Goal h bytes c rest) (sym (some-injective _ _ is_command)) next)
+              values (are_read (Meaning.read this.context locals) [ p, n ] values found_values))
+
+  swap_values : (to : Local) (order : Ordering) (ty : Ty) (p n : Operand) (own : IntTy)
+      (address : Word) (number : Number) (home : Home) (first : Command)
+      → bind (concrete this.context ty) as_integer ≡ some own
+      → read_word this.context this.plan this.places p ≡ some address
+      → Operands.read this.context this.plan this.places n ≡ some number
+      → this.plan.home to ≡ some home
+      → set (object_of home) (load_integer own address) ≡ some first
+      → is_local to p ≡ false
+      → is_local to n ≡ false
+      → (Goal : Memory → Computation → Type 0) (locals : Locals) (h : Heap) (bytes : ℕ → ℕ)
+        (rest : Flow → Computation)
+      → Poised this scope locals h bytes
+      → Then Goal h bytes (first ⨾ store_integer own address number) rest
+      → (values : List Value)
+      → AreRead (Meaning.read this.context locals) [ p, n ] values
+      → At target Goal h.memory
+          (run_action (intrinsic_action this.context (swap order ty) values)
+            >>= Next locals to rest)
+  swap_values to order ty p n own address number home first is_own is_word is_number is_home sets
+        apart_p apart_n Goal locals h bytes rest now next [ ptr pointer, v ] are =
+      if_found target (Next locals to rest) (atomic_layout this.context ty) _ λ layout has_layout.
+        let plain = plain_found this.context (on_x86 this) ty layout own has_layout is_own in
+        if_found target (Next locals to rest) (layout.encode 0 v) _ λ encoded is_encoded.
+          atomically_at target h.memory order (AtomicOp.swap encoded) pointer layout.size
+            layout.decode (Next locals to rest)
+            λ answer m' alone.
+              unless_fault target (layout.decode answer) λ old_v decodes.
+                let it =
+                  found_old now ty own layout plain p address pointer alone.old old_v is_word are.0
+                    alone.loads (subst (λ a. layout.decode a ≡ some old_v) alone.answers decodes) in
+                let later : Heap = record { memory = m'; touched = h.touched } in
+                unless_fault target _ λ flow found.
+                  let (changed, written, same_flow) =
+                    bind_found (write this.context (local_types this.f) locals to old_v) _ found in
+                  let is_changed =
+                    written_is this.context (local_types this.f) locals changed to old_v written in
+                  let reads_p : Meaning.read this.context changed p ≡ some (ptr pointer) =
+                    subst (λ ls. Meaning.read this.context ls p ≡ some (ptr pointer)) is_changed
+                      (reads_updated this.context locals to old_v p apart_p ∙ are.0) in
+                  let reads_n : Meaning.read this.context changed n ≡ some v =
+                    subst (λ ls. Meaning.read this.context ls n ≡ some v) is_changed
+                      (reads_updated this.context locals to old_v n apart_n ∙ are.1.0) in
+                  let (same, owed) =
+                    old_then now to home own address first (store_integer own address number) old_v
+                      changed later is_home sets it written
+                      λ now1.
+                        let given1 =
+                          given now1 n number v is_number reads_n
+                            (plain.encodes_small v encoded is_encoded) in
+                        stores_owed now1 ty own layout plain p address pointer number encoded m'
+                          is_word reads_p given1.can
+                          (spells_given now1 ty own layout plain number v encoded given1
+                            is_encoded)
+                          alone.writes in
+                  along target (ap rest (sym (some-injective _ _ same_flow)))
+                    (next changed later same owed)
+  swap_values to _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ locals _ _ rest _ _ _ _ =
+      no_action target (Next locals to rest)
+
+  pub swaps_done : (to : Local) (order : Ordering) (ty : Ty) (p n : Operand) (command : Command)
+      → B.atomic cf stack_limit this.context this.plan t (swap order ty) [ p, n ] to
+        ≡ some command
+      → IsDoneBy target this scope (Statement to (swap order ty) [ p, n ]) command
+  unfolding WasmBackend.Bodies.atomic
+  swaps_done to order ty p n command found Goal locals h bytes rest now next =
+      let (apart, inner) = among_found to [ p, n ] _ found in
+      let (apart_p, apart_n) = two_apart to p n apart in
+      let (own, is_own, more) = bind_found (bind (concrete this.context ty) as_integer) _ inner in
+      let (address, is_word, more2) =
+        bind_found (read_word this.context this.plan this.places p) _ more in
+      let (number, is_number, more3) =
+        bind_found (Operands.read this.context this.plan this.places n) _ more2 in
+      let (obj, is_local, more4) = bind_found (local this.context this.plan this.places to) _ more3 in
+      let (home, is_home, is_object) = local_found {this = this} to obj is_local in
+      let (first, sets, is_command) = bind_found (set obj (load_integer own address)) _ more4 in
+      regrouped target _ _ rest (
+        if_found target (Next locals to rest)
+          (traverse (Meaning.read this.context locals) [ p, n ]) _
+          λ values found_values.
+            swap_values to order ty p n own address number home first is_own is_word is_number
+              is_home (subst (λ o. set o (load_integer own address) ≡ some first) is_object sets)
+              apart_p apart_n Goal locals h bytes rest now
               (subst (λ c. Then Goal h bytes c rest) (sym (some-injective _ _ is_command)) next)
               values (are_read (Meaning.read this.context locals) [ p, n ] values found_values))
