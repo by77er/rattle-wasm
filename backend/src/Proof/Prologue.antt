@@ -36,7 +36,7 @@ from WasmBackend.Proof.Runs use Leads, leads_then
 from WasmBackend.Proof.Statements use from_some
 from WasmBackend.Proof.WordCode use Helps, Shows
 from WasmBackend.Words use Frame as CodeFrame, command_code
-from WasmCompiler.Straight use Goes, goes_within
+from WasmBackend.Proof.Kept use Goes, Spends, goes_within
 from native.List use get_elem?, length, length-replicate, replicate, take
 from Rattle.assembler.specs.Machine use load
 from RattleMini.Frames use result_depth
@@ -115,7 +115,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
 
   abbrev Result : (rest : Code) (fuel : ℕ) (vs : Stack) → Code → Type 0
   Result rest fuel vs code =
-      (Spent (run h wasm fuel s0 vs code) ⊎ (run h wasm fuel s0 vs code ≡ trapping s0.store))
+      (Spends s0 (run h wasm fuel s0 vs code) ⊎ (run h wasm fuel s0 vs code ≡ trapping s0.store))
       ⊎ ((s : State) × Entered s × Goes h wasm fuel (run h wasm fuel s0 vs code) s vs rest)
 
   -- After the check: the result's address, the first words, and the arguments.
@@ -225,7 +225,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
           kept = qleads.keeps;
         },
         elim goes [
-          | inl ran_out ↦ inl ran_out
+          | inl ran_out ↦ inl (ran_out.0, ran_out.1, ran_out.2 ∙ sym qleads.keeps)
           | inr (more, le, at) ↦
               subst (λ o. Goes h wasm fuel o did.state vs rest) (sym at)
                 (goes_within le (qleads.goes rest more))
@@ -249,7 +249,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
   pub prologue_runs : (code : Code)
       → B.prologue cf stack_limit planned.context planned.plan t count ≡ some code
       → (rest : Code) (fuel : ℕ) (vs : Stack)
-      → (Spent (run h wasm fuel s0 vs (code then rest))
+      → (Spends s0 (run h wasm fuel s0 vs (code then rest))
           ⊎ (run h wasm fuel s0 vs (code then rest) ≡ trapping s0.store))
         ⊎ ((s : State) × Entered s × Goes h wasm fuel (run h wasm fuel s0 vs (code then rest)) s vs rest)
   unfolding B.prologue

@@ -27,7 +27,7 @@ from Wasm.Interpreter use
 from Wasm.Observed use initial, initial_history
 from Wasm.Step use Stack, State, Store, entered, split
 from Wasm.Numbers use zero_of
-from WasmCompiler.Straight use straight
+from WasmBackend.Proof.Kept use straight
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, done, function_in, i64_of, own, ◌then◌, ◌⨾◌
 from WasmBackend.Bodies use calls_system, first_own, host_index, host_types, exit_number
@@ -37,7 +37,7 @@ from WasmBackend.Program use
 from WasmBackend.Proof.Convention use Described, Entry, HoldsIn, Shown, lent_by
 from WasmBackend.Proof.Exposed use ExposedAreReal
 from WasmBackend.Proof.Areas use Ready
-from WasmBackend.Proof.Reaches use End, Now, Platform, aborted, faulted, now_of, returned, stopped
+from WasmBackend.Proof.Reaches use End, Now, Platform, aborted, faulted, now_of, returned, stopped, paused, pauses
 from WasmBackend.Proof.HostHistory use Exited, Seen
 from RattleDenotation.Platform use calls_in
 from WasmBackend.Proof.Linking use at_index, module_helps, module_hosts, one_tree, placed, places_fit
@@ -98,7 +98,10 @@ main_words = i64_of first_frame ∷ i64_of image ∷ map i64_of (take 6 ([] ++ r
 pub data ProgramEnds (h : Host) (m : Module) (platform : Platform) (Mir : Now → End Value → Type 0)
     (Gives : Now → Value → ℕ → Type 0) : Outcome → Type 0
     where
-  runs_out : {t : Store} → ProgramEnds h m platform Mir Gives (out_of_fuel t)
+  -- The fuel ran out: MIR has run so far, and the host has seen its calls.
+  runs_out : {later : Now} {t : Store} → Mir later paused
+      → Seen platform t.history (calls_in later.trace)
+      → ProgramEnds h m platform Mir Gives (out_of_fuel t)
   may_fault : {o : Outcome} {later : Now} → Mir later faulted → ProgramEnds h m platform Mir Gives o
   -- MIR aborts: the run traps, and the host has seen MIR's calls.
   traps : {later : Now} {kind : RattleLanguage.Syntax.AbortKind} {t : Store} → Mir later (aborted kind)
@@ -358,12 +361,21 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
           → ProgramEnds h m (F.platform_of x86_64 setting) (Mir depth) Gives
               (WasmBackend.Proof.Runs.after_it h m fuel exiting (after_call 1 first [ exit_name ] o))
       unfolding after_call
-      after_main Ends.runs_out = ProgramEnds.runs_out
+      after_main (Ends.runs_out it heard) = ProgramEnds.runs_out it heard
       after_main (Ends.may_fault it) = ProgramEnds.may_fault it
       after_main (Ends.traps it heard) = ProgramEnds.traps it heard
       after_main (Ends.halts it exited) = ProgramEnds.calls_exit it exited
       after_main (Ends.gives it exit heard) =
           ProgramEnds.exits it (from_word (is_word result) exit.has_result) heard exit.small
+
+      -- Before the run, MIR has not started, and the host has seen nothing.
+      starts_paused : (depth : ℕ) → Mir depth (now_of launch.memory []) paused
+      unfolding answers_at
+      starts_paused depth = pauses
+
+      seen_at_start : {t : Store} → t.history ≡ (initial m).history → Seen (F.platform_of x86_64 setting) t.history []
+      seen_at_start same =
+          subst (λ history. Seen (F.platform_of x86_64 setting) history []) (sym (same ∙ initial_history m)) Seen.nothing
 
       -- The call of `main`, one step in.
       calls_main : (fuel : ℕ)
@@ -386,15 +398,17 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
       unfolding run Wasm.Interpreter.compute
       program_ends fuel =
           elim (straight h m (W.call first_own ⨾ exiting) first pushed pushes fuel first [] refl) [
-            | inl spent ↦ subst (ProgramEnds h m (F.platform_of x86_64 setting) (Mir fuel) Gives) (sym spent.1) ProgramEnds.runs_out
+            | inl spent ↦
+                subst (ProgramEnds h m (F.platform_of x86_64 setting) (Mir fuel) Gives) (sym spent.1)
+                  (ProgramEnds.runs_out (starts_paused fuel) (seen_at_start {t = spent.0} spent.2))
             | inr (more, within, is) ↦
                 subst (ProgramEnds h m (F.platform_of x86_64 setting) (Mir fuel) Gives) (sym is) (calling more within)
           ]
         where
           calling : (more : ℕ) → more ≤ fuel
               → ProgramEnds h m (F.platform_of x86_64 setting) (Mir fuel) Gives (run h m more first pushed (W.call first_own ⨾ exiting))
-          calling zero _ = ProgramEnds.runs_out
-          calling (suc zero) _ = ProgramEnds.runs_out
+          calling zero _ = ProgramEnds.runs_out (starts_paused fuel) (seen_at_start {t = initial m} refl)
+          calling (suc zero) _ = ProgramEnds.runs_out (starts_paused fuel) (seen_at_start {t = initial m} refl)
           calling (suc (suc more)) within =
               let ends =
                 answered fuel first_own main_code main_call launch.memory [] (initial m) main_words more

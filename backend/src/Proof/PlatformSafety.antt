@@ -31,7 +31,7 @@ from RattleIntegers.Integer use pos
 from RattleLanguage.Syntax use AbortKind, u8
 from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use Value, int
-from RattleMachine.Machine use MayEnd, Outcome, aborted, faulted, halted, returned, stopped
+from RattleMachine.Machine use MayEnd, MayHaveTrace, Outcome, aborted, faulted, halted, returned, stopped
 from RattleMini.Source use Source
 from Wasm.Interpreter use Host, out_of_fuel, run, trapping
 use Wasm.Interpreter as I
@@ -67,7 +67,7 @@ from WasmBackend.Proof.Host use call_arguments
 from WasmBackend.Proof.Linking use module_hosts
 from WasmBackend.Proof.Runs use after_it, begins
 from WasmBackend.Words use number_code
-from WasmCompiler.Straight use straight
+from WasmBackend.Proof.Kept use straight
 
 -- ---- The exit
 
@@ -110,7 +110,7 @@ unfolding I.compute native.List.replicate
 asks_exit h m imports fuel word s =
     elim (straight h m (Syn.call (host_index calls_system) ⨾ Syn.drop ⨾ done) s (asked_with word) zeros fuel s
         (i64_of word ∷ i64_of (exit_number % 2 ^ 64) ∷ []) refl) [
-      | inl spent ↦ inl spent
+      | inl spent ↦ inl (spent.0, spent.1)
       | inr (more, _, is) ↦ calling more _ is
     ]
   where
@@ -192,7 +192,11 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
   -- ---- How a run ends
 
   pub data EndsAs : I.Outcome → Type 0 where
-    runs_out : {t : WS.Store} → EndsAs (out_of_fuel t)
+    -- The fuel ran out: the machine may have run so far, and the host has seen its calls.
+    runs_out : {trace : List Event} {t : WS.Store}
+        → MayHaveTrace program main trace
+        → Seen platform t.history (calls_in trace)
+        → EndsAs (out_of_fuel t)
     -- Undefined behaviour, after which anything goes.
     faults : {o : I.Outcome} (trace : List Event) → MayEnd program main faulted trace → EndsAs o
     -- A trap, or a call of the host's that ends the program (`Host.HostContract.stops`).
@@ -247,7 +251,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
 
   ends_as : (contract : HostContract h setting) (depth : ℕ) {o : I.Outcome}
       → W.ProgramEnds h m platform (Mir depth) (Gives contract) o → EndsAs o
-  ends_as _ _ W.ProgramEnds.runs_out = runs_out
+  ends_as _ depth (W.ProgramEnds.runs_out it heard) = runs_out (solo depth it) heard
   ends_as _ depth (W.ProgramEnds.may_fault it) = let (trace, ends) = solo depth it in faults trace ends
   ends_as _ depth (W.ProgramEnds.traps it heard) = aborts (solo depth it) heard
   ends_as _ depth (W.ProgramEnds.calls_exit it ex) =
@@ -293,12 +297,18 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
       (stopped, earlier ++ [ requested main_thread last ], ends, has_exited earlier main_thread last has_code)
   shows_mir (exits {code} {trace} _ _ ends _) = (returned (int u8 (pos code)), trace, ends, has_returned)
 
+  -- A run that runs out of fuel: the machine may have run so far, and the host has seen its calls.
+  abbrev pub RunsOut : I.Outcome → Type 0
+  RunsOut o =
+      (t : WS.Store) × (o ≡ out_of_fuel t) × (trace : List Event) × MayHaveTrace program main trace
+      × Seen platform t.history (calls_in trace)
+
   mod _ {κ μ} {claim : Claim {κ, μ}} (correct : IsCorrect program source.main claim) where
     -- A run that ends shows a status and a trace as the machine's run does; none faults.
     pub is_safe : {o : I.Outcome} → EndsAs o
-        → I.Spent o
+        → RunsOut o
           ⊎ ∥ ((status : Status) × (shown : List Event) × WasmShows o status shown) ∥₁
-    is_safe (runs_out {t}) = inl (t, refl)
+    is_safe (runs_out {trace} {t} had heard) = inl (t, refl, trace, had, heard)
     is_safe (faults trace ends) =
         absurd (∥∥₁_elim (correct.ends_well faulted trace ends) ⊥_prop λ never. never.lower)
     is_safe (aborts {kind} {trace} ends heard) = inr ∣ (status_for kind, calls_in trace, aborts ends heard) ∣₁
@@ -318,6 +328,6 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
 
     -- Every run of the entry.
     pub wasm_is_safe : HostContract h setting → (fuel : ℕ)
-        → I.Spent (runs fuel)
+        → RunsOut (runs fuel)
           ⊎ ∥ ((status : Status) × (shown : List Event) × WasmShows (runs fuel) status shown) ∥₁
     wasm_is_safe contract fuel = is_safe (wasm_ends contract fuel)

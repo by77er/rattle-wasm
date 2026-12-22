@@ -22,7 +22,7 @@ from Wasm.Syntax use Module, i64_of
 from Wasm.Numbers use zero_of
 from WasmBackend.Proof.Convention use Entry, Exit
 from WasmBackend.Proof.Reaches use
-    Answers, End, Now, Platform, Reaches, aborted, faulted, now_of, nowhere, returned, stopped
+    Answers, End, Now, Platform, Reaches, aborted, faulted, now_of, nowhere, returned, stopped, paused, pauses
 from RattleDenotation.Platform use Event, calls_in
 from WasmBackend.Proof.HostHistory use Exited, Seen
 
@@ -40,7 +40,10 @@ mod _ (h : Host) (platform : Platform) (setting : Setting) (image : ℕ) (places
   pub data Ends (Mir : Now → End Value → Type 0) {i : Invocation} {memory : Memory} {store : Store}
       {params : List W.Value} (entry : Entry setting image places i memory store params)
       : Outcome → Type 0 where
-    runs_out : {t : Store} → Ends Mir entry (out_of_fuel t)
+    -- The fuel ran out: MIR has run so far, and the host has seen its calls.
+    runs_out : {later : Now} {t : Store} → Mir later paused
+        → Seen platform t.history (calls_in later.trace)
+        → Ends Mir entry (out_of_fuel t)
     may_fault : {o : Outcome} {later : Now} → Mir later faulted → Ends Mir entry o
     -- MIR aborts: the code traps, and the host has seen MIR's calls.
     traps : {later : Now} {kind : AbortKind} {t : Store} → Mir later (aborted kind)
@@ -74,8 +77,9 @@ mod _ (h : Host) (m : Module) (platform : Platform) (enter : Invocation → Tree
 
   -- With no fuel, nothing happens.
   pub answered_zero : Answered zero
-  unfolding run
-  answered_zero x f i memory trace store params zero _ entry _ _ = runs_out
+  unfolding run answers_at
+  answered_zero x f i memory trace store params zero _ entry heard _ =
+      runs_out {later = now_of memory trace} pauses heard
   answered_zero x f i memory trace store params (suc _) _ entry _ within = absurd (omega only within)
 
   -- So, given the step from one depth to the next, at every depth.

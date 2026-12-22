@@ -138,6 +138,16 @@ heard_after {platform} {trace} {trace'} {s} {s'} same_history same_calls heard =
     subst (λ calls. Seen platform s'.store.history calls) (sym same_calls)
       (subst (λ history. Seen platform history (calls_in trace)) (sym same_history) heard)
 
+-- As above, for the store where the fuel ran out.
+pub seen_after : {platform : Platform} {trace trace' : List Event} {s : WS.State} {t : WS.Store}
+    → t.history ≡ s.store.history
+    → calls_in trace' ≡ calls_in trace
+    → Seen platform s.store.history (calls_in trace)
+    → Seen platform t.history (calls_in trace')
+seen_after {platform} {trace} {trace'} {s} {t} same_history same_calls heard =
+    subst (λ calls. Seen platform t.history calls) (sym same_calls)
+      (subst (λ history. Seen platform history (calls_in trace)) (sym same_history) heard)
+
 -- A call of the host's that is no system call adds nothing that MIR calls.
 pub heard_map : {platform : Platform} {trace : List Event} {s : WS.State} (x : ℕ) (arguments results : WS.Stack)
     (received : WM.Memory)

@@ -169,7 +169,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (Fits
       → (choice : Choice arity)
       → Then labels m (next choice) vs rest o
       → Then labels m t vs rest o
-  chosen _ _ (spent is) = spent is
+  chosen is choice (spent it heard e) = spent (chooses is choice it) heard e
   chosen is choice (may_fault it) = may_fault (chooses is choice it)
   chosen is choice (stops it heard e) = stops (chooses is choice it) heard e
   chosen is choice (halts it heard e) = halts (chooses is choice it) heard e
@@ -185,7 +185,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (Fits
       → perform_memory platform.target o choice m ≡ done (answer, middle)
       → Then labels (now_of middle (refusals o answer trace)) (next answer) vs rest out
       → Then labels (now_of m trace) t vs rest out
-  remembered _ _ (spent is) = spent is
+  remembered {choice = c} is does (spent it heard e) = spent (remembers {choice = c} is does it) heard e
   remembered {choice = c} is does (may_fault it) = may_fault (remembers {choice = c} is does it)
   remembered {choice = c} is does (stops it heard e) = stops (remembers {choice = c} is does it) heard e
   remembered {choice = c} is does (halts it heard e) = halts (remembers {choice = c} is does it) heard e
@@ -202,7 +202,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (Fits
       → (step : WorldStep platform.target m t middle t')
       → Then labels (now_of middle (step_trace step trace)) t' vs rest out
       → Then labels (now_of m trace) t vs rest out
-  stepped _ (spent is) = spent is
+  stepped step (spent it heard e) = spent (world-step step it) heard e
   stepped step (may_fault it) = may_fault (world-step step it)
   stepped step (stops it heard e) = stops (world-step step it) heard e
   stepped step (halts it heard e) = halts (world-step step it) heard e

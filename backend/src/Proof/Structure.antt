@@ -53,9 +53,10 @@ from WasmBackend.Bodies use stops as stopping_code
 from WasmBackend.Proof.HostHistory use Heard
 from WasmBackend.Proof.Control use
     After, Follows, Matches, prefixed, returns, stops, aborting_ok, block_ok, exit_ok, loop_ok, matches_inside, matches_under,
-    may_fault, nothing_ok, reserve_ok, sequence, spent, unreachable_ok
+    may_fault, nothing_ok, reserve_ok, sequence, spent, unreachable_ok, ran_out_seen
 from WasmBackend.Proof.Frame use Activation, Scope, StandsIn, StandsP, rights_in, the_frame
-from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers, ends, reaches-bind, faults, faults-bind, runs_out
+from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers, ends, reaches-bind, faults, faults-bind, runs_out, pauses
+from WasmBackend.Proof.Kept use Spends
 from WasmBackend.Proof.Statements use cond_ok, decides_here, done_by, from_some
 from WasmBackend.Proof.Assigning use IsDoneBy
 from RattleMini.Simple use simple
@@ -176,7 +177,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         → ProvesBodyQ [] body → ProvesQ [] (with_storage pointer ty body)
     -- The hosts that stop the program: the call traps, or gives back and `unreachable` traps.
     pub ends : (kind : AbortKind) (rest : Code) (fuel : ℕ) (s : State) (vs : Stack)
-        → Spent (run h wasm fuel s vs (stopping_code (trap_host kind) then rest))
+        → Spends s (run h wasm fuel s vs (stopping_code (trap_host kind) then rest))
           ⊎ (run h wasm fuel s vs (stopping_code (trap_host kind) then rest) ≡ trapping s.store)
 
 -- `Leaves.simple_done`, from what the simple statements still take.
@@ -328,7 +329,9 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       by_found none is = may_fault {after = before} (rw is (faults-bind _ (faults (root-node _))))
       by_found (some witness) is =
           elim (leaves.ends stack_overflow rest fuel s vs) [
-            | inl ran_out ↦ spent (rw (← some-injective _ _ found) ran_out)
+            | inl ran_out ↦
+                spent {store = ran_out.0} pauses (ran_out_seen before s ran_out.0 ran_out.2 heard)
+                  (rw (← some-injective _ _ found) ran_out.1)
             | inr trapped ↦
                 stops {after = before} {kind = table_overflow} {store = s.store}
                   (rw is (reaches-bind _ (ends (root-node _)) (runs_out (root-node _) refl)))
@@ -396,7 +399,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           vs rest (run h wasm fuel s vs (all then rest)))
         (some-injective _ _ is_all)
         (decides_here h wasm platform answers this scope touched t helps (Gives scope) limit this.promoted this.promoted_valid {labels = labels} rest fuel
-          (is_some (find (eqb n) keys)) within
+          (is_some (find (eqb n) keys)) within heard
           (pushes_bit st is_test (tests_keys is_long has keys))
           (λ fuel' within'. body_ok scope top (suc depth) exits _ when_yes inside at_top is_yes done fuel' before
             locals s [] st heard within')

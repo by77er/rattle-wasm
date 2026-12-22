@@ -31,7 +31,8 @@ from Wasm.Step use Stack, State
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, done, i64_of, ◌then◌, ◌⨾◌
 from WasmBackend.Bodies use passed_code, passed_word, return_code, run_statement
-from WasmBackend.Proof.Control use After, hands_back, may_fault, spent
+from WasmBackend.Proof.Control use After, hands_back, may_fault, ran_out_seen, spent
+from WasmBackend.Proof.Kept use Spends
 from WasmBackend.Proof.HostHistory use Heard, heard_after
 from WasmBackend.Proof.Convention use HoldsIn, Shown
 from WasmBackend.Proof.Exposed use ExposedAreReal
@@ -44,7 +45,7 @@ from WasmBackend.Proof.Frame use
 from WasmBackend.Proof.Passing use IsInside, pushes_passed_in, word_for, word_found
 from WasmBackend.Proof.Promoting use Readable, Writable, flush_runs, held_kept
 from WasmBackend.Proof.Structure use guarded_empty
-from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers, ends, faults
+from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers, ends, faults, pauses
 from WasmBackend.Proof.Structure use Proves, cframe
 from WasmBackend.Proof.WordCode use Held, Helps, Shows, View, code_frame_in, held_in, view_in
 from WasmCompiler.Correct use then-then
@@ -166,21 +167,21 @@ frame_after_writes {Describes} {memory} frame new changes = record {
 -- A constant, then `return`.
 pub pushes_then_returns : (h : Host) (m : Module) (fuel : ℕ) (s : State) (vs : Stack) (v : W.Value)
     (rest : Code)
-    → Spent (run h m fuel s vs (W.const v ⨾ W.return ⨾ rest))
+    → Spends s (run h m fuel s vs (W.const v ⨾ W.return ⨾ rest))
       ⊎ (run h m fuel s vs (W.const v ⨾ W.return ⨾ rest) ≡ Outcome.returning s (v ∷ vs))
 unfolding run perform compute
-pushes_then_returns _ _ zero _ _ _ _ = inl (_, refl)
-pushes_then_returns _ _ (suc zero) _ _ _ _ = inl (_, refl)
-pushes_then_returns _ _ (suc (suc zero)) _ _ _ _ = inl (_, refl)
+pushes_then_returns _ _ zero _ _ _ _ = inl (_, refl, refl)
+pushes_then_returns _ _ (suc zero) _ _ _ _ = inl (_, refl, refl)
+pushes_then_returns _ _ (suc (suc zero)) _ _ _ _ = inl (_, refl, refl)
 pushes_then_returns _ _ (suc (suc (suc _))) _ _ _ _ = inr refl
 
 -- `return` leaves at once, unless the fuel runs out.
 pub returning_runs : (h : Host) (m : Module) (fuel : ℕ) (s : State) (vs : Stack) (rest : Code)
-    → Spent (run h m fuel s vs (W.return ⨾ rest))
+    → Spends s (run h m fuel s vs (W.return ⨾ rest))
       ⊎ (run h m fuel s vs (W.return ⨾ rest) ≡ Outcome.returning s vs)
 unfolding run perform compute
-returning_runs _ _ zero _ _ _ = inl (_, refl)
-returning_runs _ _ (suc zero) _ _ _ = inl (_, refl)
+returning_runs _ _ zero _ _ _ = inl (_, refl, refl)
+returning_runs _ _ (suc zero) _ _ _ = inl (_, refl, refl)
 returning_runs _ _ (suc (suc _)) _ _ _ = inr refl
 
 mod _ (this : Activation) where
@@ -303,9 +304,9 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         ∙ sym (then-then (flush_code this.promoted) c (W.return ⨾ rest)) in
       rw (← some-injective _ _ same, shape) (
         elim (leads.goes (W.return ⨾ rest) fuel) [
-          | inl ran_out ↦ spent ran_out
+          | inl ran_out ↦ spent pauses (ran_out_seen before s ran_out.0 (ran_out.2 ∙ leads.keeps) heard) ran_out.1
           | inr (more, _, is_run) ↦ elim (returning_runs h wasm more s1 (i64_of word ∷ vs) rest) [
-            | inl ran_out ↦ spent (ran_out.0, is_run ∙ ran_out.1)
+            | inl ran_out ↦ spent pauses (ran_out_seen before s ran_out.0 (ran_out.2 ∙ leads.keeps) heard) (is_run ∙ ran_out.1)
             | inr returns ↦
                 hands_back {after = before} (rw tree_is (ends (root-node _))) gives
                   (heard_after {trace = before.trace} {trace' = before.trace} {s = s} {s' = s1} leads.keeps refl heard)
@@ -422,9 +423,10 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       } in
       rw (← some-injective _ _ same, then-then c (number_code 0 then one W.return) rest) (
         elim (did.leads.goes (W.const (i64_of 0) ⨾ W.return ⨾ rest) fuel) [
-          | inl ran_out ↦ spent ran_out
+          | inl ran_out ↦ spent pauses (ran_out_seen before s ran_out.0 (ran_out.2 ∙ did.leads.keeps) heard) ran_out.1
           | inr (more, _, is_run) ↦ elim (pushes_then_returns h wasm more did.state vs (i64_of 0) rest) [
-            | inl ran_out ↦ spent (ran_out.0, is_run ∙ ran_out.1)
+            | inl ran_out ↦
+                spent pauses (ran_out_seen before s ran_out.0 (ran_out.2 ∙ did.leads.keeps) heard) (is_run ∙ ran_out.1)
             | inr returns ↦
                 hands_back {after = before}
                   (rw is_read (ends (root-node _))) gives
