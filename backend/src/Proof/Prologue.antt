@@ -35,7 +35,7 @@ from WasmBackend.Proof.Returned use writable_is_readable
 from WasmBackend.Proof.Runs use Leads, leads_then
 from WasmBackend.Proof.Statements use from_some
 from WasmBackend.Proof.WordCode use Helps, Shows
-from WasmBackend.Words use Frame as CodeFrame, command_code
+from WasmBackend.Words use Frame as CodeFrame, Promoted, command_code
 from WasmBackend.Proof.Kept use Goes, Spends, goes_within
 from native.List use get_elem?, length, length-replicate, replicate, take
 from Rattle.assembler.specs.Machine use load
@@ -61,6 +61,12 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 pub length_append : {A : Type 0} (a b : List A) → length (a ++ b) ≡ length a + length b
 length_append [] b = omega only
 length_append (_ ∷ a) b = omega only (length_append a b)
+
+-- A promoted home has one local.
+pub length_types : (promoted : List Promoted) → length (B.promoted_types promoted) ≡ length promoted
+unfolding B.promoted_types
+length_types [] = refl
+length_types (_ ∷ rest) = omega only (length_types rest)
 
 pub take_length : {A : Type 0} (n : ℕ) (l : List A) → length (take n l) ≡ min n (length l)
 take_length zero _ = omega only
@@ -100,7 +106,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
   t = first_temporary count + length planned.promoted
 
   abbrev pub locals0 : List W.Value
-  locals0 = params ++ map zero_of (B.words (length planned.promoted + 3))
+  locals0 = params ++ map zero_of (B.promoted_types planned.promoted ++ B.words 3)
 
   abbrev pub s0 : State
   s0 = record { store = store; locals = locals0 }
@@ -133,11 +139,13 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
   length_locals =
       rw entry.has_params (
         length_append (i64_of entry.pointer ∷ i64_of entry.result ∷ map i64_of (take 6 (entry.words ++ replicate 6 0)))
-          (map zero_of (B.words (length planned.promoted + 3)))
+          (map zero_of (B.promoted_types planned.promoted ++ B.words 3))
         ∙ omega only (slots_length 0 6 6 entry.words (omega only),
             CallSiteLengths.length_map i64_of (take 6 (entry.words ++ replicate 6 0)),
-            CallSiteLengths.length_map zero_of (B.words (length planned.promoted + 3)),
-            length-replicate (length planned.promoted + 3) (W.int W.i64)))
+            CallSiteLengths.length_map zero_of (B.promoted_types planned.promoted ++ B.words 3),
+            length_append (B.promoted_types planned.promoted) (B.words 3),
+            length_types planned.promoted,
+            length-replicate 3 (W.int W.i64)))
 
   passes : (has_room : setting.stack.start + planned.plan.size ≤ entry.pointer)
       → (receive : RattleMini.Words.Command) (cmd : Code)

@@ -24,14 +24,15 @@ from WasmBackend.Proof.Arithmetic use reads_same
 from WasmBackend.Proof.Runs use Leads, leads_as, leads_done, leads_if, leads_straight, leads_then
 from WasmBackend.Proof.WordCode use
     Clear, Held, Helps, Runs, View, access_local, held_home, access_memory, after_both, after_some, code_frame_in, counts,
-    local_of, outside, same_width_is, sizes, unary_runs, word_runs
+    local_of, outside, same_width_is, sizes, unary_runs, word_runs, float_of_access, to_word_runs, of_word_runs
 from WasmBackend.Proof.Commands use
     Does, Room, command_runs, written_none, get_set_other, get_set_same, inside_of, room_kept, same_stored, sets_local, stored_state, stores,
     writes_stored
 from WasmBackend.Words use
     Access, Promoted, access, indexed_below, address_code, as_address, command_code, fill_code, flush_code, frame_pointer, home_address,
     number_code, one, store_code, width_of, apart_all, home_access, in_local, in_memory, low_part, misses, refused,
-    same_width, valid, width_for, word_code, ◌>>◌
+    same_width, valid, width_for, word_code, ◌>>◌, held_value, of_word, to_word, float_move, store_in
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt
 from WasmBackend.Words use Frame as CodeFrame
 from WasmCompiler.Correct use IfSome, both, then-then
 from WasmCompiler.Straight use execute
@@ -88,6 +89,20 @@ read_stored (suc count) address word bytes =
     let power : 256 * 256 ^ count ≡ 256 ^ suc count = sym (pow-suc 256 count ∙ mul_comm (256 ^ count) 256) in
     rw (here, later, read_stored count (address + 1) (word / 256) bytes, mod-mod word 256)
       (mod_step word (256 ^ count) positive ∙ ap (λ n. word % n) power)
+
+-- A home's bytes make a word.
+pub read_small : (w : Width) (a : ℕ) (bytes : ℕ → ℕ) → read (byte_count w) a bytes < 2 ^ 64
+read_small Bits8 a bytes = omega only (load-lt 1 a bytes)
+read_small Bits16 a bytes = omega only (load-lt 2 a bytes)
+read_small Bits32 a bytes = omega only (load-lt 4 a bytes)
+read_small Bits64 a bytes = omega only (load-lt 8 a bytes)
+
+-- The low bytes of a word are a word.
+pub low_small : (w : Width) (v : ℕ) → v < 2 ^ 64 → v % 2 ^ bit_count w < 2 ^ 64
+low_small Bits8 v _ = let r : v % 2 ^ 8 < 2 ^ 8 = mod-lt v (omega only) in omega only r
+low_small Bits16 v _ = let r : v % 2 ^ 16 < 2 ^ 16 = mod-lt v (omega only) in omega only r
+low_small Bits32 v _ = let r : v % 2 ^ 32 < 2 ^ 32 = mod-lt v (omega only) in omega only r
+low_small Bits64 v _ = let r : v % 2 ^ 64 < 2 ^ 64 = mod-lt v (omega only) in omega only r
 
 pub powers : (w : Width) → 2 ^ bit_count w ≡ 256 ^ byte_count w
 powers Bits8 = refl
@@ -184,8 +199,8 @@ indexed_of (p ∷ rest) bound n ok within =
 
 -- The home that an access finds has its own local, which is not the frame pointer's and not that
 -- of a home before it.
-pub found_index : (q : Promoted) (rest : List Promoted) (depth : ℕ) (w : Width) (i : ℕ)
-    → home_access rest depth w ≡ in_local i → apart_all q rest ≡ true → ¬ (q.index ≡ i)
+pub found_index : (q : Promoted) (rest : List Promoted) (depth : ℕ) (w : Width) (i : ℕ) {f : Bool}
+    → home_access rest depth w ≡ in_local i f → apart_all q rest ≡ true → ¬ (q.index ≡ i)
 unfolding home_access apart_all
 found_index _ [] _ _ _ never _ = absurd (cc only never)
 found_index q (p ∷ rest) depth w i found apart =
@@ -197,8 +212,8 @@ found_index q (p ∷ rest) depth w i found apart =
         (λ away. found_index q rest depth w i (rw (miss, away) at found) (grind_qf only apart))
         λ clash. absurd (cc only (rw (miss, clash) at found))
 
-pub index_not_pointer : (promoted : List Promoted) (depth : ℕ) (w : Width) (i : ℕ)
-    → home_access promoted depth w ≡ in_local i → valid promoted ≡ true → ¬ (i ≡ 0)
+pub index_not_pointer : (promoted : List Promoted) (depth : ℕ) (w : Width) (i : ℕ) {f : Bool}
+    → home_access promoted depth w ≡ in_local i f → valid promoted ≡ true → ¬ (i ≡ 0)
 unfolding home_access valid
 index_not_pointer [] _ _ _ never _ = absurd (cc only never)
 index_not_pointer (p ∷ rest) depth w i found ok =
@@ -210,8 +225,8 @@ index_not_pointer (p ∷ rest) depth w i found ok =
         λ clash. absurd (cc only (rw (miss, clash) at found))
 
 -- An address outside the promoted homes is outside the one that an access finds.
-pub home_range : (promoted : List Promoted) (depth : ℕ) (w : Width) (i pointer x : ℕ)
-    → home_access promoted depth w ≡ in_local i → outside promoted pointer x ≡ true
+pub home_range : (promoted : List Promoted) (depth : ℕ) (w : Width) (i pointer x : ℕ) {f : Bool}
+    → home_access promoted depth w ≡ in_local i f → outside promoted pointer x ≡ true
     → (x + depth < pointer) ⊎ (pointer + byte_count w ≤ x + depth)
 unfolding home_access
 home_range [] _ _ _ _ _ never _ = absurd (cc only never)
@@ -284,31 +299,32 @@ held_other q (r ∷ rest) scene scene' s v same_pointer q_in apart same held =
       held_other q rest scene scene' s v same_pointer q_in (grind_qf only apart) same held.2)
 
 -- A store of exactly a promoted home: its local holds the new bytes, and the others are as they were.
-pub held_set : (promoted : List Promoted) (depth : ℕ) (w : Width) (i : ℕ) (scene scene' : Scene) (s : State) (v : ℕ)
-    → home_access promoted depth w ≡ in_local i → valid promoted ≡ true
+pub held_set : (promoted : List Promoted) (depth : ℕ) (w : Width) (i : ℕ) {f : Bool} (scene scene' : Scene) (s : State) (v : ℕ)
+    → home_access promoted depth w ≡ in_local i f → valid promoted ≡ true
     → scene'.frame.pointer ≡ scene.frame.pointer
     → depth ≤ scene.frame.pointer
     → ((x : ℕ) → (x < scene.frame.pointer - depth) ⊎ (scene.frame.pointer - depth + byte_count w ≤ x)
         → scene'.bytes x ≡ scene.bytes x)
     → read (byte_count w) (scene.frame.pointer - depth) scene'.bytes ≡ v
-    → Held promoted scene s → Held promoted scene' (record s { locals = set s.locals i (W.i64_of v) })
+    → Held promoted scene s → Held promoted scene' (record s { locals = set s.locals i (held_value f v) })
 unfolding home_access valid
 held_set [] _ _ _ _ _ _ _ never _ _ _ _ _ _ = absurd (cc only never)
-held_set (q ∷ rest) depth w i scene scene' s v found ok same_pointer d_in same new held =
+held_set (q ∷ rest) depth w i {f} scene scene' s v found ok same_pointer d_in same new held =
     by_test (eqb q.depth depth && same_width q.width w)
       (λ hit.
         let at_depth : q.depth ≡ depth = grind_qf only hit in
         let at_width : q.width ≡ w = same_width_is q.width w (grind_qf only hit) in
         let at_index : q.index ≡ i = ap local_of (rw hit at found) in
+        let at_float : q.float ≡ f = ap float_of_access (rw hit at found) in
         let inside : i < length s.locals = found_inside s.locals i _ (rw at_index at held.1) in
         (rw same_pointer held.0,
-          rw (at_index, same_pointer, at_depth, at_width, new) (get_set_same s.locals i (W.i64_of v) inside),
+          rw (at_index, at_float, same_pointer, at_depth, at_width, new) (get_set_same s.locals i (held_value f v) inside),
           rw (← at_index)
-            (held_other q rest scene scene' s (W.i64_of v) same_pointer held.0 (grind_qf only ok)
+            (held_other q rest scene scene' s (held_value f v) same_pointer held.0 (grind_qf only ok)
               (rw (at_depth, at_width) same) held.2)))
       λ miss. by_test (misses q depth (byte_count w))
         (λ away.
-          let later : home_access rest depth w ≡ in_local i = rw (miss, away) at found in
+          let later : home_access rest depth w ≡ in_local i f = rw (miss, away) at found in
           let other_index : ¬ (q.index ≡ i) = found_index q rest depth w i later (grind_qf only ok) in
           let kept : read (byte_count q.width) (scene.frame.pointer - q.depth) scene'.bytes
               ≡ read (byte_count q.width) (scene.frame.pointer - q.depth) scene.bytes =
@@ -316,14 +332,14 @@ held_set (q ∷ rest) depth w i scene scene' s v found ok same_pointer d_in same
               same x (disjoint scene.frame.pointer q.depth (byte_count q.width) depth (byte_count w) x
                 held.0 d_in away low high) in
           (rw same_pointer held.0,
-            rw (same_pointer, kept) (get_set_other s.locals i q.index (W.i64_of v) (λ e. other_index (sym e)) ∙ held.1),
+            rw (same_pointer, kept) (get_set_other s.locals i q.index (held_value f v) (λ e. other_index (sym e)) ∙ held.1),
             held_set rest depth w i scene scene' s v later (grind_qf only ok) same_pointer d_in same new held.2))
         λ clash. absurd (cc only (rw (miss, clash) at found))
 
 -- ---- Commands
 
-pub access_home : (p : Promoted) (rest : List Promoted) (to : Word) (w : Width) (i : ℕ)
-    → access (p ∷ rest) to w ≡ in_local i → (depth : ℕ) × (to ≡ below depth)
+pub access_home : (p : Promoted) (rest : List Promoted) (to : Word) (w : Width) (i : ℕ) {f : Bool}
+    → access (p ∷ rest) to w ≡ in_local i f → (depth : ℕ) × (to ≡ below depth)
 access_home _ _ (below depth) _ _ _ = (depth, refl)
 access_home _ _ _ _ _ never = absurd (cc only never)
 
@@ -497,12 +513,12 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
 
   -- A store of exactly a promoted home sets its local.
   pub store_local : (p : Promoted) (rest : List Promoted) → valid (p ∷ rest) ≡ true
-      → (t : ℕ) (w : Width) (depth : ℕ) (a : Word) (i : ℕ)
-      → home_access (p ∷ rest) depth w ≡ in_local i
-      → IfSome (word_code (frame_in (p ∷ rest)) a >> some (low_part w then one (W.local_set i)))
+      → (t : ℕ) (w : Width) (depth : ℕ) (a : Word) (i : ℕ) (f : Bool)
+      → home_access (p ∷ rest) depth w ≡ in_local i f
+      → IfSome (word_code (frame_in (p ∷ rest)) a >> some (low_part w then of_word f then one (W.local_set i)))
           (DoesIn (p ∷ rest) (store w (below depth) a) t)
   unfolding after CanRun CanCompute value
-  store_local p rest ok t w depth a i found =
+  store_local p rest ok t w depth a i f found =
       after_some {P = PushesIn (p ∷ rest) a} {R = DoesIn (p ∷ rest) (store w (below depth) a) t}
         (word_code (frame_in (p ∷ rest)) a) _ (words_run_in (p ∷ rest) a)
         λ code pushes bytes are can s view held room vs.
@@ -511,21 +527,22 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
           let kept : ℕ = word % 2 ^ bit_count w in
           let d_in : depth ≤ frame.pointer = can.0 in
           let old : get_elem? s.locals i
-              ≡ some (i64_of (read (byte_count w) (frame.pointer - depth) bytes)) =
-            held_home (scene_at bytes are) s (p ∷ rest) depth w i found held in
+              ≡ some (held_value f (read (byte_count w) (frame.pointer - depth) bytes)) =
+            held_home (scene_at bytes are) s (p ∷ rest) depth w i f found held in
           let inside : i < length s.locals = found_inside s.locals i _ old in
           let new_bytes : ℕ → ℕ = stored (byte_count w) (frame.pointer - depth) word bytes in
           let away : (x : ℕ) → (x < frame.pointer - depth) ⊎ (frame.pointer - depth + byte_count w ≤ x)
               → new_bytes x ≡ bytes x =
             λ x apart. stored_elsewhere (byte_count w) (frame.pointer - depth) word bytes x apart in
           record {
-            state = record s { locals = set s.locals i (i64_of kept) };
+            state = record s { locals = set s.locals i (held_value f kept) };
             leads = leads_then h m (pushes bytes are s view held can.1 vs)
               (leads_then h m (low_runs s w word small vs)
-                (leads_straight h m _ (sets_local h m frame fits rights helps s i (i64_of kept) vs inside)));
+                (leads_then h m (of_word_runs h m s f kept (low_small w word small) vs)
+                  (leads_straight h m _ (sets_local h m frame fits rights helps s i (held_value f kept) vs inside))));
             view = record {
               pointer =
-                get_set_other s.locals i 0 (i64_of kept) (index_not_pointer (p ∷ rest) depth w i found ok)
+                get_set_other s.locals i 0 (held_value f kept) (index_not_pointer (p ∷ rest) depth w i found ok)
                 ∙ view.pointer;
               small = view.small;
               readable = view.readable;
@@ -544,30 +561,112 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
                 refl d_in away
                 (read_stored (byte_count w) (frame.pointer - depth) word bytes ∙ ap (λ k. word % k) (sym (powers w)))
                 held;
-            room = room_kept h m frame fits rights helps s t i (i64_of kept) room;
+            room = room_kept h m frame fits rights helps s t i (held_value f kept) room;
           }
 
+  -- A float's copy from one f64 local to another.
+  pub move_local : (p : Promoted) (rest : List Promoted) → valid (p ∷ rest) ≡ true
+      → (t depth : ℕ) (from : Word) (i j : ℕ)
+      → home_access (p ∷ rest) depth Bits64 ≡ in_local j true
+      → access (p ∷ rest) from Bits64 ≡ in_local i true
+      → DoesIn (p ∷ rest) (store Bits64 (below depth) (load Bits64 from)) t (W.local_get i ⨾ W.local_set j ⨾ done)
+  unfolding after CanRun CanCompute value compute
+  move_local p rest ok t depth from i j found_to found_from bytes are can s view held room vs =
+      let word : ℕ = value frame bytes (load Bits64 from) in
+      let small : word < 2 ^ 64 = value_is_word {rights = rights} {bytes = bytes} fits (load Bits64 from) can.1 in
+      let d_in : depth ≤ frame.pointer = can.0 in
+      let got : get_elem? s.locals i ≡ some (held_value true word) =
+        access_local (scene_at bytes are) s (p ∷ rest) from Bits64 i true found_from held in
+      let old : get_elem? s.locals j
+          ≡ some (held_value true (read 8 (frame.pointer - depth) bytes)) =
+        held_home (scene_at bytes are) s (p ∷ rest) depth Bits64 j true found_to held in
+      let inside : j < length s.locals = found_inside s.locals j _ old in
+      let new_bytes : ℕ → ℕ = stored 8 (frame.pointer - depth) word bytes in
+      let away : (x : ℕ) → (x < frame.pointer - depth) ⊎ (frame.pointer - depth + 8 ≤ x)
+          → new_bytes x ≡ bytes x =
+        λ x apart. stored_elsewhere 8 (frame.pointer - depth) word bytes x apart in
+      record {
+        state = record s { locals = set s.locals j (held_value true word) };
+        leads = leads_straight h m _
+          (rw got (sets_local h m frame fits rights helps s j (held_value true word) vs inside));
+        view = record {
+          pointer =
+            get_set_other s.locals j 0 (held_value true word) (index_not_pointer (p ∷ rest) depth Bits64 j found_to ok)
+            ∙ view.pointer;
+          small = view.small;
+          readable = view.readable;
+          writable = view.writable;
+          has_bytes = λ x r.
+            let out : outside (p ∷ rest) frame.pointer x ≡ true = grind_qf only r in
+            let apart : (x < frame.pointer - depth) ⊎ (frame.pointer - depth + 8 ≤ x) =
+              elim (home_range (p ∷ rest) depth Bits64 j frame.pointer x found_to out) [
+                | inl low ↦ inl (omega only (low, d_in))
+                | inr high ↦ inr (omega only (high, d_in))
+              ] in
+            view.has_bytes x r ∙ sym (away x apart);
+        };
+        held = held_set (p ∷ rest) depth Bits64 j (scene_at bytes are)
+            (scene_at new_bytes (after_has_bytes frame (store Bits64 (below depth) (load Bits64 from)) bytes are)) s word
+            found_to ok refl d_in away
+            (read_stored 8 (frame.pointer - depth) word bytes ∙ ap (λ k. word % k) (sym (powers Bits64))
+              ∙ mod-eq_of_lt small)
+            held;
+        room = room_kept h m frame fits rights helps s t j (held_value true word) room;
+      }
+
+  -- `float_move`'s code, where it has some.
+  pub move_in : (p : Promoted) (rest : List Promoted) → valid (p ∷ rest) ≡ true
+      → (t : ℕ) (to : Word) (x : Access) (w : Width) (a : Word) → access (p ∷ rest) to w ≡ x
+      → IfSome (float_move x (p ∷ rest) w a) (DoesIn (p ∷ rest) (store w to a) t)
+  move_in p rest ok t to (in_local j true) Bits64 (load Bits64 from) found =
+      by_from (access (p ∷ rest) from Bits64) refl
+    where
+      by_from : (y : Access) → access (p ∷ rest) from Bits64 ≡ y
+          → IfSome (elim y [
+              | in_local i float ↦ cond float (some (W.local_get i ⨾ W.local_set j ⨾ done)) none
+              | in_memory ↦ none
+              | refused ↦ none
+            ]) (DoesIn (p ∷ rest) (store Bits64 to (load Bits64 from)) t)
+      by_from (in_local i true) from_found =
+          let (depth, is_to) = access_home p rest to Bits64 j found in
+          rw is_to (move_local p rest ok t depth from i j (rw is_to at found) from_found)
+      by_from (in_local _ false) _ = tt
+      by_from in_memory _ = tt
+      by_from refused _ = tt
+  move_in _ _ _ _ _ _ _ _ _ = tt
+
   local_at : (p : Promoted) (rest : List Promoted) → valid (p ∷ rest) ≡ true
-      → (t : ℕ) (w : Width) (to a : Word) (i : ℕ)
-      → access (p ∷ rest) to w ≡ in_local i
-      → IfSome (word_code (frame_in (p ∷ rest)) a >> some (low_part w then one (W.local_set i)))
+      → (t : ℕ) (w : Width) (to a : Word) (i : ℕ) (f : Bool)
+      → access (p ∷ rest) to w ≡ in_local i f
+      → IfSome (word_code (frame_in (p ∷ rest)) a >> some (low_part w then of_word f then one (W.local_set i)))
           (DoesIn (p ∷ rest) (store w to a) t)
-  local_at p rest ok t w (below depth) a i found = store_local p rest ok t w depth a i found
-  local_at _ _ _ _ _ _ _ _ never = absurd (cc only never)
+  local_at p rest ok t w (below depth) a i f found = store_local p rest ok t w depth a i f found
+  local_at _ _ _ _ _ _ _ _ _ never = absurd (cc only never)
 
   pub store_cons : (p : Promoted) (rest : List Promoted) → valid (p ∷ rest) ≡ true
       → (t : ℕ) (w : Width) (to a : Word)
-      → IfSome (store_code w (address_code (frame_in (p ∷ rest)) to) (word_code (frame_in (p ∷ rest)) a)
-            (access (p ∷ rest) to w))
-          (DoesIn (p ∷ rest) (store w to a) t)
-  store_cons p rest ok t w to a = by_access (access (p ∷ rest) to w) refl
+      → IfSome (store_in (frame_in (p ∷ rest)) w to a) (DoesIn (p ∷ rest) (store w to a) t)
+  unfolding store_in
+  store_cons p rest ok t w to a =
+      by_move (float_move (access (p ∷ rest) to w) (p ∷ rest) w a) refl
     where
       by_access : (x : Access) → access (p ∷ rest) to w ≡ x
           → IfSome (store_code w (address_code (frame_in (p ∷ rest)) to) (word_code (frame_in (p ∷ rest)) a) x)
               (DoesIn (p ∷ rest) (store w to a) t)
-      by_access (in_local i) found = local_at p rest ok t w to a i found
+      by_access (in_local i f) found = local_at p rest ok t w to a i f found
       by_access in_memory found = store_memory (p ∷ rest) t w to a found
       by_access refused _ = tt
+
+      by_move : (o : Option Code) → float_move (access (p ∷ rest) to w) (p ∷ rest) w a ≡ o
+          → IfSome (elim o [
+              | some code ↦ some code
+              | none ↦ store_code w (address_code (frame_in (p ∷ rest)) to) (word_code (frame_in (p ∷ rest)) a)
+                  (access (p ∷ rest) to w)
+            ]) (DoesIn (p ∷ rest) (store w to a) t)
+      by_move (some code) is =
+          subst (λ o. IfSome o (DoesIn (p ∷ rest) (store w to a) t)) is
+            (move_in p rest ok t to (access (p ∷ rest) to w) w a refl)
+      by_move none _ = by_access (access (p ∷ rest) to w) refl
 
   -- ---- Copies of a word's width
 
@@ -695,11 +794,9 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
           → IfSome (command_code (frame_in (p ∷ rest)) t (copy (suc size) to from)) (DoesIn (p ∷ rest) (copy (suc size) to from) t)
       by_width (some w) is =
         let code_is : command_code (frame_in (p ∷ rest)) t (copy (suc size) to from)
-            ≡ store_code w (address_code (frame_in (p ∷ rest)) to) (word_code (frame_in (p ∷ rest)) (load w from))
-                (access (p ∷ rest) to w) = rw is refl in
+            ≡ store_in (frame_in (p ∷ rest)) w to (load w from) = rw is refl in
         let size_is : byte_count w ≡ suc size = sym (width_size (suc size) w is) in
-        rw code_is (after_some_same (store_code w (address_code (frame_in (p ∷ rest)) to)
-            (word_code (frame_in (p ∷ rest)) (load w from)) (access (p ∷ rest) to w))
+        rw code_is (after_some_same (store_in (frame_in (p ∷ rest)) w to (load w from))
           (store_cons p rest ok t w to (load w from))
           λ code does. subst (λ k. DoesIn (p ∷ rest) (copy k to from) t code) size_is
             (copy_as_store (p ∷ rest) t w to from code does))
@@ -753,8 +850,9 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
           (subst (λ c. Leads h m s vs c s (i32_of (a % 2 ^ 32) ∷ vs))
             (then-then (W.local_get frame_pointer ⨾ number_code p.depth) (one (W.binary W.i64 W.sub)) as_address)
             (addresses_run_in (p ∷ rest) (below p.depth) bytes are s view held held.0 vs)) in
-      let get : execute (W.local_get p.index ⨾ done) s (i32_of a ∷ vs) ≡ some (s, i64_of v ∷ i32_of a ∷ vs) =
-        gets_local s p.index (i64_of v) done (i32_of a ∷ vs) held.1 in
+      let get : execute (W.local_get p.index ⨾ done) s (i32_of a ∷ vs)
+          ≡ some (s, held_value p.float v ∷ i32_of a ∷ vs) =
+        gets_local s p.index (held_value p.float v) done (i32_of a ∷ vs) held.1 in
       let s1 : State = stored_state h m frame fits rights helps s a n v in
       let store : execute (W.store W.i64 (width_of p.width) 0 ⨾ done) s (i64_of v ∷ i32_of a ∷ vs) ≡ some (s1, vs) =
         stores h m frame fits rights helps p.width s a v vs
@@ -793,7 +891,8 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
         state = later.state;
         leads = leads_then h m addr
           (leads_then h m {a = W.local_get p.index ⨾ done} (leads_straight h m _ get)
-            (leads_then h m {a = W.store W.i64 (width_of p.width) 0 ⨾ done} (leads_straight h m _ store) later.leads));
+            (leads_then h m (to_word_runs h m s p.float v (read_small p.width a bytes) (i32_of a ∷ vs))
+              (leads_then h m {a = W.store W.i64 (width_of p.width) 0 ⨾ done} (leads_straight h m _ store) later.leads)));
         shows = later.shows;
         same_locals = later.same_locals;
       }
@@ -865,17 +964,18 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
             (addresses_run_in [] (below p.depth) bytes are s view tt readable.0 vs)) in
       let load = loads_at s bytes are view p.width a vs readable.1 in
       let inside : p.index < length s.locals = indexed.0 in
-      let s1 : State = record s { locals = set s.locals p.index (i64_of v) } in
-      let set_it = sets_local h m frame fits rights helps s p.index (i64_of v) vs inside in
+      let held_v : W.Value = held_value p.float v in
+      let s1 : State = record s { locals = set s.locals p.index held_v } in
+      let set_it = sets_local h m frame fits rights helps s p.index held_v vs inside in
       let not_pointer : ¬ (p.index ≡ 0) = λ zero. absurd (grind_qf only (ok, zero)) in
       let view1 : View [] (scene_at bytes are) s1 = record {
-        pointer = get_set_other s.locals p.index 0 (i64_of v) not_pointer ∙ view.pointer;
+        pointer = get_set_other s.locals p.index 0 held_v not_pointer ∙ view.pointer;
         small = view.small;
         readable = view.readable;
         writable = view.writable;
         has_bytes = view.has_bytes;
       } in
-      let longer : length s1.locals ≡ length s.locals = length-set s.locals p.index (i64_of v) in
+      let longer : length s1.locals ≡ length s.locals = length-set s.locals p.index held_v in
       let later = fill_runs rest bytes are s1 view1 (grind_qf only ok) readable.2
         (subst (λ k. Indexed k rest) (sym longer) indexed.1) vs in
       let away : missing p.index rest ≡ true = missing_of_apart p rest (grind_qf only ok) in
@@ -883,13 +983,14 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
         state = later.state;
         leads = leads_then h m addr
           (leads_then h m {a = W.load W.i64 (width_of p.width) W.unsigned 0 ⨾ done} (leads_straight h m _ load)
-            (leads_then h m {a = W.local_set p.index ⨾ done} (leads_straight h m _ set_it) later.leads));
+            (leads_then h m (of_word_runs h m s p.float v (read_small p.width a bytes) vs)
+              (leads_then h m {a = W.local_set p.index ⨾ done} (leads_straight h m _ set_it) later.leads)));
         same_store = later.same_store;
         others = λ j missed.
           later.others j (grind_qf only missed)
-          ∙ get_set_other s.locals p.index j (i64_of v) λ same. absurd (grind_qf only (missed, same));
+          ∙ get_set_other s.locals p.index j held_v λ same. absurd (grind_qf only (missed, same));
         held = (readable.0,
-          later.others p.index away ∙ get_set_same s.locals p.index (i64_of v) inside,
+          later.others p.index away ∙ get_set_same s.locals p.index held_v inside,
           later.held);
         same_length = later.same_length ∙ longer;
       }

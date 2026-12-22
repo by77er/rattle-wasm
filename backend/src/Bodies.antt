@@ -58,6 +58,7 @@ from WasmBackend.Words use
     Frame, Promoted, apart_all, around, as_address, command_code, fill_code, flush_code, frame_pointer, guarded, home_access,
     in_local, in_memory, refused, low_part,
     indexed_below, inside_homes, load_code, number_code, one, temporaries, valid, width_for, word_code
+from WasmBackend.Words use of_word as home_of_word, to_word
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_elem?, length, replicate, take
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
@@ -184,6 +185,14 @@ float_operation gt f = some (float_test f W.greater)
 float_operation le f = some (float_test f W.at_most)
 float_operation ge f = some (float_test f W.at_least)
 float_operation _ _ = none
+
+-- The four operations on `f64`s, whose result may stay a float.
+abbrev pub float_arith : BinaryOp → FloatTy → Option W.FloatBinaryOp
+float_arith (Rvalue_add _) W.f64 = some W.plus
+float_arith (Rvalue_sub _) W.f64 = some W.minus
+float_arith (mul _) W.f64 = some W.times
+float_arith (div _) W.f64 = some W.over
+float_arith _ _ = none
 
 abbrev pub float_change : (from to : FloatTy) → Code
 float_change W.f32 W.f64 = one (W.change W.promote)
@@ -476,7 +485,7 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
     -- byte of the 8 that it writes, and the temporary is not one of theirs.
     abbrev pub keep_mem : Home → Option Code
     keep_mem home = elim (home_access frame.promoted home.depth Bits64) [
-      | in_local _ ↦ none
+      | in_local _ _ ↦ none
       | in_memory ↦ cond (indexed_below temporary frame.promoted) (some (keep temporary home)) none
       | refused ↦ none
     ]
@@ -486,7 +495,7 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       | zero ↦ some (one W.drop)
       | suc m ↦ elim (width_for (suc m)) [
           | some w ↦ elim (home_access frame.promoted home.depth w) [
-              | in_local index ↦ some (low_part w then one (W.local_set index))
+              | in_local index float ↦ some (low_part w then home_of_word float then one (W.local_set index))
               | in_memory ↦ keep_mem home
               | refused ↦ keep_mem home
             ]
@@ -494,8 +503,48 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
         ]
     ]
 
+    -- The local of an `f64` operand's home, if it is promoted.
+    abbrev pub float_local : FloatTy → Passed → Option ℕ
+    float_local W.f64 (word_at depth) = elim (home_access frame.promoted depth Bits64) [
+      | in_local index float ↦ cond float (some index) none
+      | in_memory ↦ none
+      | refused ↦ none
+    ]
+    float_local _ _ = none
+
+    -- Code that pushes an operand as a float: from its `f64` local, or its word, reinterpreted.
+    abbrev pub float_pushed : FloatTy → Passed → Option Code
+    float_pushed f it = elim (float_local f it) [
+      | some index ↦ some (one (W.local_get index))
+      | none ↦ bind (passed_word it) λ code. some (code then to_float f)
+    ]
+
+    -- Where an `f64` on the stack goes, for `to`'s home: into the home's local if it is an `f64`
+    -- local of 8 bytes; else its word, as `keep_in` has it.
+    abbrev pub keep_float : Home → Option Code
+    keep_float home = elim home.size [
+      | zero ↦ bind (keep_in home) λ kept. some (to_word true then kept)
+      | suc m ↦ elim (home_access frame.promoted home.depth Bits64) [
+          | in_local index float ↦ cond (float && eqb (suc m) 8) (some (one (W.local_set index)))
+              (bind (keep_in home) λ kept. some (to_word true then kept))
+          | in_memory ↦ bind (keep_in home) λ kept. some (to_word true then kept)
+          | refused ↦ bind (keep_in home) λ kept. some (to_word true then kept)
+        ]
+    ]
+
+    -- After a float operation: an `f64`'s arithmetic keeps its float; else `code` makes the word.
+    abbrev pub binary_keep : Option W.FloatBinaryOp → FloatTy → Code → Home → Option Code
+    binary_keep (some wop) f _ home = bind (keep_float home) λ kept. some (W.float_binary f wop ⨾ kept)
+    binary_keep none _ code home = bind (keep_in home) λ kept. some (code then kept)
+
+    -- After a rounding cast: an `f64` keeps its float.
+    abbrev pub cast_keep : FloatTy → Home → Option Code
+    cast_keep W.f64 home = keep_float home
+    cast_keep W.f32 home = bind (keep_in home) λ kept. some (from_float W.f32 then kept)
+
     -- A float operation or rounding cast with the promoted homes in their locals: as `special`
-    -- does it, with each operand's word and the result where `passed_word` and `keep_in` have them.
+    -- does it, with each operand from its `f64` local or its word, and the result where
+    -- `keep_float` or `keep_in` has it. An `f64` result stays a float until it is kept.
     abbrev pub float_code : (to : ℕ) → Rvalue → Option Code
     float_code to (binary op ty a b) = do
       home ← plan.home to
@@ -503,18 +552,18 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       code ← float_operation op f
       first ← as_word context plan a
       second ← as_word context plan b
-      first' ← passed_word first
-      second' ← passed_word second
-      kept ← keep_in home
-      some (first' then to_float f then second' then to_float f then code then kept)
+      first' ← float_pushed f first
+      second' ← float_pushed f second
+      kept ← binary_keep (float_arith op f) f code home
+      some (first' then second' then kept)
     float_code to (rounding_cast _ old new a) = do
       home ← plan.home to
       from ← concrete context old >>= float_type
       into ← concrete context new >>= float_type
       it ← as_word context plan a
-      it' ← passed_word it
-      kept ← keep_in home
-      some (it' then to_float from then float_change from into then from_float into then kept)
+      it' ← float_pushed from it
+      kept ← cast_keep into home
+      some (it' then float_change from into then kept)
     float_code _ _ = none
 
     -- `depth` counts the WebAssembly labels around the code, and `exits` has the depth of each of
@@ -590,6 +639,19 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
 -- The locals with a home of a word's width, from `local` on, given the WebAssembly locals from `index` on.
 -- A home that overlaps one already `seen` is left out: locals that share a home share its WebAssembly
 -- local.
+-- Whether a home's type is an `f64`, which its local holds as one.
+abbrev pub is_f64 : Concrete → Bool
+is_f64 ty = elim (float_type ty) [
+  | some W.f64 ↦ true
+  | some W.f32 ↦ false
+  | none ↦ false
+]
+
+-- The types of the promoted homes' locals.
+unfoldable pub promoted_types : List Promoted → List ValueTy
+promoted_types [] = []
+promoted_types (p ∷ rest) = cond p.float (W.float W.f64) (int W.i64) ∷ promoted_types rest
+
 unfoldable pub candidates : (Local → Option Home) → (index local remaining : ℕ) → List Promoted → List Promoted
 candidates _ _ _ zero _ = []
 candidates home index local (suc remaining) seen = elim (home local) [
@@ -597,7 +659,7 @@ candidates home index local (suc remaining) seen = elim (home local) [
   | some it ↦ elim (width_for it.size) [
       | none ↦ candidates home index (suc local) remaining seen
       | some w ↦
-          let p : Promoted = record { depth = it.depth; index = index; width = w } in
+          let p : Promoted = record { depth = it.depth; index = index; width = w; float = is_f64 it.type } in
           cond (apart_all p seen)
             (p ∷ candidates home (suc index) (suc local) remaining (p ∷ seen))
             (candidates home index (suc local) remaining seen)
@@ -804,7 +866,7 @@ compiled_in frame stack_limit declarations context f = do
     enter ← prologue frame stack_limit context plan (base + length chosen.0) count
     some (record {
       type = function_type count;
-      locals = words (length chosen.0 + temporaries);
+      locals = promoted_types chosen.0 ++ words temporaries;
       body = enter then chosen.1 then one W.unreachable
     })
 

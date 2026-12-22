@@ -345,7 +345,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
       pub is_inner : B.run_body (record cf { promoted = promoted }) stack_limit context plan
           (first_temporary (length mf.parameters) + length promoted) result mf.body plan.homes_end 0 [] ≡ some inner_code
       pub body_is : body_code ≡ fill_code promoted then inner_code
-      pub same_locals : fw.locals ≡ B.words (length promoted + temporaries)
+      pub same_locals : fw.locals ≡ B.promoted_types promoted ++ B.words temporaries
       pub same_body : fw.body ≡ enter_code then (body_code then one W.unreachable)
       pub same_type : fw.type ≡ B.function_type 0
 

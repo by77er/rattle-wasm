@@ -29,6 +29,7 @@ from WasmBackend.Helpers use compare_bytes_function, long_division_function, mul
 from WasmBackend.Words use
     Access, Frame, Promoted, access, guarded, home_access, in_local, in_memory, load_code, misses, refused, same_width,
     binary_code, frame_pointer, gives, half_kind, number_code, one, unary_code, width_of, word_code, ◌>>◌
+from WasmBackend.Words use held_value, of_word, to_word
 from WasmCompiler.Correct use IfSome, both
 from WasmCompiler.Straight use execute
 from native.Bool use eqb, leb, leb-eq-true_iff, ltb
@@ -91,7 +92,7 @@ Held [] _ _ = Unit {0}
 Held (p ∷ rest) scene s =
     (p.depth ≤ scene.frame.pointer)
     × (get_elem? s.locals p.index
-      ≡ some (i64_of (read (byte_count p.width) (scene.frame.pointer - p.depth) scene.bytes)))
+      ≡ some (held_value p.float (read (byte_count p.width) (scene.frame.pointer - p.depth) scene.bytes)))
     × Held rest scene s
 
 -- All that a state shows: with no promoted home, `Shows`.
@@ -135,25 +136,30 @@ same_width_is Bits64 Bits16 never = absurd (cc only never)
 same_width_is Bits64 Bits32 never = absurd (cc only never)
 
 abbrev pub local_of : Access → ℕ
-local_of (in_local index) = index
+local_of (in_local index _) = index
 local_of _ = 0
 
+abbrev pub float_of_access : Access → Bool
+float_of_access (in_local _ float) = float
+float_of_access _ = false
+
 -- The home that an access finds is the one it asks for, and its local holds its bytes.
-pub held_home : (scene : Scene) (s : State) (promoted : List Promoted) (depth : ℕ) (w : Width) (i : ℕ)
-    → home_access promoted depth w ≡ in_local i → Held promoted scene s
-    → get_elem? s.locals i ≡ some (i64_of (read (byte_count w) (scene.frame.pointer - depth) scene.bytes))
+pub held_home : (scene : Scene) (s : State) (promoted : List Promoted) (depth : ℕ) (w : Width) (i : ℕ) (f : Bool)
+    → home_access promoted depth w ≡ in_local i f → Held promoted scene s
+    → get_elem? s.locals i ≡ some (held_value f (read (byte_count w) (scene.frame.pointer - depth) scene.bytes))
 unfolding home_access
-held_home _ _ [] _ _ _ never _ = absurd (cc only never)
-held_home scene s (p ∷ rest) depth w i found held =
+held_home _ _ [] _ _ _ _ never _ = absurd (cc only never)
+held_home scene s (p ∷ rest) depth w i f found held =
     by_test (eqb p.depth depth && same_width p.width w)
       (λ hit.
         let at_depth : p.depth ≡ depth = grind_qf only hit in
         let widths : same_width p.width w ≡ true = grind_qf only hit in
         let at_width : p.width ≡ w = same_width_is p.width w widths in
         let at_index : p.index ≡ i = ap local_of (rw hit at found) in
-        rw (← at_depth, ← at_width, ← at_index) held.1)
+        let at_float : p.float ≡ f = ap float_of_access (rw hit at found) in
+        rw (← at_depth, ← at_width, ← at_index, ← at_float) held.1)
       λ miss. by_test (misses p depth (byte_count w))
-        (λ apart. held_home scene s rest depth w i (rw (miss, apart) at found) held.2)
+        (λ apart. held_home scene s rest depth w i f (rw (miss, apart) at found) held.2)
         λ clash. absurd (cc only (rw (miss, clash) at found))
 
 -- An access that goes to memory touches no promoted home.
@@ -174,13 +180,13 @@ home_memory pointer (p ∷ rest) depth w found inside = λ address low high.
           rw (first, later) refl)
         λ clash. absurd (cc only (rw (miss, clash) at found))
 
-pub access_local : (scene : Scene) (s : State) (promoted : List Promoted) (a : Word) (w : Width) (i : ℕ)
-    → access promoted a w ≡ in_local i → Held promoted scene s
-    → get_elem? s.locals i ≡ some (i64_of (value_in scene (load w a)))
+pub access_local : (scene : Scene) (s : State) (promoted : List Promoted) (a : Word) (w : Width) (i : ℕ) (f : Bool)
+    → access promoted a w ≡ in_local i f → Held promoted scene s
+    → get_elem? s.locals i ≡ some (held_value f (value_in scene (load w a)))
 unfolding value
-access_local _ _ [] _ _ _ never _ = absurd (cc only never)
-access_local scene s (p ∷ rest) (below depth) w i found held = held_home scene s (p ∷ rest) depth w i found held
-access_local _ _ (_ ∷ _) _ _ _ never _ = absurd (cc only never)
+access_local _ _ [] _ _ _ _ never _ = absurd (cc only never)
+access_local scene s (p ∷ rest) (below depth) w i f found held = held_home scene s (p ∷ rest) depth w i f found held
+access_local _ _ (_ ∷ _) _ _ _ _ never _ = absurd (cc only never)
 
 pub access_memory : (scene : Scene) (promoted : List Promoted) (a : Word) (w : Width)
     → access promoted a w ≡ in_memory → CanComputeIn scene a
@@ -290,6 +296,19 @@ mod _ (h : Host) (m : Module) (s : State) where
       → Leads h m s before code s (i64_of y ∷ vs)
   pushes_as {before} {vs} {code} is same =
       leads_as h m refl (ap (λ n. i64_of n ∷ vs) same) (leads_straight h m code is)
+
+  -- A promoted home's local, as a word, and back.
+  pub to_word_runs : (f : Bool) (n : ℕ) → n < 2 ^ 64 → (vs : Stack)
+      → Leads h m s (held_value f n ∷ vs) (to_word f) s (i64_of n ∷ vs)
+  unfolding compute
+  to_word_runs false n _ vs = leads_done h m
+  to_word_runs true n _ vs = leads_straight h m _ refl
+
+  pub of_word_runs : (f : Bool) (n : ℕ) → n < 2 ^ 64 → (vs : Stack)
+      → Leads h m s (i64_of n ∷ vs) (of_word f) s (held_value f n ∷ vs)
+  unfolding compute
+  of_word_runs false n _ vs = leads_done h m
+  of_word_runs true n _ vs = leads_straight h m _ refl
 
   pub not_zero : (b : ℕ) → 0 < b → eqb b 0 ≡ false
   not_zero b positive = grind_qf only positive
@@ -437,8 +456,11 @@ mod _ (h : Host) (m : Module) (promoted : List Promoted) (scene : Scene) (s : St
     where
       loaded : (x : Access) → access promoted a w ≡ x → IfSome (word_code frame a) (Runs a)
           → IfSome (load_code w (word_code frame a) x) (Runs (load w a))
-      loaded (in_local i) found _ = λ can vs.
-          leads_straight h m _ (rw (access_local scene s promoted a w i found held) refl)
+      loaded (in_local i f) found _ = λ can vs.
+          leads_then h m
+            (leads_straight h m (one (W.local_get i)) (rw (access_local scene s promoted a w i f found held) refl))
+            (to_word_runs h m s f _
+              (value_is_word {rights = scene.rights} {bytes = scene.bytes} scene.fits (load w a) can) vs)
       loaded in_memory found runs_a =
           after_some {P = Runs a} {R = Runs (load w a)} (word_code frame a) _ runs_a
             λ code pushes can vs.

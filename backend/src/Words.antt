@@ -27,11 +27,27 @@ from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 
 -- A home that lives in a WebAssembly local instead of the frame: the `width` bytes `depth` below the
--- frame pointer are local `index`, which holds them as one number.
+-- frame pointer are local `index`, which holds them as one number: an `f64` with those bits if the
+-- home is a `float`'s, else an `i64`.
 pub record Promoted : Type 0 where
   pub depth : ℕ
   pub index : ℕ
   pub width : Width
+  pub float : Bool
+
+-- What a promoted home's local holds, for the number its bytes make.
+abbrev pub held_value : (float : Bool) → ℕ → W.Value
+held_value false n = i64_of n
+held_value true n = W.float_of W.f64 n
+
+-- From what the local holds to the word, and back.
+abbrev pub to_word : (float : Bool) → Code
+to_word false = done
+to_word true = W.change (W.to_int W.f64) ⨾ done
+
+abbrev pub of_word : (float : Bool) → Code
+of_word false = done
+of_word true = W.change (W.to_float W.f64) ⨾ done
 
 -- What stays the same while a function runs: where items are, the thread's block, and the homes
 -- that are locals.
@@ -171,7 +187,7 @@ unless_none t bulk =
 -- Where an access of some bytes goes: a promoted home's local, when it is exactly that home; the
 -- memory, when it misses every promoted home; or nowhere, and the code is not made.
 pub data Access : Type 0 where
-  in_local : ℕ → Access
+  in_local : ℕ → (float : Bool) → Access
   in_memory : Access
   refused : Access
 
@@ -189,7 +205,7 @@ misses p depth count = leb (p.depth + count) depth || leb (depth + byte_count p.
 unfoldable pub home_access : List Promoted → (depth : ℕ) → Width → Access
 home_access [] _ _ = in_memory
 home_access (p ∷ rest) depth w =
-    cond (eqb p.depth depth && same_width p.width w) (in_local p.index)
+    cond (eqb p.depth depth && same_width p.width w) (in_local p.index p.float)
       (cond (misses p depth (byte_count w)) (home_access rest depth w) refused)
 
 -- Each home after `p` has another local and other bytes.
@@ -231,15 +247,24 @@ low_part Bits64 = done
 low_part w = number_code (mask w) then one (W.binary W.i64 W.and)
 
 abbrev pub load_code : Width → (address : Option Code) → Access → Option Code
-load_code _ _ (in_local index) = some (one (W.local_get index))
+load_code _ _ (in_local index float) = some (W.local_get index ⨾ to_word float)
 load_code w address in_memory = address >> some (as_address then one (W.load W.i64 (width_of w) W.unsigned 0))
 load_code _ _ refused = none
 
 -- With the address code, as memory takes it, and the code for the value.
 abbrev pub store_code : Width → (address value : Option Code) → Access → Option Code
-store_code w _ value (in_local index) = value >> some (low_part w then one (W.local_set index))
+store_code w _ value (in_local index float) = value >> some (low_part w then of_word float then one (W.local_set index))
 store_code w address value in_memory = address >> value >> some (one (W.store W.i64 (width_of w) 0))
 store_code _ _ _ refused = none
+
+-- A float's copy from one f64 local to another, with no word between.
+abbrev pub float_move : Access → List Promoted → Width → Word → Option Code
+float_move (in_local j true) promoted Bits64 (load Bits64 from) = elim (access promoted from Bits64) [
+  | in_local i float ↦ cond float (some (W.local_get i ⨾ W.local_set j ⨾ done)) none
+  | in_memory ↦ none
+  | refused ↦ none
+]
+float_move _ _ _ _ = none
 
 abbrev pub width_for : ℕ → Option Width
 width_for (suc zero) = some Bits8
@@ -258,13 +283,15 @@ home_address p =
 unfoldable pub fill_code : List Promoted → Code
 fill_code [] = done
 fill_code (p ∷ rest) =
-    home_address p then W.load W.i64 (width_of p.width) W.unsigned 0 ⨾ W.local_set p.index ⨾ fill_code rest
+    home_address p then W.load W.i64 (width_of p.width) W.unsigned 0 ⨾ of_word p.float
+      then W.local_set p.index ⨾ fill_code rest
 
 -- Each promoted home back to the frame, from its local.
 unfoldable pub flush_code : List Promoted → Code
 flush_code [] = done
 flush_code (p ∷ rest) =
-    home_address p then W.local_get p.index ⨾ W.store W.i64 (width_of p.width) 0 ⨾ flush_code rest
+    home_address p then W.local_get p.index ⨾ to_word p.float
+      then W.store W.i64 (width_of p.width) 0 ⨾ flush_code rest
 
 -- With no promoted home, the first code; else the second.
 abbrev pub unless_promoted : List Promoted → Option Code → Option Code → Option Code
@@ -312,6 +339,13 @@ mod _ (frame : Frame) where
   abbrev pub address_code : Word → Option Code
   address_code a = word_code a >> some as_address
 
+  -- A store: of a float from one f64 local to another directly, else as `store_code` has it.
+  abbrev pub store_in : Width → (to a : Word) → Option Code
+  store_in w to a = elim (float_move (access frame.promoted to w) frame.promoted w a) [
+    | some code ↦ some code
+    | none ↦ store_code w (address_code to) (word_code a) (access frame.promoted to w)
+  ]
+
   -- Code for the command. `temporary` is the first local that it may use.
   unfoldable pub command_code : (temporary : ℕ) → Command → Option Code
   command_code _ skip = some done
@@ -321,7 +355,7 @@ mod _ (frame : Frame) where
     a' ← command_code t a
     b' ← command_code t b
     some (test' then W.eqz W.i64 ⨾ W.if W.plain b' a' ⨾ done)
-  command_code _ (store w to a) = store_code w (address_code to) (word_code a) (access frame.promoted to w)
+  command_code _ (store w to a) = store_in w to a
   -- It computes all three before it stores.
   command_code t (store_long to a b) = guarded frame.promoted (
       word_code to >> some (one (W.local_set t)) >> word_code a >> some (one (W.local_set (t + 1)))
@@ -340,7 +374,7 @@ mod _ (frame : Frame) where
         (address_code to >> address_code from
           >> some (W.const (i32_of (suc size % 2 ^ 32)) ⨾ W.memory_copy ⨾ done)))
       (elim (width_for (suc size)) [
-        | some w ↦ store_code w (address_code to) (word_code (load w from)) (access frame.promoted to w)
+        | some w ↦ store_in w to (load w from)
         | none ↦ none
       ])
   command_code t (move_bytes to from count) = guarded frame.promoted (
