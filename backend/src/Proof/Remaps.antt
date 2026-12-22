@@ -26,6 +26,19 @@ from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from RattleLanguage.Options use bind, traverse
+from RattleLanguage.Proofs.Options use bind_found
+from RattleDenotation.Expressions use Locals
+use RattleDenotation.Operations as Ops
+from RattleDenotation.Operations use on_world
+from RattleDenotation.Platform use Event
+from RattleLanguage.Value use Value
+from RattleTrees.Node use op, ◌⊕◌
+from RattleTrees.Tree use root
+from WasmBackend.Proof.Control use After, Follows, goes_on, halts, hands_back, leaves, may_fault, returns, spent, stops, strays
+from WasmBackend.Proof.Moves use At, Computation
+from WasmBackend.Proof.Reaches use Answers, Now, Platform, now_of
+use WasmBackend.Proof.Reaches as R
 from Wasm.Interpreter use Host, Outcome, after_host, finished, out_of_fuel, perform, run
 from Wasm.Step use Stack, State, answered, is_reply, split
 use Wasm.Syntax as W
@@ -780,3 +793,55 @@ mod _ (h : Host) (m : Module) where
       goes rest (suc (suc fuel)) =
           rw (begins h m (suc fuel) s (args ++ vs) (W.call x) rest, performs fuel)
             (inr (suc fuel, omega, refl))
+
+-- ---- Pieces of the statement
+
+mod _ {A B : Type 0} (f : A → Option B) where
+  pub traverse_three : (a b c : A) (out : List B) → traverse f [ a, b, c ] ≡ some out
+      → (x y z : B) × (out ≡ [ x, y, z ]) × (f a ≡ some x) × (f b ≡ some y) × (f c ≡ some z)
+  traverse_three a b c out found =
+      let (x, is_x, m1) = bind_found (f a) _ found in
+      let (r1, is_r1, s1) = bind_found (traverse f [ b, c ]) _ m1 in
+      let (y, is_y, m2) = bind_found (f b) _ is_r1 in
+      let (r2, is_r2, s2) = bind_found (traverse f [ c ]) _ m2 in
+      let (z, is_z, m3) = bind_found (f c) _ is_r2 in
+      let out_is : out ≡ [ x, y, z ] = cc only (s1, s2, m3) in
+      (x, y, z, out_is, is_x, is_y, is_z)
+
+-- An address that a live block of MIR's has is in the WebAssembly memory.
+pub address_in_store : {setting : Setting} {image : ℕ} {places : RattleMini.Item.Places} {memory : Memory}
+    {bytes : ℕ → ℕ} {store : Store}
+    → Shown setting image places memory bytes store
+    → ExposedAreReal memory
+    → (k : BlockId) (b : Block) (a : ℕ) → get_elem? memory k ≡ some b → has_address b a ≡ true
+    → a < store.memory.pages * page_size
+address_in_store {memory = memory} shown real k b a found has =
+    let placed = (real k b found).1 in
+    let byte : has_byte a b ≡ true = grind_qf only (has, placed (grind_qf only has)) in
+    shown.readable a (grind_qf only (any_at (has_byte a) memory k b found byte))
+
+mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
+    (Fits : Memory → Locals → State → Type 0) (Gives : Memory → Value → State → Stack → Type 0)
+    (limit : ℕ) where
+  abbrev Then : (labels : ℕ → ℕ) → Now → Computation → Stack → Code → Outcome → Type 0
+  Then = After h wasm platform answers Fits Gives limit
+
+  -- MIR's remapping, at the root of its tree.
+  pub remapped : {labels : ℕ → ℕ} {m middle : Memory} {trace : List Event} {t : Computation}
+      {pointer : Pointer} {size new_size : ℕ} {choice : Option ℕ}
+      {next : Option Pointer → Computation} {answer : Option Pointer} {vs : Stack} {rest : Code}
+      {out : Outcome}
+      → root t ≡ op (inl (on_world (Ops.remap_pages pointer size new_size))) next
+      → remap_alone platform.target pointer size new_size choice m ≡ done (answer, middle)
+      → Then labels (now_of middle trace) (next answer) vs rest out
+      → Then labels (now_of m trace) t vs rest out
+  remapped _ _ (spent is) = spent is
+  remapped {choice = c} is does (may_fault it) = may_fault (R.remaps {choice = c} is does it)
+  remapped {choice = c} is does (stops it e) = stops (R.remaps {choice = c} is does it) e
+  remapped {choice = c} is does (halts it e) = halts (R.remaps {choice = c} is does it) e
+  remapped {choice = c} is does (goes_on {fuel = fuel} it fits w e) =
+      goes_on {fuel = fuel} (R.remaps {choice = c} is does it) fits w e
+  remapped {choice = c} is does (leaves {depth = depth} it fits e) =
+      leaves {depth = depth} (R.remaps {choice = c} is does it) fits e
+  remapped {choice = c} is does (hands_back it gives e) = hands_back (R.remaps {choice = c} is does it) gives e
+  remapped {choice = c} is does (strays it gives) = strays (R.remaps {choice = c} is does it) gives
