@@ -1,0 +1,201 @@
+-- Each request of one thread, answered by Rattle's machine as `Alone.antt` answers it on memory.
+--
+-- From a world whose history is `Good` (`PlatformWorld.antt`), `RattleMachine.World.perform`
+-- (Apache-2.0, Anthropic PBC) gives the answer and memory that `Alone.antt` and `perform_memory` give,
+-- or is undefined when they are, and the history stays good. An atomic or a wait reads the latest
+-- message (age 0).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Platform use Buffer, Event, OpenCall, SystemCall, requested
+from RattleLanguage.Bytes use Bytes, from_list, overwrite, range
+from RattleLanguage.Layout.Scalars use is_byte
+from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp, load, store
+from RattleLanguage.Options use all
+from RattleLanguage.Target use Target
+from RattleLanguage.Value use Pointer, Value, byte, no_provenance
+from RattleMachine.History use History
+from RattleMachine.World use World, fill_buffers, perform_plain, refusals, send_buffers, start_call
+from RattleMemory.Memory use Memory, MemoryChoice, load_bytes, perform_memory
+from RattleMemory.Result use Result, assume, done, impossible, require, required, undefined, ◌>>=◌, ◌>>◌
+from WasmBackend.Proof.Alone use fill_alone, send_alone, start_call_alone
+from WasmBackend.Proof.PlatformWorld use Good, plain_done, plain_undefined, world_of
+from RattleFunction.Proofs.Blocks use by_test
+from native.Bool use eqb, leb
+from native.List use drop, get_or, length
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- How our answers and the machine's agree
+
+pub by_result : {A Goal : Type 0} (r : Result A)
+    → ((a : A) → r ≡ done a → Goal) → (r ≡ undefined → Goal) → (r ≡ impossible → Goal) → Goal
+by_result (done a) is_done _ _ = is_done a refl
+by_result undefined _ is_undefined _ = is_undefined refl
+by_result impossible _ _ is_impossible = is_impossible refl
+
+pub by_option : {A Goal : Type 0} (found : Option A)
+    → ((a : A) → found ≡ some a → Goal) → (found ≡ none → Goal) → Goal
+by_option (some a) present _ = present a refl
+by_option none _ missing = missing refl
+
+-- Our answer, and the machine's, as `f` has it, from a world over the same memory `memory`.
+abbrev pub Fixed :
+    {A B : Type 0} → (A → B) → Memory → (B → List Event) → Result A → Result (B × World) → Type 0
+Fixed f memory trace (done a) machine =
+    (later : History) × Good memory later × (machine ≡ done (f a, world_of memory later (trace (f a))))
+Fixed _ _ _ undefined machine = machine ≡ undefined
+Fixed _ _ _ impossible _ = Unit {0}
+
+pub fixed_bind : {A B C D : Type 0} {f : A → B} {g : C → D} {memory : Memory}
+    {trace : B → List Event} {trace' : D → List Event}
+    (ours : Result A) (machine : Result (B × World)) (k : A → Result C) (k' : B × World → Result (D × World))
+    → Fixed f memory trace ours machine
+    → ((a : A) (later : History) → Good memory later
+        → Fixed g memory trace' (k a) (k' (f a, world_of memory later (trace (f a)))))
+    → Fixed g memory trace' (ours >>= k) (machine >>= k')
+fixed_bind (done a) _ k k' (later, good, is) rest = rw (is) (rest a later good)
+fixed_bind undefined _ k k' is _ = rw (is) refl
+fixed_bind impossible _ _ _ _ _ = tt
+
+-- Our answer and memory, and the machine's, from a good world.
+abbrev pub Agrees :
+    {A : Type 0} → (A → List Event) → Result (A × Memory) → Result (A × World) → Type 0
+Agrees trace (done r) machine =
+    (later : History) × Good r.1 later × (machine ≡ done (r.0, world_of r.1 later (trace r.0)))
+Agrees _ undefined machine = machine ≡ undefined
+Agrees _ impossible _ = Unit {0}
+
+pub agrees_bind : {A B : Type 0} {trace : A → List Event} {trace' : B → List Event}
+    (ours : Result (A × Memory)) (machine : Result (A × World)) (k : A × Memory → Result (B × Memory))
+    (k' : A × World → Result (B × World))
+    → Agrees trace ours machine
+    → ((a : A) (memory : Memory) (later : History) → Good memory later
+        → Agrees trace' (k (a, memory)) (k' (a, world_of memory later (trace a))))
+    → Agrees trace' (ours >>= k) (machine >>= k')
+agrees_bind (done r) _ k k' (later, good, is) rest = rw (is) (rest r.0 r.1 later good)
+agrees_bind undefined _ k k' is _ = rw (is) refl
+agrees_bind impossible _ _ _ _ _ = tt
+
+-- ---- Plain accesses
+
+pub plain_agrees : (target : Target) (o : MemoryOp) (choice : MemoryChoice o) {memory : Memory}
+    {history : History} (trace : List Event)
+    → Good memory history
+    → Agrees (λ answer. refusals o answer trace) (perform_memory target o choice memory)
+        (perform_plain target 0 o choice (world_of memory history trace))
+plain_agrees target o choice {memory} {history} trace good =
+    by_result (perform_memory target o choice memory)
+      (λ r went. subst (λ x. Agrees (λ answer. refusals o answer trace) x machine) (sym went)
+        (plain_done target o choice {after = r.1} trace {answer = r.0} good went))
+      (λ went. subst (λ x. Agrees (λ answer. refusals o answer trace) x machine) (sym went)
+        (plain_undefined target o choice history trace went))
+      (λ went. subst (λ x. Agrees (λ answer. refusals o answer trace) x machine) (sym went) tt)
+  where
+    machine : Result (MemoryAnswer o × World)
+    machine = perform_plain target 0 o choice (world_of memory history trace)
+
+-- A load keeps memory as it was.
+pub load_fixed : (target : Target) (pointer : Pointer) (size align : ℕ) {memory : Memory}
+    {history : History} (trace : List Event)
+    → Good memory history
+    → Fixed (λ (r : Bytes × Memory). r.0) memory (λ _. trace)
+        (perform_memory target (load pointer size align) tt memory)
+        (perform_plain target 0 (load pointer size align) tt (world_of memory history trace))
+load_fixed target pointer size align {memory} {history} trace good =
+    by_result (load_bytes memory pointer size align)
+      (λ bytes went.
+        let does : perform_memory target (load pointer size align) tt memory ≡ done (bytes, memory) =
+          rw (went) refl in
+        subst
+          (λ x. Fixed (λ (r : Bytes × Memory). r.0) memory (λ _. trace) x
+            (perform_plain target 0 (load pointer size align) tt (world_of memory history trace)))
+          (sym does) (plain_done target (load pointer size align) tt trace good does))
+      (λ went. rw (went) refl)
+      (λ went. rw (went) tt)
+
+-- ---- System calls
+
+pub send_fixed : (target : Target) (junk : ℕ → ℕ) (buffers : List Buffer) {memory : Memory}
+    {history : History} (trace : List Event)
+    → Good memory history
+    → Fixed (λ (sent : List (List ℕ)). sent) memory (λ _. trace) (send_alone target junk buffers memory)
+        (send_buffers target 0 junk buffers (world_of memory history trace))
+send_fixed _ _ [] {history = history} _ good = (history, good, refl)
+send_fixed target junk (buffer ∷ rest) {memory} trace good =
+    fixed_bind _ _ _ _ (load_fixed target buffer.start buffer.size 1 trace good) λ loaded later good'.
+      fixed_bind _ _ _ _ (send_fixed target junk rest trace good') λ others later' good''.
+        (later', good'', refl)
+
+pub start_fixed : (target : Target) (found : Option SystemCall) (name : String) (operands : List Value)
+    (junk : ℕ → ℕ) {memory : Memory} {history : History} (trace : List Event)
+    → Good memory history
+    → Fixed (λ (opened : OpenCall). opened) memory
+        (λ opened. trace ++ [ requested 0 opened.request ])
+        (start_call_alone target found name operands junk memory)
+        (start_call target 0 found name operands junk (world_of memory history trace))
+start_fixed target none name operands junk trace good = refl
+start_fixed target (some row) name operands junk {memory} trace good =
+    fixed_bind _ _ _ _ (load_fixed target (row.header operands).start (row.header operands).size 1 trace good)
+      λ header later good'.
+        fixed_bind _ _ _ _
+          (load_fixed target (row.list header.0 operands).start (row.list header.0 operands).size 1 trace
+            good')
+          λ list later' good''.
+            by_option (row.footprint header.0 list.0 operands)
+              (λ footprint is.
+                rw (is)
+                  (fixed_bind _ _ _ _ (send_fixed target junk footprint.sent trace good'')
+                    λ sent later'' good'''.
+                      by_test (row.accepts sent)
+                        (λ accepts. rw (accepts) (later'', good''', refl))
+                        (λ refuses. rw (refuses) refl)))
+              (λ is. rw (is) refl)
+
+-- What a reply writes.
+abbrev pub Filled : List Event → Result Memory → Result World → Type 0
+Filled trace (done after) machine =
+    (later : History) × Good after later × (machine ≡ done (world_of after later trace))
+Filled _ undefined machine = machine ≡ undefined
+Filled _ impossible _ = Unit {0}
+
+pub filled_step : {trace : List Event} (ours : Result (Unit {0} × Memory))
+    (machine : Result (Unit {0} × World)) (k : Memory → Result Memory) (k' : World → Result World)
+    → Agrees (λ _. trace) ours machine
+    → ((memory : Memory) (later : History) → Good memory later
+        → Filled trace (k memory) (k' (world_of memory later trace)))
+    → Filled trace (ours >>= λ s. k s.1) (machine >>= λ s. k' s.1)
+filled_step (done r) _ k k' (later, good, is) rest = rw (is) (rest r.1 later good)
+filled_step undefined _ k k' is _ = rw (is) refl
+filled_step impossible _ _ _ _ _ = tt
+
+pub fill_filled : (target : Target) (buffers : List Buffer) (received : List (List ℕ)) {memory : Memory}
+    {history : History} (trace : List Event)
+    → Good memory history
+    → Filled trace (fill_alone target buffers received memory)
+        (fill_buffers target 0 buffers received (world_of memory history trace))
+fill_filled _ [] received {history = history} _ good =
+    by_test (eqb (length received) 0)
+      (λ none_left. rw (none_left) (history, good, refl))
+      (λ some_left. rw (some_left) tt)
+fill_filled target (buffer ∷ rest) received {memory} {history} trace good =
+    let new = map (λ n. byte n no_provenance) (get_or received 0 []) in
+    by_test (leb (length new) buffer.size && all is_byte new)
+      (λ fits.
+        rw (fits)
+          (by_result (load_bytes memory buffer.start buffer.size 1)
+            (λ old loaded.
+              let bytes = overwrite (range 0 (length new)) (from_list new) old in
+              rw (loaded)
+                (filled_step (perform_memory target (store buffer.start buffer.size 1 bytes) tt memory)
+                  (perform_plain target 0 (store buffer.start buffer.size 1 bytes) tt
+                    (world_of memory history trace))
+                  (λ m. fill_alone target rest (drop 1 received) m)
+                  (λ w. fill_buffers target 0 rest (drop 1 received) w)
+                  (plain_agrees target (store buffer.start buffer.size 1 bytes) tt trace good)
+                  λ _ later good'. fill_filled target rest (drop 1 received) trace good'))
+            (λ loaded. rw (loaded) refl)
+            (λ loaded. rw (loaded) tt)))
+      (λ too_long. rw (too_long) tt)

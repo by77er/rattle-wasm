@@ -69,6 +69,7 @@ pub mod Atomics
 pub mod AtomicOps
 pub mod Specials
 pub mod PlatformWorld
+pub mod PlatformRequests
 pub mod PlatformSolo
 pub mod Whole
 pub mod Theorem
