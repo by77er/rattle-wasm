@@ -1,17 +1,13 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.mandel.crate.given use escape-given, main-given
+from Rattle.mandel.crate.given use main-given
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌, ◌<◌
 from std.Path use ◌≡◌
-
-abbrev pub escape {𝓁} : escape-given {𝓁, _}
-escape = record {
-  loop-i = λ now. now.i ≤ 400;
-}
 
 abbrev pub main {𝓁} : main-given {𝓁, _}
 main = record {
   loop-row = λ now. (now.total ≤ now.row * 720000) × (now.row ≤ 1800) × (now.size ≡ 1800);
   loop-col = λ now. (now.total ≤ now.row * 720000 + now.col * 400) × (now.col ≤ 1800) × (now.row < 1800) × (now.size ≡ 1800);
+  loop-i = λ now. (now.i ≤ 400) × (now.total ≤ now.row * 720000 + now.col * 400) × (now.col < 1800) × (now.row < 1800) × (now.size ≡ 1800);
 }

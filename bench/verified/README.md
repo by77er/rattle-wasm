@@ -19,7 +19,7 @@ versions in `bench/` panic on overflow and on bad indices, so their MIR keeps a 
 | benchmark | proved `#[never_panics]` | hand-written proof |
 |---|---|---|
 | sieve | `count_primes` | none: 3 loop invariants |
-| mandel | `escape` (split out), using `std::num::MaybeNan<f64>` | none: 3 loop invariants |
+| mandel | none: its loops are in `main` (`#[unconfined]`), proved free of overflow; `std::num::MaybeNan<f64>` | none: 3 loop invariants |
 | fib | `fib`, with `requires { n ≤ 90 }` | about 40 lines |
 | sort | `partition`, `quicksort` | about 200 lines |
 | trees | `make`, `check` | about 120 lines |
@@ -30,8 +30,12 @@ the Collatz conjecture for arbitrary inputs, and far too much computing for the 
 Notes from the study:
 - `mandel` uses `MaybeNan<f64>`, IEEE arithmetic with no precondition, as the Rust dialect's `f64` is. Plain
   `f64` operators each carry a "the result isn't NaN" obligation, which would need about 200 lines of IEEE proofs.
-- `sieve` needs no `requires`: `Vec`'s invariant bounds its length, which bounds `m + p`. `Vec::push` and
-  `Box::new` can only abort when the heap runs out, which isn't a panic.
+- `sieve` needs no `requires`: `Vec`'s invariant bounds its length, which bounds `m + p`. Its vector is
+  `vec![false; limit]`, as in `bench/sieve.rt`; `Literal::repeated` ensures that it is `limit` copies of
+  `false`. (The study's version pushed `limit` times; changed 22 Dec, see Results.) Allocation can only
+  abort when the heap runs out, which isn't a panic.
+- `mandel` has the same loops as `bench/mandel.rt`, all in `main`. (The study's version split the inner
+  loop out as `escape`; changed 22 Dec.) Its arithmetic stays `MaybeNan<f64>`, for the reason above.
 - `fib`'s bound (`n ≤ 90`) comes from a computed check that the first 91 Fibonacci numbers fit in a `u64`.
 - `trees` declares `round: u32` where `bench/trees.rt` leaves it to inference; the behaviour is the same.
 - Mutants fail as they should: for example `while m <= limit` in `sieve`, `n ≤ 94` in `fib`.
@@ -88,9 +92,31 @@ built with `OPTIMIZE=1` at the same commit. Load average 4.5 before, 3.9 after (
 In Node, ours: fib 2.806 → 1.854, sieve 4.373 → 3.711, sort 2.011 → 1.620, mandel 1.726 → 3.810, trees
 1.641 → 1.649 (Rust-dialect → verified).
 
-`fib` and `sort` gain from bare arithmetic (1.50× and 1.31×). `trees` doesn't change. `sieve` is 12% slower
-and `mandel` nearly 2× slower in the verified form. Neither is explained yet. The programs differ in more
-than their checks: `mandel`'s loop is a separate function `escape` over `MaybeNan<f64>`, a wrapper whose
-operators go through library functions, where `bench/mandel.rt` has the whole loop in `main` over plain `f64`; and
-`sieve` fills its vector with a loop of `push`es, where `bench/sieve.rt` uses `vec![false; limit]`. So the
-verified set is not a pure measure of what overflow checks cost.
+`fib` and `sort` gain from bare arithmetic (1.50× and 1.31×). `trees` doesn't change. In that run `sieve`
+was 12% slower and `mandel` nearly 2× slower in the verified form, because the programs then differed in
+more than their checks.
+
+### sieve and mandel made the same programs (22 Dec, later)
+
+`sieve` now allocates with `vec![false; limit]` and `mandel` has `bench/mandel.rt`'s loops in `main` (see
+the notes above). Both verify with the stock compiler (a full `bazel build`, then the verdict with `--mir`),
+print the same as before (15700878 and 232720983), and agree in x86-64, Node, Wasmtime, workerd and Chrome.
+Median of 5 runs, `heavy mid 2 bench/run.sh 5 sieve vsieve mandel vmandel`, all four in one run, built at
+the same commit with `OPTIMIZE=1` (load 2.0 before, 2.2 after). Raw: `bench/times/valign.tsv`.
+
+| | Rust release | Rust checked | **Rust-dialect, ours** | **verified, ours** | Node: dialect → verified | Rattle native: dialect, verified |
+|---|---|---|---|---|---|---|
+| sieve | 0.436 | 0.469 | 1.649 | **1.383** | 4.221 → 2.274 | 0.516, 0.447 |
+| mandel | 0.491 | 0.493 | 1.061 | **2.085** | 1.715 → 3.789 | 0.595, 0.607 |
+
+`sieve` is now 1.19× faster verified, as the bare arithmetic leads one to expect. `mandel`'s module did not
+change at all: `OPTIMIZE=1` had already inlined `escape` into `main`, and the new MIR optimizes to a
+byte-identical `vmandel.wasm`. Its slowness is not MaybeNan's arithmetic either (the backend treats
+`maybe_nan binary64` as `f64`, with the same code). It is that `main` gets **no promoted homes**: the
+compiler keeps homes in WebAssembly locals only when no innermost loop of the function has a statement
+that isn't direct, and plain Rattle's `println!` inlines into `main` a write-all loop whose `write` system
+call is such a statement. So that one loop, run once, leaves the hot loop's `x`, `y`, `i` in the frame.
+`bench/mandel.rt`'s `main` has no such loop and keeps its homes in locals. Letting a system call not count
+against promotion (a choice of the compiler, which the proof doesn't constrain) gives `main` 36 promoted
+homes with code; that change belongs to the promotion work and is not made here. Until then, the verified
+mandel measures that, not its checks.

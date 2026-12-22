@@ -377,12 +377,17 @@ fib's Rust-dialect build is named `benchfib`, because `tests/wasm/fib.rt` takes 
 |---|---|---|---|---|---|
 | collatz | 0.669 | 1.133 | 1.135 | — (doesn't verify) | 0.921 |
 | fib | 0.497 | 0.852 | 2.262 (2.451 before the calls change) | 1.375 | 0.710 |
-| sieve | 0.430 | 0.457 | 1.580 | 1.787 | 0.487 |
+| sieve | 0.430 | 0.457 | 1.580 | 1.383 * | 0.487 |
 | sort | 0.590 | 0.609 | 1.645 | 1.306 | 0.664 |
-| mandel | 0.509 | 0.513 | 1.068 | 2.107 | 0.603 |
+| mandel | 0.509 | 0.513 | 1.068 | 2.085 * | 0.603 |
 | trees | 0.448 | 0.453 | 1.307 | 1.319 | 0.216 |
 
-The verified sieve and mandel are not yet the same programs as their Rust-dialect counterparts (sieve
-fills its vector by pushing; mandel calls a separate `escape` over `MaybeNan<f64>`), so their column
-measures more than the checks; see `bench/verified/README.md`. Every program here prints the same in
+\* Later on 22 Dec the verified sieve and mandel were made the same programs as their Rust-dialect
+counterparts (sieve allocates with `vec![false; limit]`; mandel has its loops in `main`), verified
+again, and timed in one run with sieve and mandel (`bench/times/valign.tsv`, load ~2: sieve 1.649 →
+1.383 verified, mandel 1.061 → 2.085). sieve's verified column now measures the checks. mandel's
+module is byte-identical to before (the optimizer had already inlined `escape`); it is slow because a
+`write` loop that `println!` inlines into `main` stops `main` from promoting any home, so its hot loop
+runs from the frame, while `bench/mandel.rt`'s `main` keeps its homes in f64 locals. MaybeNan's code is
+the same as `f64`'s. See `bench/verified/README.md`. Every program here prints the same in
 x86-64, Node, Wasmtime, `workerd` and Chrome; Rattle's interpreter runs out of steps on all of them.

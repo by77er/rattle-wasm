@@ -5,12 +5,7 @@
 fn count_primes(limit: usize) -> u64
     ensures { result ≤ limit }
 {
-    let mut composite: Vec<bool> = Vec::new();
-    let mut i: usize = 0;
-    while i < limit {
-        composite.push(false);
-        i += 1;
-    }
+    let mut composite: Vec<bool> = vec![false; limit];
     let mut count: u64 = 0;
     let mut p: usize = 2;
     while p < limit {

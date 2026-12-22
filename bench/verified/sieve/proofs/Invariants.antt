@@ -8,7 +8,6 @@ from std.Path use ◌≡◌
 
 abbrev pub count_primes {𝓁} : count_primes-given {𝓁, _}
 count_primes = record {
-  loop-i = λ now. (length now.composite ≡ now.i) × (now.i ≤ now.limit);
   loop-p = λ now. (length now.composite ≡ now.limit) × (now.count + 1 ≤ now.p) × (now.count ≤ now.limit);
   loop-m = λ now. (length now.composite ≡ now.limit) × (now.count ≤ now.p) × (now.p < now.limit);
 }
