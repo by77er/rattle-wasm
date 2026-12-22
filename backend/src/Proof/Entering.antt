@@ -65,6 +65,7 @@ from RattleMiniProof.Objects.Layouts use is_type_size
 from Wasm.Step use Store
 from WasmBackend.Proof.Convention use Entry, result_of
 from WasmBackend.Proof.Frame use Activation
+from WasmBackend.Proof.Exposed use ExposedAreReal
 from WasmCompiler.Straight use Goes, goes_within
 from native.Bool use eqb, ltb
 from native.List use get_elem?
@@ -72,7 +73,7 @@ from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use some, some-injective
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- The host's calls that stop the program stop it: they trap, unless the fuel runs out first.
 abbrev pub Stops : Host → Module → Type 0
@@ -243,6 +244,7 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ) where
       result_type = result_of i;
       has_result_type = planned.has_result_type;
       result_is_lent = lent;
+      start_real = subst⁻¹ ExposedAreReal entry.same_memory entry.exposed_are_real;
     }
 
 -- ---- The frame before the prologue's stores
@@ -304,6 +306,7 @@ mod _ (this : Activation) (agree : Agree (Described this) this.start.memory this
   laid_out bytes keeps has_result = record {
     in_frame = in_frame bytes keeps;
     has_result_address = has_result;
+    exposed_are_real = this.start_real;
   }
 
 -- ---- The prologue's stores

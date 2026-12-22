@@ -56,20 +56,17 @@ from WasmBackend.Proof.Aggregates use
 from WasmBackend.Proof.Tables use
     evaluates_align_from, evaluates_function_pointer, evaluates_is_same, evaluates_size_from,
     evaluates_table_pointer
+from WasmBackend.Proof.Provenance use evaluates_expose, evaluates_with_exposed
 from WasmBackend.Proof.Memory use
     evaluates_address_of, evaluates_load, evaluates_static_pointer, evaluates_variant_at,
     read_constant_is_simple, store_is_simple
 
 mod _ (target : Target) (this : Activation) (scope : Scope this) where
-  -- What is not proved yet: the rvalues that find a thread local or an exposed pointer, or expose
-  -- one, and the vector and bulk statements.
+  -- What is not proved yet: the rvalue that finds a thread local, and the vector and bulk
+  -- statements.
   pub record Apart : Type 1 where
     pub thread_local : (id : RattleLanguage.Syntax.StaticId)
         → Evaluates target this scope (Syn.thread_local_pointer id)
-    pub exposes : (operands : List Operand)
-        → Evaluates target this scope (Syn.intrinsic Syn.expose_provenance operands)
-    pub finds_exposed : (operands : List Operand)
-        → Evaluates target this scope (Syn.intrinsic Syn.with_exposed_provenance operands)
     pub vectors : (local : Local) (op : _) → IsSimple target this scope (Syn.Statement.vector local op)
     pub bulk : (local : Local) (op : _) (operands : List Operand)
         → IsSimple target this scope (Syn.bulk local op operands)
@@ -85,8 +82,9 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) where
   evaluates_intrinsic _ (Syn.repeat t) operands = evaluates_repeat target this scope t operands
   evaluates_intrinsic _ (Syn.transmute a b) operands =
       evaluates_transmute target this scope a b operands
-  evaluates_intrinsic apart Syn.expose_provenance operands = apart.exposes operands
-  evaluates_intrinsic apart Syn.with_exposed_provenance operands = apart.finds_exposed operands
+  evaluates_intrinsic _ Syn.expose_provenance operands = evaluates_expose target this scope operands
+  evaluates_intrinsic _ Syn.with_exposed_provenance operands =
+      evaluates_with_exposed target this scope operands
   evaluates_intrinsic _ name operands = by_computing target this scope (Syn.intrinsic name operands)
 
   pub evaluates : Apart → (rvalue : Rvalue) → Evaluates target this scope rvalue

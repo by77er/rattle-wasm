@@ -5,9 +5,8 @@
 -- own: both are plain memory operations, which `remembering` runs. The compiler moves the operand's
 -- number into the home (`RattleMini.Simple.run_intrinsic`), so the code is a plain move.
 --
--- Finding an exposed pointer gives the provenance of the exposed block that holds the address. The
--- frame says nothing of exposed blocks, so `evaluates_with_exposed_if` needs that every exposed block
--- is one that other code can reach (`ExposedAreReal`): exposing keeps it (`exposed_stay_real`).
+-- Finding an exposed pointer gives the provenance of the exposed block that holds the address, which
+-- the frame says other code can reach (`IsLaidOut.exposed_are_real`, `WasmBackend.Proof.Exposed`).
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
 from RattleDenotation.Context use as_usize, usize_value
@@ -36,6 +35,7 @@ from RattleTrees.Proofs.Tree use node-bind, pure-bind, root-node
 from RattleTrees.Tree use ◌>>=◌
 from WasmBackend.Proof.Assigning use Poised, SameRights, same_rights, scene_at, view_of
 from WasmBackend.Proof.Claims use Evaluates
+from WasmBackend.Proof.Exposed use ExposedAreReal
 from WasmBackend.Proof.Frame use Activation, Described, Scope
 from WasmBackend.Proof.Homes use home_facts
 from WasmBackend.Proof.Located use number_value, on_x86
@@ -192,14 +192,6 @@ exposed_rights this h found =
 abbrev is_some_real : Option Block → Bool
 is_some_real found = elim found [ some it ↦ is_real it | none ↦ false ]
 
--- Every exposed block is one that other code can reach.
-abbrev pub ExposedAreReal : Memory → Type 0
-ExposedAreReal memory =
-    (id : BlockId) (block : Block)
-    → get_elem? memory id ≡ some block
-    → block.exposed ≡ true
-    → is_real block ≡ true
-
 found_block : (test : Block → Bool) (first : ℕ) (memory : Memory) (id : BlockId) (it : Block)
     → find_block test first memory ≡ some (id, it)
     → (index : ℕ) × (id ≡ first + index) × (get_elem? memory index ≡ some it) × (test it ≡ true)
@@ -240,43 +232,6 @@ mod _ (Describes : Provenance → Type 0) (memory : Memory) (address : ℕ)
   -- The pointer that a cast from this address finds has a public provenance.
   pub cast_is : P (cast_pointer address (find_block (exposes address) 0 memory))
   cast_is = cast_found (find_block (exposes address) 0 memory) refl
-
-exposing_stays_real : (memory : Memory) (id : BlockId)
-    → block_is is_real memory id ≡ true
-    → ExposedAreReal memory
-    → (found : Option Block)
-    → get_elem? memory id ≡ found
-    → ExposedAreReal (exposing memory id found)
-exposing_stays_real _ _ _ real none _ = real
-exposing_stays_real memory id shared real (some block) is_block = λ other it is_it is_exposed.
-    let (old, has_old, same) = old_block memory id block is_block other it is_it in
-    by_equality other id
-      (λ same_id.
-        let was_real : is_real block ≡ true = ap is_some_real (sym is_block) ∙ shared in
-        let is_old : old ≡ block =
-          some-injective _ _ (sym has_old ∙ ap (get_elem? memory) same_id ∙ is_block) in
-        ap is_real same ∙ subst⁻¹ (λ (b : Block). is_real b ≡ true) is_old was_real)
-      λ differs.
-        let is_old : it ≡ old =
-          some-injective _ _ (sym is_it ∙ set_other memory id other _ differs ∙ has_old) in
-        subst⁻¹ (λ (b : Block). is_real b ≡ true) is_old
-          (real other old has_old (subst (λ (b : Block). b.exposed ≡ true) is_old is_exposed))
-
-exposed_real : (memory : Memory) (found : Option BlockId)
-    → ((id : BlockId) → found ≡ some id → block_is is_real memory id ≡ true)
-    → ExposedAreReal memory
-    → ExposedAreReal (mark_exposed found memory)
-exposed_real _ none _ real = real
-exposed_real memory (some id) shared real =
-    exposing_stays_real memory id (shared id refl) real (get_elem? memory id) refl
-
--- Exposing a pointer that other code can reach keeps every exposed block reachable.
-pub exposed_stay_real : (memory : Memory) (pointer : Pointer)
-    → ((id : BlockId) → block_id pointer ≡ some id → block_is is_real memory id ≡ true)
-    → ExposedAreReal memory
-    → ExposedAreReal (mark_exposed (block_id pointer) memory)
-exposed_stay_real memory pointer is_shared real =
-    exposed_real memory (block_id pointer) is_shared real
 
 -- ## The two intrinsics
 
@@ -372,3 +327,8 @@ mod _ (tg : Target) (this : Activation) (scope : Scope this) where
                                 refl).0))))))
   evaluates_with_exposed_if _ [] _ _ _ _ found _ _ _ _ _ _ _ = absurd (cc only found)
   evaluates_with_exposed_if _ (_ ∷ _ ∷ _) _ _ _ _ found _ _ _ _ _ _ _ = absurd (cc only found)
+
+  pub evaluates_with_exposed : (operands : List Operand)
+      → Evaluates tg this scope (Syn.intrinsic Syn.with_exposed_provenance operands)
+  evaluates_with_exposed =
+      evaluates_with_exposed_if (λ _ _ _ now. now.frame.is_laid_out.exposed_are_real)

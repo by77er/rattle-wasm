@@ -296,6 +296,7 @@ mod _ (this : Activation) (hp : Heap) (same_memory : hp.memory ≡ this.start.me
             frame =
                 still_laid_out so_far.frame this.start.memory new
                   (in_frame_after so_far.frame well_formed new in_home)
+                  so_far.frame.exposed_are_real
                   λ a low _. stays a (omega only low);
             keeps_above = λ a is_above. stays a is_above ∙ so_far.keeps_above a is_above;
             values = λ local other before is_other.

@@ -35,6 +35,7 @@ from WasmBackend.Program use
     Layout, Tree, entry, first_frame, frame_for, image, laid, leaf, module_of, numbered, places_in,
     stack_bottom, stack_size
 from WasmBackend.Proof.Convention use Described, Entry, Shown, lent_by
+from WasmBackend.Proof.Exposed use ExposedAreReal
 from WasmBackend.Proof.Reaches use End, aborted, faulted, returned
 from WasmBackend.Proof.Linking use at_index, module_helps, one_tree, placed, places_fit
 from WasmBackend.Proof.WordCode use Helps
@@ -105,6 +106,7 @@ pub record Launch (setting : Setting) (places : Places) (m : Module) : Type 0 wh
   pub agree : Agree (Described setting image places) memory (initial m).memory.bytes
   pub shown : Shown setting image places memory (initial m).memory.bytes (initial m)
   pub no_own : (id : BlockId) → own_part setting memory id ≡ none
+  pub exposed_are_real : ExposedAreReal memory
 
 -- ---- The theorem
 
@@ -167,6 +169,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     well_formed = launch.well_formed;
     agree = launch.agree;
     shown = launch.shown;
+    exposed_are_real = launch.exposed_are_real;
   }
 
   -- ---- What `Functions` takes, from the link step

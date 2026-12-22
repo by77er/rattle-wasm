@@ -32,7 +32,7 @@ from WasmBackend.Proof.Frame use Activation
 from WasmBackend.Proof.Held use has_tables
 from WasmBackend.Proof.Image use HasTables
 from WasmBackend.Proof.Launching use
-    agree, first as mir_start, memory, no_own, setting_here, shown, well_formed
+    agree, exposed_real, first as mir_start, memory, no_own, setting_here, shown, well_formed
 from WasmBackend.Proof.Linking use
     Listed, both_true, main_first, item_from, listing, one_tree, places_fit, segment_of, static_from
 from WasmBackend.Proof.Whole use Launch, Mir, OthersHere, ProgramEnds, RestHere, program_ends
@@ -132,6 +132,9 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
 
   pub launch : Launch setting (places_in tree) m
   launch = record {
+    exposed_are_real =
+        exposed_real source layout.statics tree is_for_x86 fits are_kept once layout.datums bytes
+          has_bytes small from_datums;
     memory = memory source layout.statics tree is_for_x86 fits are_kept once layout.datums bytes
       has_bytes small from_datums;
     placement = placement source layout.statics tree;

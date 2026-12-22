@@ -31,6 +31,7 @@ from Wasm.Syntax use Module, i64_of
 from WasmBackend.Proof.Assigning use stays_well_formed
 from WasmBackend.Proof.CallSite use AtCall, entry_at_call, entry_is_low, entry_of, invocation_of, params_of
 from WasmBackend.Proof.Convention use Entry, Exit, lent_by
+from WasmBackend.Proof.Exposed use ExposedAreReal
 from WasmBackend.Proof.Frame use
     Activation, Described, HasValue, IsFrame, Scope, Stands, encoding_in, frame_pointer, is_readable_in,
     is_writable_in, rights_in, scene_of, the_frame
@@ -124,17 +125,18 @@ mod _ {this : Activation} {scope : Scope this} where
         (has : HasValue this later new target value)
       → Grows this.setting memory later
       → InFrame this.start (Described this) scope.blocks later new
+      → ExposedAreReal later
       → ((a : ℕ)
           → IsOwn this a
           → (a < home_address this has.home)
             ⊎ (home_address this has.home + padded has.home.size ≤ a)
           → new a ≡ bytes a)
       → IsFrame this scope (update locals target value) later new
-  with_result {locals} frame target value later new has grows in_frame same =
+  with_result {locals} frame target value later new has grows in_frame real same =
       let order = is_ordered this in
       let facts = home_facts this target has.home has.is_home in
       record {
-        is_laid_out = still_laid_out frame.is_laid_out later new in_frame λ a low high.
+        is_laid_out = still_laid_out frame.is_laid_out later new in_frame real λ a low high.
             same a (inr (low, omega only (high, order.has_return)))
               (inr (omega only (low, facts.is_inside)));
         has_values = λ local found is_set.
@@ -407,6 +409,7 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (scope : Scope this) (touch
                 bytes = exit.bytes;
                 well_formed = exit.well_formed;
                 frame = with_result c.st.frame target value later exit.bytes has grows_back in_frame_back
+                    exit.exposed_are_real
                     λ a own apart. own_back a own (grind_qf only (is, apart, type_sized));
                 seen = touched;
                 shows = shows_back;
@@ -422,5 +425,6 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (scope : Scope this) (touch
                 is c.facts.has_size in
             let frame1 : IsFrame this scope locals later exit.bytes =
               with_others_changes c.st.frame later exit.bytes grows_back in_frame_back
+                exit.exposed_are_real
                 λ a own. own_back a own (grind_qf only is) in
             by_size c.home.size refl is frame1 holds small sized

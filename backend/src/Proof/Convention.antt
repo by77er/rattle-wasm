@@ -28,6 +28,7 @@ from Wasm.Step use Store
 use Wasm.Syntax as W
 from Wasm.Syntax use i64_of
 from WasmBackend.Proof.Frame use is_readable_in
+from WasmBackend.Proof.Exposed use ExposedAreReal
 from native.Bool use leb
 from native.List use drop, get_elem?, length, replicate, take
 from std.Bool use Bool, false, not, true, ◌&&◌
@@ -110,6 +111,7 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) where
     pub well_formed : IsWellFormed setting memory start.bytes
     pub agree : Agree Described memory start.bytes
     pub shown : Shown memory start.bytes store
+    pub exposed_are_real : ExposedAreReal memory
 
   -- The callee has given back `value`, in the word `word` or at the result's address, and kept its
   -- caller's private bytes above its frame.
@@ -123,6 +125,7 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) where
     pub well_formed : IsWellFormed setting later bytes
     pub agree : Agree Described later bytes
     pub shown : Shown later bytes store'
+    pub exposed_are_real : ExposedAreReal later
     pub small : word < 2 ^ 64
     pub has_result : elim (is_word (result_of i)) [
       | true ↦ HoldsIn later value (word_bytes word)

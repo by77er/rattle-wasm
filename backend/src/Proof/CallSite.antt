@@ -289,6 +289,7 @@ mod _ (this : Activation) (scope : Scope this) (touched : List History.Access) (
         well_formed = st.well_formed;
         agree = st.frame.is_laid_out.in_frame.agree;
         shown = shown_of {this = this} {touched = touched} st.shows;
+        exposed_are_real = st.frame.is_laid_out.exposed_are_real;
       }
 
   -- What holds at a call once its words are ready: the caller's frame, the values and the words that

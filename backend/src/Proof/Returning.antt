@@ -33,6 +33,7 @@ from Wasm.Syntax use Code, Module, done, i64_of, ◌then◌, ◌⨾◌
 from WasmBackend.Bodies use passed_code, return_code, run_statement
 from WasmBackend.Proof.Control use After, hands_back, may_fault, spent
 from WasmBackend.Proof.Convention use HoldsIn, Shown
+from WasmBackend.Proof.Exposed use ExposedAreReal
 from WasmBackend.Proof.Frame use
     Activation, Described, Scope, Stands, encoding_in, frame_pointer, rights_in, scene_of, the_frame
 from WasmBackend.Proof.Passing use IsInside, pushes_passed, word_for, word_found
@@ -83,6 +84,7 @@ mod _ (this : Activation) (result : Concrete) where
     pub well_formed : IsWellFormed this.setting later bytes
     pub in_frame : InFrame this.start (Described this) scope.blocks later bytes
     pub shown : Shown this.setting this.image this.places later bytes s.store
+    pub exposed_are_real : ExposedAreReal later
     pub has_result : elim (is_word result) [
       | true ↦ HoldsIn this.setting this.image this.places later value (word_bytes word)
       | false ↦ HoldsIn this.setting this.image this.places later value (bytes_from this.result bytes)
@@ -190,6 +192,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
         bytes = st.bytes;
         well_formed = st.well_formed;
         in_frame = st.frame.is_laid_out.in_frame;
+        exposed_are_real = st.frame.is_laid_out.exposed_are_real;
         shown = shown_of {this = this} {touched = touched} st.shows;
         has_result = rw is (subst (λ own. Holds own (encoding_in this before) value (word_bytes word))
             this.same_declarations holds);
@@ -304,6 +307,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
             stays_well_formed new st.well_formed done.changes.are_bytes λ address.
               elim (changed address) [ | inl kept ↦ inl kept | inr hidden ↦ inr hidden.0 ];
         in_frame = frame_after_writes st.frame.is_laid_out.in_frame new changed;
+        exposed_are_real = st.frame.is_laid_out.exposed_are_real;
         shown = shown_of {this = this} {touched = touched} did.shows;
         has_result = rw is (subst (λ own. Holds own (encoding_in this before) value (bytes_from this.result new))
             this.same_declarations done.holds);

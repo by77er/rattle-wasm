@@ -31,6 +31,7 @@ from RattleMiniProof.Machine.Meaning use AllIn
 from RattleTrees.Node use op
 from RattleTrees.Proofs.Tree use root-node
 from RattleTrees.Tree use node
+from WasmBackend.Proof.Exposed use ExposedAreReal, set_keeps_real
 from WasmBackend.Proof.Frame use Activation, Described, IsFrame, IsLaidOut, PublicIn, Scope, encoding_in, frame_pointer, rights_in
 from WasmBackend.Proof.Assigning use SameRights, stays_well_formed
 from WasmBackend.Proof.Homes use IsOwn, IsScratch, is_ordered, is_unreachable, with_others_changes, with_scratch
@@ -508,6 +509,10 @@ mod _ {this : Activation} (h : Heap) (bytes : ℕ → ℕ) {scope : Scope this}
                     is_address (stands (a - pointer.address) (grind_qf only inside)))
                 λ a outside. grind_qf only outside in
             with_others_changes scratched memory new grows in_frame
+              (subst ExposedAreReal is_set
+                (set_keeps_real h.memory id block new_block points.1
+                  (λ is_exposed. frame.is_laid_out.exposed_are_real id block points.1 is_exposed)
+                  frame.is_laid_out.exposed_are_real))
               λ a is_own. grind_qf only (is_not_mirs old are_mirs a (inl is_own));
       }
 

@@ -35,6 +35,7 @@ from RattleMiniProof.Machine.Meaning use Frame, Rights
 from RattleMiniProof.Machine.Scene use Fits, Scene
 use RattleMachine.History
 from Wasm.Step use State
+from WasmBackend.Proof.Exposed use ExposedAreReal
 from WasmBackend.Proof.Commands use Room
 from WasmBackend.Proof.WordCode use Shows
 from native.List use get_elem?
@@ -99,6 +100,8 @@ pub record Activation : Type 1 where
         × ((n a : ℕ) → size setting.program.declarations result_type ≡ some n
             → result ≤ a → a < result + n
             → (is_private setting start.memory a ≡ true) × (start.is_lent a ≡ true))
+  -- Every exposed block of MIR's memory at the start is reachable.
+  pub start_real : ExposedAreReal start.memory
 
 mod _ (this : Activation) where
   abbrev pub frame_pointer : ℕ
@@ -149,6 +152,7 @@ mod _ (this : Activation) where
   pub record IsLaidOut (scope : Scope) (memory : Memory) (bytes : ℕ → ℕ) : Type 0 where
     pub in_frame : InFrame this.start Described scope.blocks memory bytes
     pub has_result_address : load 8 (frame_pointer - result_depth) bytes ≡ this.result
+    pub exposed_are_real : ExposedAreReal memory
 
   pub record HasValue (memory : Memory) (bytes : ℕ → ℕ) (local : Local) (value : Value)
       : Type 0 where

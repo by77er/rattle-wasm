@@ -463,6 +463,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
             well_formed = ret.well_formed;
             agree = ret.in_frame.agree;
             shown = ret.shown;
+            exposed_are_real = ret.exposed_are_real;
             small = ret.small;
             has_result = rw (← same_result) ret.has_result;
           }

@@ -26,6 +26,7 @@ from Wasm.Syntax use Module
 from RattleLanguage.Value use BlockId, uninit
 from RattleMiniProof.Data.Chunks use byte_at
 from WasmBackend.Proof.Convention use Shown
+from WasmBackend.Proof.Exposed use ExposedAreReal
 from RattleMemory.Result use done
 from RattleMini.Chunks use Datum, total
 from RattleMini.Item use Item, descriptor_item, static_item, table_item
@@ -411,6 +412,10 @@ mod _ (source : Source) (statics : List StaticId) (tree : Tree)
         grind_qf only (start, at.full.1.inside, small, image_value) in
       (subst (λ (b : Block). is_real b ≡ true) (sym at.is_block) real,
         ap (λ (b : Block). b.addresses.start) at.is_block)
+
+  -- Every block of MIR's first memory is a static, which other code can reach.
+  pub exposed_real : ExposedAreReal memory
+  exposed_real id block found _ = (block_real id block found).0
 
   cond_small : (c : Bool) (x : ℕ) → x < 256 → cond c x 0 < 256
   cond_small true _ small_x = small_x
