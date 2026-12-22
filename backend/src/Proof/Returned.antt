@@ -29,7 +29,7 @@ from Wasm.Step use Stack, State, Store, with_memory
 use Wasm.Syntax as W
 from Wasm.Syntax use Module, i64_of
 from WasmBackend.Proof.Assigning use stays_well_formed
-from WasmBackend.Proof.Calling use AtCall, entry_at_call, entry_is_low, entry_of, invocation_of, params_of
+from WasmBackend.Proof.CallSite use AtCall, entry_at_call, entry_is_low, entry_of, invocation_of, params_of
 from WasmBackend.Proof.Convention use Entry, Exit, lent_by
 from WasmBackend.Proof.Frame use
     Activation, Described, HasValue, IsFrame, Scope, Stands, encoding_in, frame_pointer, is_readable_in,

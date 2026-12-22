@@ -69,7 +69,7 @@ from RattleDenotation.Denotation use finish_with
 from RattleFunction.Proofs.Blocks use by_test
 from RattleLanguage.Syntax use Ty, local_types
 from RattleTrees.Proofs.Tree use pure-bind
-from WasmBackend.Proof.Calling use AtCall, entry_of, invocation_of, params_of
+from WasmBackend.Proof.CallSite use AtCall, entry_of, invocation_of, params_of
 from WasmBackend.Proof.Convention use Exit
 from WasmBackend.Proof.Returned use after_return, kept_code
 from WasmBackend.Proof.Reaches use call_aborts, call_faults
@@ -84,7 +84,7 @@ from RattleMini.Words use below
 from WasmBackend.Bodies use all_passed, callee_frame
 from WasmBackend.Words use number_code, one, word_code
 from WasmBackend.Words use frame_pointer as fp_local
-from WasmBackend.Proof.Calling use callee_pointer, length_map, map_map, passed_count, passed_inside, pushes_all, take_map
+from WasmBackend.Proof.CallSite use callee_pointer, length_map, map_map, passed_count, passed_inside, pushes_all, take_map
 from WasmBackend.Proof.Commands use Pushes, words_run
 from WasmBackend.Proof.Homes use home_address, home_facts, stack_pointer
 from WasmBackend.Proof.Laying use lays, same_word, still_passed

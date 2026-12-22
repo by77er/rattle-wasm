@@ -134,7 +134,6 @@ mod _ (this : Activation) where
   -- All but the values of the locals.
   pub record IsLaidOut (scope : Scope) (memory : Memory) (bytes : ℕ → ℕ) : Type 0 where
     pub in_frame : InFrame this.start Described scope.blocks memory bytes
-    pub has_image : load 8 (frame_pointer - image_depth) bytes ≡ this.image
     pub has_result_address : load 8 (frame_pointer - result_depth) bytes ≡ this.result
 
   pub record HasValue (memory : Memory) (bytes : ℕ → ℕ) (local : Local) (value : Value)

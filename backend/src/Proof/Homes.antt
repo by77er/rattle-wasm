@@ -238,10 +238,6 @@ mod _ {this : Activation} {scope : Scope this} {memory : Memory}
       let is_deep : 64 ≤ frame_pointer this = omega only (order.has_frame, order.has_plan) in
       record {
         in_frame = in_frame;
-        has_image =
-            same_load 8 _ new bytes
-              (λ a low high. same a (omega only (low, is_deep)) (omega only (high, is_deep)))
-            ∙ frame.has_image;
         has_result_address =
             same_load 8 _ new bytes
               (λ a low high. same a (omega only (low, is_deep)) (omega only (high, is_deep)))
