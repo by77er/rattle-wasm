@@ -2,16 +2,20 @@
 -- has them as its functions 6, 7 and 8.
 
 from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Wasm.Interpreter use compute
-from Wasm.Step use State, entered
-from Wasm.Syntax use i64_of
-from WasmBackend.Helpers use multiply_high_helper
+from Wasm.Interpreter use Host, after_call, compute, out_of_fuel, run
+from Wasm.Step use Stack, State, entered
+use Wasm.Syntax as W
+from Wasm.Syntax use Code, Module, done, function_in, i64_of, own, ◌⨾◌
+from WasmBackend.Helpers use multiply_high_function, multiply_high_helper
+from WasmBackend.Proof.Calling use Ending, Returns, leads_call
+from WasmBackend.Proof.Runs use Leads, ends_so, leads_straight
 from WasmCompiler.Straight use execute
 from native.Bits use bit_and-two-pow-sub-one
 from native.Nat use mul-le-mul
-from std.List use [], ◌∷◌
+from std.List use [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
 from std.Option use some
-from std.Path use refl, ◌≡◌
+from std.Path use refl, subst, ◌≡◌
 
 -- ---- The high half of a product
 
@@ -79,3 +83,31 @@ high_is a b a_small b_small =
       rw (bit_and-two-pow-sub-one 32 ((a % 2 ^ 32) * (b / 2 ^ 32) % 2 ^ 64),
           bit_and-two-pow-sub-one 32 ((a / 2 ^ 32) * (b % 2 ^ 32) % 2 ^ 64))
         (omega only (p, q, r, s, whole, below)))
+
+-- ---- Bodies that end
+
+mod _ (h : Host) (m : Module) where
+  -- A body that leads from an empty stack to `results` gives them back to its caller.
+  pub returns_by : {s s' : State} {body : Code} {count : ℕ} {results : Stack}
+      → Leads h m s [] body s' results → Returns h m s body count s'.store results
+  unfolding after_call
+  returns_by {s} {s'} {body} {count} {results} it = record { goes = by_fuel }
+    where
+      by_fuel : (fuel : ℕ)
+          → (run h m fuel s [] body ≡ out_of_fuel) ⊎ Ending h m count (run h m fuel s [] body) s'.store results
+      by_fuel fuel = elim (ends_so h m it fuel) [
+        | inl ran_out ↦ inl ran_out
+        | inr ended ↦ inr (λ caller outer. rw ended refl)
+      ]
+
+  -- The multiply helper, called, leaves the high half of the product.
+  pub multiplies_by : function_in m multiply_high_function ≡ some (own multiply_high_helper)
+      → (s : State) (a b : ℕ) (vs : Stack) → a < 2 ^ 64 → b < 2 ^ 64
+      → Leads h m s (i64_of b ∷ i64_of a ∷ vs) (W.call multiply_high_function ⨾ done) s
+          (i64_of (a * b / 2 ^ 64) ∷ vs)
+  unfolding computes_by_parts
+  multiplies_by is_own s a b vs a_small b_small =
+      let (s', same, ran) = computes_by_parts a b s in
+      let body = leads_straight h m multiply_high_helper.body ran in
+      let called = leads_call h m {args = [ i64_of b, i64_of a ]} is_own refl (returns_by body) in
+      rw (← high_is a b a_small b_small) called
