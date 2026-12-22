@@ -29,7 +29,7 @@ from std.List use ◌++◌
 from WasmBackend.Words use Frame
 from WasmBackend.Program use
     Layout, Tree, datum_of, find, frame_for, functions_of, insert, laid, leaf, module_of, node,
-    numbered, page, places_in, stack_bottom, data_bytes, has_static, image
+    numbered, page, places_in, stack_bottom, data_bytes, has_static, image, main_is_first
 from native.Bool use eqb, ltb
 from native.List use get_elem?, length
 from std.Bool use Bool, false, true, ◌&&◌
@@ -158,6 +158,7 @@ placed source layout m is_module =
       bind_found (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf)) _ is_module in
     let (_, _, r1) =
       bind_found (only_if (ltb (image + found.1 + length layout.callees + 8) (2 ^ 31)) tt) _ r1 in
+    let (_, _, r1) = bind_found (only_if (main_is_first source layout.callees) tt) _ r1 in
     let (_, _, r1) = bind_found (only_if (Listed source layout found.0) tt) _ r1 in
     let (bytes, _, r2) =
       bind_found (data_bytes source layout.statics (places_in found.0) 0 layout.datums) _ r1 in
@@ -195,6 +196,7 @@ module_helps h source layout m is_module =
       bind_found (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf)) _ is_module in
     let (_, _, r1) =
       bind_found (only_if (ltb (image + found.1 + length layout.callees + 8) (2 ^ 31)) tt) _ r1 in
+    let (_, _, r1) = bind_found (only_if (main_is_first source layout.callees) tt) _ r1 in
     let (_, _, r1) = bind_found (only_if (Listed source layout found.0) tt) _ r1 in
     let (bytes, _, r2) =
       bind_found (data_bytes source layout.statics (places_in found.0) 0 layout.datums) _ r1 in
@@ -296,6 +298,7 @@ at_index source layout m is_module =
       bind_found (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf)) _ is_module in
     let (_, _, r1) =
       bind_found (only_if (ltb (image + found.1 + length layout.callees + 8) (2 ^ 31)) tt) _ r1 in
+    let (_, _, r1) = bind_found (only_if (main_is_first source layout.callees) tt) _ r1 in
     let (_, _, r1) = bind_found (only_if (Listed source layout found.0) tt) _ r1 in
     let (bytes, _, r2) =
       bind_found (data_bytes source layout.statics (places_in found.0) 0 layout.datums) _ r1 in
@@ -334,6 +337,7 @@ listing source layout m is_module =
       bind_found (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf)) _ is_module in
     let (_, _, r1) =
       bind_found (only_if (ltb (image + found.1 + length layout.callees + 8) (2 ^ 31)) tt) _ r1 in
+    let (_, _, r1) = bind_found (only_if (main_is_first source layout.callees) tt) _ r1 in
     let (_, passes, _) = bind_found (only_if (Listed source layout found.0) tt) _ r1 in
     (found.0, found.1, is_laid, (only_if_found _ tt passes).0)
 
@@ -423,6 +427,7 @@ segment_of source layout m is_module =
       bind_found (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf)) _ is_module in
     let (_, _, r1) =
       bind_found (only_if (ltb (image + found.1 + length layout.callees + 8) (2 ^ 31)) tt) _ r1 in
+    let (_, _, r1) = bind_found (only_if (main_is_first source layout.callees) tt) _ r1 in
     let (_, _, r1) = bind_found (only_if (Listed source layout found.0) tt) _ r1 in
     let (bytes, has_bytes, r2) =
       bind_found (data_bytes source layout.statics (places_in found.0) 0 layout.datums) _ r1 in
@@ -431,3 +436,15 @@ segment_of source layout m is_module =
     (found.0, found.1, is_laid, bytes, has_bytes, grind_qf only (only_if_found _ tt passes).0,
       ap (λ (it : Module). it.data_segments) (sym is_m),
       ap (λ (it : Module). it.pages) (sym is_m))
+
+-- The first callee is `main`.
+pub main_first : (source : Source) (layout : Layout) (m : Module) → module_of source layout ≡ some m
+    → main_is_first source layout.callees ≡ true
+unfolding module_of
+main_first source layout m is_module =
+    let (found, _, r1) =
+      bind_found (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf)) _ is_module in
+    let (_, _, r1) =
+      bind_found (only_if (ltb (image + found.1 + length layout.callees + 8) (2 ^ 31)) tt) _ r1 in
+    let (_, passes, _) = bind_found (only_if (main_is_first source layout.callees) tt) _ r1 in
+    (only_if_found _ tt passes).0

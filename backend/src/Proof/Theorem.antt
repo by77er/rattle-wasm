@@ -7,9 +7,9 @@
 -- pointer or a table (`OthersHere`).
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from RattleLanguage.Syntax use StaticId
+from RattleLanguage.Syntax use StaticId, Ty, u8
 from RattleLanguage.Target use x86_64
-from RattleLanguage.Types use Concrete
+from RattleLanguage.Types use Concrete, scalar
 from RattleLanguage.Value use Callee
 from RattleMachine.Statics use initial_memory
 from RattleMemory.Result use done
@@ -23,6 +23,7 @@ from Wasm.Interpreter use Host, run
 from Wasm.Observed use initial
 from Wasm.Syntax use Module
 from WasmBackend.Program use
+    main_is_first,
     Layout, Tree, data_bytes, entry, has_static, image, laid, leaf, module_of, numbered, page,
     places_in
 from WasmBackend.Proof.Emitted use is_at, placement, program
@@ -33,24 +34,47 @@ from WasmBackend.Proof.Image use HasTables
 from WasmBackend.Proof.Launching use
     agree, first as mir_start, memory, no_own, setting_here, shown, well_formed
 from WasmBackend.Proof.Linking use
-    Listed, both_true, item_from, listing, one_tree, places_fit, segment_of, static_from
+    Listed, both_true, main_first, item_from, listing, one_tree, places_fit, segment_of, static_from
 from WasmBackend.Proof.Whole use Launch, Mir, OthersHere, ProgramEnds, RestHere, program_ends
 from Rattle.x64_refinement.specs.Convention use padded, type_size
 from RattleMini.Statements.Calls use is_word
 from native.List use get_elem?, length
 from std.Bool use true
 from std.List use List, [], ◌∷◌
-from std.Logic use ◌⊎◌
+from std.Logic use inl, ◌⊎◌
 from std.Option use some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+no_args : (args : List Concrete) → length args ≡ 0 → args ≡ []
+no_args [] _ = refl
+no_args (_ ∷ _) never = absurd (cc only never)
+
+-- The first callee is `main` when the check says so.
+first_is : {source : Source} (cs : List Callee) → main_is_first source cs ≡ true
+    → get_elem? cs 0 ≡ some (record { id = source.main; generic_args = [] })
+first_is [] never = absurd (cc only never)
+first_is {source} (first ∷ _) holds =
+    let facts : (first.id ≡ source.main) × (length first.generic_args ≡ 0) = grind_qf only holds in
+    ap some (λ i. record { id = facts.0 i; generic_args = no_args first.generic_args facts.1 i })
 
 mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of source layout ≡ some m)
     (h : Host) (stops : Stops h m)
     (is_for_x86 : source.declarations.target ≡ x86_64)
-    (main : Callee) (is_main : get_elem? layout.callees 0 ≡ some main) (result : Concrete)
-    -- A result that goes by address has no bytes: `main`'s frame ends where the image starts.
-    (result_ok : (is_word result ≡ true) ⊎ (padded (type_size source.declarations result) ≡ 0))
     where
+  -- ---- `main`, as Rattle's runtime calls it: no generic arguments, no arguments, a `u8` back
+
+  abbrev pub main : Callee
+  main = record { id = source.main; generic_args = [] }
+
+  abbrev pub result : Concrete
+  result = scalar (Ty.int u8)
+
+  pub is_main : get_elem? layout.callees 0 ≡ some main
+  is_main = first_is {source = source} layout.callees (main_first source layout m is_module)
+
+  pub result_ok : (is_word result ≡ true) ⊎ (padded (type_size source.declarations result) ≡ 0)
+  result_ok = inl refl
+
   -- ---- What the link step gives
 
   abbrev pub tree : Tree

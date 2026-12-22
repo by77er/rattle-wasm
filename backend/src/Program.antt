@@ -16,7 +16,7 @@ from RattleMini.Data use local_contents, static_datum, table_datum
 from RattleMini.Item use
     Item, Places, descriptor_item, function_item, local_item, static_item, table_item
 from RattleMini.Linker.Directory use hash, same_item
-from RattleMini.Program use anywhere, are_distinct, is_among
+from RattleMini.Program use anywhere, are_distinct, is_among, is_like_main
 from RattleMini.Source use Source
 from Wasm.Encoder use encoded_as
 use Wasm.Syntax as W
@@ -139,6 +139,14 @@ mod _ (source : Source) (statics : List StaticId) where
 
 -- ---- The module
 
+-- The first callee is the source's `main`, as Rattle's runtime calls it: no generic arguments, no
+-- parameters, and a `u8` for the exit status.
+abbrev pub main_is_first : Source → List Callee → Bool
+main_is_first _ [] = false
+main_is_first source (first ∷ _) =
+    eqb first.id source.main && (eqb (length first.generic_args) 0
+      && elim (source.functions source.main) [ some f ↦ is_like_main f | none ↦ false ])
+
 -- A listed static exists under its own id and has a place.
 abbrev pub has_static : Source → Places → StaticId → Bool
 has_static source places id = elim (source.statics id) [
@@ -185,6 +193,7 @@ mod _ (source : Source) where
     found ← laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf)
     -- Every address and function number fits in 31 bits, as the word code takes them.
     _ ← only_if (ltb (image + found.1 + length layout.callees + 8) (2 ^ 31)) tt
+    _ ← only_if (main_is_first source layout.callees) tt
     -- MIR makes a block for each listed static, so each needs a place, and none is listed twice.
     _ ← only_if (all (has_static source (places_in found.0)) layout.statics && are_distinct layout.statics) tt
     let frame = frame_for found.0
