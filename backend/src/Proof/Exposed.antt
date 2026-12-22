@@ -3,9 +3,9 @@
 -- reachable; a new block is not exposed; and a change that keeps a block's flag and addresses keeps
 -- it. Exposing a block keeps it when the block is reachable, as a pointer that MIR holds is.
 --
--- And no live block starts at address 0, since MIR allocates none there (`RattleMemory.Memory.allocate`)
--- and every static has its place. So a block that isn't reachable is in the stack's shadow, far
--- above the WebAssembly memory, and a fresh mapping below 2^32 is clear of it.
+-- And every live block is real: statics, stack blocks, thread locals' copies and the host's
+-- mappings all lie past address 0 and below 2^63. So a block that isn't real is dead, and a fresh
+-- mapping past the WebAssembly memory's old size is clear of every live block.
 
 from Prim.Native.Nat use ℕ, ◌<◌
 from RattleFunction.Agreement use block_is, is_real
@@ -18,9 +18,9 @@ from std.Logic use inl, inr
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
--- A live block starts past address 0.
+-- A live block is real: past address 0 and below 2^63.
 abbrev pub IsPlaced : Block → Type 0
-IsPlaced block = block.live ≡ true → 0 < block.addresses.start
+IsPlaced block = block.live ≡ true → is_real block ≡ true
 
 abbrev pub ExposedAreReal : Memory → Type 0
 ExposedAreReal memory =

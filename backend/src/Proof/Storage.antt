@@ -624,7 +624,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                 has_result_address = st.frame.is_laid_out.has_result_address;
                 exposed_are_real =
                     fresh_keeps_real changes refl
-                      (λ _. omega only (st.well_formed.is_mapped address (grind_qf only inside)).0)
+                      (λ _. grind_qf only (st.well_formed.is_mapped address (grind_qf only (inside.0, inside.3)), inside))
                       st.frame.is_laid_out.exposed_are_real;
                 locals_ready =
                     ready_added this.setting this.image this.places st.frame.is_laid_out.locals_ready
