@@ -1,4 +1,4 @@
-// node test/helpers.mjs PROGRAM.wasm [CALLS]: calls the backend's three helpers (functions 6, 7 and 8)
+// node test/helpers.mjs PROGRAM.wasm [CALLS]: calls the backend's three helpers (functions 6, 7 and 8, exported as f0, f1 and f2)
 // of a compiled program with random numbers and compares each answer with BigInt arithmetic.
 import fs from 'node:fs';
 
@@ -8,8 +8,8 @@ const memory = new WebAssembly.Memory({ initial: 256, maximum: 65536 });
 const stop = () => { throw new Error('the host was called'); };
 const host = { m: memory, 0: stop, 1: stop, 2: stop, 3: stop, 4: stop, 5: stop };
 const { exports } = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(file)), { host });
-const [mulh, divide, compare] = [exports.f6, exports.f7, exports.f8];
-if (!mulh || !divide || !compare) throw new Error('the helpers are not exported as f6, f7 and f8');
+const [mulh, divide, compare] = [exports.f0, exports.f1, exports.f2];
+if (!mulh || !divide || !compare) throw new Error('the helpers are not exported as f0, f1 and f2');
 
 const W = 1n << 64n;
 const u = (x) => BigInt.asUintN(64, x);
