@@ -194,3 +194,78 @@ set_found memory id k new b found =
         → get_elem? (set memory id new) id ≡ some b → b ≡ new
     by_old (some old) is here = some-injective _ _ (sym here ∙ get_set_same memory id old new is)
     by_old none is here = absurd (cc only (sym here ∙ get_set_none memory id new is))
+
+-- ---- MIR's remapping at the host's address
+
+mod _ (m : Memory) (p : Pointer) (size ns moved : ℕ) where
+  -- What the remapping does when it is done.
+  abbrev pub Remapped : Option Pointer × Memory → Type 0
+  Remapped r =
+      (id : BlockId) × (old : Block) × PointsInto m p size (id, old) × (is_pages old.kind ≡ true)
+      × (c : ℕ → Byte) × (r.0 ≡ some (pointer_into (length m) moved))
+      × (r.1 ≡ set m id (freed_block old p size) ++ [ new_block pages (range moved ns) c ])
+      × ((i : ℕ) → i < ns → c (moved + i) ≡ cond (ltb i size) (old.contents (p.address + i)) uninit)
+
+  abbrev after_map : Bytes → Option Pointer × Memory → Result (Option Pointer × Memory)
+  after_map bytes mapped =
+      assumed mapped.0 >>= λ mv.
+      perform_memory x86_64 (store mv ns 1 bytes) tt mapped.1 >>= λ stored.
+      done (some mv, stored.1)
+
+  abbrev after_unmap : Bytes → Unit {0} × Memory → Result (Option Pointer × Memory)
+  after_unmap bytes freed =
+      perform_memory x86_64 (map_pages ns) (some moved) freed.1 >>= after_map bytes
+
+  abbrev after_load : Bytes × Memory → Result (Option Pointer × Memory)
+  after_load loaded = perform_memory x86_64 (unmap_pages p size) tt loaded.1 >>= after_unmap loaded.0
+
+  -- The bytes that the load gave, at each index.
+  loaded_at : (bytes : Bytes) (id : BlockId) (old : Block)
+      → PointsInto m p size (id, old)
+      → Loaded m p size bytes
+      → (i : ℕ) → bytes i ≡ cond (ltb i size) (old.contents (p.address + i)) uninit
+  loaded_at bytes id old points (inl (empty, all_uninit)) i = all_uninit i ∙ grind_qf only empty
+  loaded_at bytes id old points (inr (id', old', points', same)) i =
+      let same_id : id' ≡ id = some-injective _ _ (sym points'.0 ∙ points.0) in
+      let same_block : old' ≡ old =
+        some-injective _ _ (sym points'.1 ∙ ap (get_elem? m) same_id ∙ points.1) in
+      let at : bytes i ≡ overwrite (range 0 size) (from_offset p.address old'.contents) (λ _. uninit) i =
+        ap (λ (b : Bytes). b i) (sym same) in
+      at ∙ rw (same_block) (grind_qf)
+
+  pub remap_lands :
+      0 < moved → moved % 4096 ≡ 0 → moved + ns < 2 ^ 64
+      → ((k : BlockId) (b : Block) (a : ℕ) → get_elem? m k ≡ some b → moved ≤ a → a < moved + ns
+          → has_address b a ≡ false)
+      → Lands Remapped (remap_alone x86_64 p size ns (some moved) m)
+  remap_lands positive at_page small clear =
+      lands_bind (perform_memory x86_64 (load p size 1) tt m) after_load (loads m p size)
+        λ l _ (same_m, loaded).
+          lands_bind (perform_memory x86_64 (unmap_pages p size) tt l.1) (after_unmap l.0)
+            (unmaps l.1 p size)
+            λ f _ (id, old, points, is_pages, f_is).
+              let points_m : PointsInto m p size (id, old) =
+                subst (λ x. PointsInto x p size (id, old)) same_m points in
+              let f_m : f.1 ≡ set m id (freed_block old p size) =
+                f_is ∙ ap (λ x. set x id (freed_block old p size)) same_m in
+              let clear_f : all (is_clear_of (range moved ns)) f.1 ≡ true =
+                all_of (is_clear_of (range moved ns)) f.1 λ k b found.
+                  clear_unless_shared (range moved ns) b λ a inside.
+                    elim (set_found m id k (freed_block old p size) b (ap (λ x. get_elem? x k) (sym f_m) ∙ found)) [
+                      | inl (_, is_freed) ↦
+                          let was = clear id old a points_m.1 (grind_qf only inside) (grind_qf only inside) in
+                          rw (is_freed) (grind_qf only was)
+                      | inr was ↦ clear k b a was (grind_qf only inside) (grind_qf only inside)
+                    ] in
+              let nb = new_block pages (range moved ns) zeros in
+              let mapped_is = maps_at f.1 moved ns positive at_page small clear_f in
+              let (c, stored_is, c_is) = stores_new f.1 moved ns l.0 in
+              let length_is : length f.1 ≡ length m =
+                ap length f_m ∙ length_set m id (freed_block old p size) in
+              let spec : Remapped (some (pointer_into (length f.1) moved), f.1 ++ [ new_block pages (range moved ns) c ]) =
+                (id, old, points_m, is_pages, c,
+                  ap (λ n. some (pointer_into n moved)) length_is,
+                  ap (λ x. x ++ [ new_block pages (range moved ns) c ]) f_m,
+                  λ i inside. c_is i inside
+                    ∙ loaded_at l.0 id old points_m loaded i) in
+              rw (mapped_is) (rw (stored_is) (inr (_, refl, spec)))
