@@ -21,7 +21,7 @@ use Wasm.Syntax as W
 from Wasm.Syntax use Module, i64_of
 from Wasm.Numbers use zero_of
 from WasmBackend.Proof.Convention use Entry, Exit
-from WasmBackend.Proof.Reaches use Answers, End, Reaches, aborted, faulted, nowhere, returned
+from WasmBackend.Proof.Reaches use Answers, End, Reaches, aborted, faulted, nowhere, returned, stopped
 
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from RattleTrees.Node use ◌⊕◌
@@ -40,6 +40,8 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) where
     runs_out : Ends Mir entry out_of_fuel
     may_fault : {o : Outcome} {later : Memory} → Mir later faulted → Ends Mir entry o
     traps : {later : Memory} {kind : AbortKind} → Mir later (aborted kind) → Ends Mir entry trapping
+    -- A system call exited the program: the host gave no reply.
+    halts : {later : Memory} → Mir later stopped → Ends Mir entry trapping
     gives : {later : Memory} {s : State} {rest : Stack} {word : ℕ} {value : Value}
         → Mir later (returned value)
         → Exit setting image places entry later s.store word value

@@ -60,7 +60,7 @@ from WasmBackend.Proof.Claims use sets_home
 from WasmBackend.Proof.Commands use command_runs, reshow
 from WasmBackend.Proof.Control use
     After, Follows, Matches, goes_on, hands_back, leaves, may_fault, prefixed, returns, spent,
-    stops, strays
+    stops, strays, halts
 from WasmBackend.Proof.Convention use HoldsIn, Shown
 from WasmBackend.Proof.Frame use
     Activation, Described, IsFrame, Scope, Stands, frame_pointer, is_readable_in, scene_of,
@@ -69,7 +69,7 @@ from WasmBackend.Proof.Homes use home_facts, still_has_value
 from WasmBackend.Proof.Moves use Computation
 from WasmBackend.Proof.Reaches use
     Answers, Reaches, aborts-bind, faulted, faults, faults-bind, misuses, reaches-bind, remembers,
-    returned
+    returned, stops-bind
 from WasmBackend.Proof.Returning use Gives, Returned
 from WasmBackend.Proof.Stack use
     Shrinks, added_formed, all_at, append_nil, clear_misses, is_found, killed_shrinks, readable_before,
@@ -437,6 +437,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
     ended (spent is) = spent is
     ended (may_fault it) = may_fault (faults-bind (end_tree the_pointer slot.size) it)
     ended (stops it is) = stops (aborts-bind (end_tree the_pointer slot.size) it) is
+    ended (halts it is) = halts (stops-bind (end_tree the_pointer slot.size) it) is
     ended (goes_on {locals = locals} {fuel = fuel} it st within is) =
         freeing (RattleDenotation.Denotation.normally locals)
           (λ fails. may_fault (reaches-bind (end_tree the_pointer slot.size) it fails))

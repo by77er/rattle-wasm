@@ -37,7 +37,7 @@ from WasmBackend.Words use command_code
 from WasmBackend.Proof.Assigning use stays_well_formed
 from WasmBackend.Proof.Commands use Does, command_runs, reshow
 from WasmBackend.Proof.Control use
-    After, goes_on, hands_back, leaves, may_fault, spent, stops, strays
+    After, goes_on, hands_back, leaves, may_fault, spent, stops, strays, halts
 from WasmBackend.Proof.Frame use Activation, Scope, Stands, frame_pointer, rights_in, the_frame
 from WasmBackend.Proof.Homes use IsScratch, is_ordered, is_unreachable, with_scratch
 from WasmBackend.Proof.Laying use SameAbove
@@ -72,7 +72,7 @@ from RattleTrees.Proofs.Tree use pure-bind
 from WasmBackend.Proof.CallSite use AtCall, entry_of, invocation_of, params_of
 from WasmBackend.Proof.Convention use Exit
 from WasmBackend.Proof.Returned use after_return, kept_code
-from WasmBackend.Proof.Reaches use call_aborts, call_faults
+from WasmBackend.Proof.Reaches use call_aborts, call_faults, call_stops
 use WasmBackend.Proof.Answering as A
 from Wasm.Step use split
 from RattleDenotation.Expressions use read
@@ -124,6 +124,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (Fits : M
   called _ _ (spent is) = spent is
   called is answer (may_fault it) = may_fault (calls is answer it)
   called is answer (stops it e) = stops (calls is answer it) e
+  called is answer (halts it e) = halts (calls is answer it) e
   called is answer (goes_on {fuel = fuel} it fits w e) = goes_on {fuel = fuel} (calls is answer it) fits w e
   called is answer (leaves {depth = depth} it fits e) = leaves {depth = depth} (calls is answer it) fits e
   called is answer (hands_back it gives e) = hands_back (calls is answer it) gives e
@@ -365,6 +366,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
   after_ends c to is_home vs rest g within A.runs_out = spent refl
   after_ends c to is_home vs rest g within (A.may_fault mir) = may_fault (call_faults (call_root _ _) mir)
   after_ends c to is_home vs rest g within (A.traps mir) = stops (call_aborts (call_root _ _) mir) refl
+  after_ends c to is_home vs rest g within (A.halts mir) = halts (call_stops (call_root _ _) mir) refl
   after_ends {scope} {labels} {before} {locals} {s} c to is_home vs rest g within
         (A.gives {later = later} {s = sc} {word = w} {value = v} mir exit) =
       called h wasm target answers (Stands this scope touched t) (Gives scope) limit (call_root _ _) mir

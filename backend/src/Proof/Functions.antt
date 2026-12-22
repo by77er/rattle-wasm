@@ -15,7 +15,7 @@ from RattleDenotation.Context use have_types
 from RattleDenotation.Denotation use Flow
 from native.List use get_elem?, length
 from RattleLanguage.Syntax use local_types
-from WasmBackend.Proof.Reaches use aborts-bind, faults-bind
+from WasmBackend.Proof.Reaches use aborts-bind, faults-bind, stops-bind
 from RattleDenotation.Tables use builds_tables
 from RattleLanguage.Syntax use type_overflow
 from RattleTrees.Tree use ◌>>=◌
@@ -231,6 +231,13 @@ mod _ (h : Host) (wasm : Module) (stops : Stops h wasm) (target : Target) (setti
             (aborted kind)
         → Reaches target answers m (run_function context f arguments) m' (aborted kind)
     body_aborts typed body = rw typed (reaches-bind _ (Reaches.ends (root-node _)) (aborts-bind _ body))
+
+    pub body_stops : {m m' : Memory}
+        → have_types context arguments f.parameters ≡ true
+        → Reaches target answers m (run_body context (local_types f) f.body (get_elem? arguments)) m'
+            WasmBackend.Proof.Reaches.stopped
+        → Reaches target answers m (run_function context f arguments) m' WasmBackend.Proof.Reaches.stopped
+    body_stops typed body = rw typed (reaches-bind _ (Reaches.ends (root-node _)) (stops-bind _ body))
 
 -- ---- One more level of calls
 
@@ -495,6 +502,9 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
           from_after _ (After.stops body is) =
               subst (Ends setting image places Mir entry) (sym is)
                 (A.traps (to_memory (lift (body_aborts h wasm stops target setting image places {arguments = arguments} {f = mf} {context = context} typed body))))
+          from_after _ (After.halts body is) =
+              subst (Ends setting image places Mir entry) (sym is)
+                (A.halts (to_memory (lift (body_stops h wasm stops target setting image places {arguments = arguments} {f = mf} {context = context} typed body))))
           from_after _ (After.goes_on body _ _ _) = A.may_fault (faults_after body refl)
           from_after _ (After.leaves body _ _) = A.may_fault (faults_after body refl)
           from_after has_room (After.hands_back {after = after} {v = v} {s = s} {inner = inner} body gives is) =

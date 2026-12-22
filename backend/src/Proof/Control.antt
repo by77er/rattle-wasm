@@ -24,7 +24,7 @@ use Wasm.Syntax as W
 from Wasm.Syntax use Code, Instr, Module, done, i32_of, ◌then◌, ◌⨾◌
 from WasmBackend.Proof.Reaches use
     Answers, End, Reaches, aborted, aborts, aborts-bind, chooses, ends, faulted, faults, faults-bind, reaches-bind,
-    returned, runs_out, shortage
+    returned, runs_out, shortage, stopped, stops-bind
 from WasmCompiler.Compile use under
 from WasmCompiler.Correct use then-done, then-then
 from native.Bool use eqb
@@ -45,6 +45,11 @@ mod _ (h : Host) (m : Module) (target : Target) (answers : Answers) (Fits : Memo
     may_fault : {after : Memory} → Reaches target answers before t after faulted → After labels before t vs rest o
     stops : {after : Memory} {kind : AbortKind}
         → Reaches target answers before t after (aborted kind)
+        → o ≡ trapping
+        → After labels before t vs rest o
+    -- A system call exited: the host gave no reply, so the code traps.
+    halts : {after : Memory}
+        → Reaches target answers before t after stopped
         → o ≡ trapping
         → After labels before t vs rest o
     goes_on : {after : Memory} {locals : Locals} {s : State} {fuel : ℕ}
@@ -78,6 +83,7 @@ mod _ (h : Host) (m : Module) (target : Target) (answers : Answers) (Fits : Memo
   prefixed _ (spent is) = spent is
   prefixed {f = f} first (may_fault it) = may_fault (reaches-bind f first it)
   prefixed {f = f} first (stops it is) = stops (reaches-bind f first it) is
+  prefixed {f = f} first (halts it is) = halts (reaches-bind f first it) is
   prefixed {f = f} first (goes_on {fuel = fuel} it fits within is) =
       goes_on {fuel = fuel} (reaches-bind f first it) fits within is
   prefixed {f = f} first (leaves {depth = depth} it fits is) =
@@ -116,6 +122,7 @@ mod _ (h : Host) (m : Module) (target : Target) (answers : Answers) (Fits : Memo
       continue (spent is) = spent is
       continue (may_fault it) = may_fault (faults-bind (and_then second) it)
       continue (stops it is) = stops (aborts-bind (and_then second) it) is
+      continue (halts it is) = halts (stops-bind (and_then second) it) is
       continue (goes_on {after = after} {locals = locals'} {s = s'} {fuel = fuel'} it fits' within' is) =
           subst (After labels before (first locals >>= and_then second) vs rest) (sym is)
             (prefixed it (second_ok rest fuel' after locals' s' vs fits' within'))
@@ -223,6 +230,7 @@ mod _ (h : Host) (m : Module) (target : Target) (answers : Answers) (Fits : Memo
     leaves_block fuel _ (spent is) = spent (ap (outside fuel vs rest) is)
     leaves_block fuel _ (may_fault it) = may_fault (faults-bind _ it)
     leaves_block fuel _ (stops it is) = stops (aborts-bind _ it) (ap (outside fuel vs rest) is)
+    leaves_block fuel _ (halts it is) = halts (stops-bind _ it) (ap (outside fuel vs rest) is)
     leaves_block fuel within (goes_on {s = s'} {fuel = fuel'} it fits _ is) = elim (nothing_left fuel' s' []) [
       | inl ended ↦ spent (ap (outside fuel vs rest) (is ∙ ended))
       | inr ended ↦
@@ -245,6 +253,7 @@ mod _ (h : Host) (m : Module) (target : Target) (answers : Answers) (Fits : Memo
     leaves_if fuel _ (spent is) = spent (ap (outside fuel vs rest) is)
     leaves_if fuel _ (may_fault it) = may_fault it
     leaves_if fuel _ (stops it is) = stops it (ap (outside fuel vs rest) is)
+    leaves_if fuel _ (halts it is) = halts it (ap (outside fuel vs rest) is)
     leaves_if fuel within (goes_on {s = s'} {fuel = fuel'} it fits _ is) = elim (nothing_left fuel' s' []) [
       | inl ended ↦ spent (ap (outside fuel vs rest) (is ∙ ended))
       | inr ended ↦ goes_on {fuel = fuel} it fits within (ap (outside fuel vs rest) (is ∙ ended))
@@ -365,6 +374,7 @@ mod _ (h : Host) (m : Module) (target : Target) (answers : Answers) (Fits : Memo
         steps (spent is) = spent is
         steps (may_fault it) = may_fault (once it)
         steps (stops it is) = stops (once it) is
+        steps (halts it is) = halts (once it) is
         steps (goes_on {fuel = fuel} it fits within' is) = goes_on {fuel = fuel} (once it) fits within' is
         steps (leaves {depth = depth} it fits is) = leaves {depth = depth} (once it) fits is
         steps (hands_back it gives is) = hands_back (once it) gives is
@@ -392,6 +402,8 @@ mod _ (h : Host) (m : Module) (target : Target) (answers : Answers) (Fits : Memo
         once_round later (may_fault it) = may_fault (unrolled (faults-bind _ (faults-bind _ it)))
         once_round later (stops it is) =
             stops (unrolled (aborts-bind _ (aborts-bind _ it))) (ap (seen fuel) is)
+        once_round later (halts it is) =
+            halts (unrolled (stops-bind _ (stops-bind _ it))) (ap (seen fuel) is)
         once_round later (goes_on {s = s'} {fuel = fuel'} it fits' _ is) = elim (back fuel' s' []) [
           | inl ended ↦ spent (ap (seen fuel) (is ∙ ended))
           | inr ended ↦

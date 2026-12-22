@@ -22,7 +22,7 @@ from Wasm.Interpreter use Host, Outcome
 from Wasm.Step use Stack, State
 from Wasm.Syntax use Code, Module
 from WasmBackend.Proof.Control use
-    After, goes_on, hands_back, leaves, may_fault, spent, stops, strays
+    After, goes_on, hands_back, leaves, may_fault, spent, stops, strays, halts
 from WasmBackend.Proof.Reaches use Answers, Reaches, WorldStep, world-step, chooses, faulted, faults, nowhere, remembers, widen
 from std.Bool use Bool, cond, false, true
 from std.Logic use inl
@@ -121,6 +121,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (Fits : M
   chosen _ _ (spent is) = spent is
   chosen is choice (may_fault it) = may_fault (chooses is choice it)
   chosen is choice (stops it e) = stops (chooses is choice it) e
+  chosen is choice (halts it e) = halts (chooses is choice it) e
   chosen is choice (goes_on {fuel = fuel} it fits w e) = goes_on {fuel = fuel} (chooses is choice it) fits w e
   chosen is choice (leaves {depth = depth} it fits e) = leaves {depth = depth} (chooses is choice it) fits e
   chosen is choice (hands_back it gives e) = hands_back (chooses is choice it) gives e
@@ -136,6 +137,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (Fits : M
   remembered _ _ (spent is) = spent is
   remembered {choice = c} is does (may_fault it) = may_fault (remembers {choice = c} is does it)
   remembered {choice = c} is does (stops it e) = stops (remembers {choice = c} is does it) e
+  remembered {choice = c} is does (halts it e) = halts (remembers {choice = c} is does it) e
   remembered {choice = c} is does (goes_on {fuel = fuel} it fits w e) =
       goes_on {fuel = fuel} (remembers {choice = c} is does it) fits w e
   remembered {choice = c} is does (leaves {depth = depth} it fits e) =
@@ -152,6 +154,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (Fits : M
   stepped _ (spent is) = spent is
   stepped step (may_fault it) = may_fault (world-step step it)
   stepped step (stops it e) = stops (world-step step it) e
+  stepped step (halts it e) = halts (world-step step it) e
   stepped step (goes_on {fuel = fuel} it fits w e) = goes_on {fuel = fuel} (world-step step it) fits w e
   stepped step (leaves {depth = depth} it fits e) = leaves {depth = depth} (world-step step it) fits e
   stepped step (hands_back it gives e) = hands_back (world-step step it) gives e

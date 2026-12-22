@@ -36,7 +36,7 @@ from WasmBackend.Program use
     stack_bottom, stack_size
 from WasmBackend.Proof.Convention use Described, Entry, Shown, lent_by
 from WasmBackend.Proof.Exposed use ExposedAreReal
-from WasmBackend.Proof.Reaches use End, aborted, faulted, returned
+from WasmBackend.Proof.Reaches use End, aborted, faulted, returned, stopped
 from WasmBackend.Proof.Linking use at_index, module_helps, one_tree, placed, places_fit
 from WasmBackend.Proof.Indirect use tabled_here
 from Wasm.Step use entry_in
@@ -91,6 +91,9 @@ pub data ProgramEnds (h : Host) (m : Module) (Mir : Memory → End Value → Typ
   may_fault : {o : Outcome} {later : Memory} → Mir later faulted → ProgramEnds h m Mir o
   traps : {later : Memory} {kind : RattleLanguage.Syntax.AbortKind} → Mir later (aborted kind)
       → ProgramEnds h m Mir trapping
+  -- MIR's program exits through a system call (`RattleMachine.Machine.stopped`): the host gives no
+  -- reply, so the run traps. The call's status is in the trace of MIR's run.
+  calls_exit : {later : Memory} → Mir later stopped → ProgramEnds h m Mir trapping
   exits : {later : Memory} {value : Value} {word fuel : ℕ} {s : State}
       → Mir later (returned value)
       → word < 2 ^ 64
@@ -304,6 +307,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
       after_main Ends.runs_out = ProgramEnds.runs_out
       after_main (Ends.may_fault it) = ProgramEnds.may_fault it
       after_main (Ends.traps it) = ProgramEnds.traps it
+      after_main (Ends.halts it) = ProgramEnds.calls_exit it
       after_main (Ends.gives it exit) = ProgramEnds.exits it exit.small
 
       -- The call of `main`, one step in.

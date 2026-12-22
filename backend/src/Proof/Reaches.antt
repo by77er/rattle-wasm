@@ -39,6 +39,9 @@ pub data End (A : Type 0) : Type 0 where
   returned : A → End A
   faulted : End A  -- undefined behavior, so what compiled code does is not our concern
   aborted : AbortKind → End A
+  -- A system call that exits ended the program (`RattleMachine.Machine.stopped`); its status is the
+  -- call's argument, in the trace.
+  stopped : End A
 
 -- What a reservation that fails aborts with, as Rattle's machine has it.
 abbrev pub shortage : Room → Option AbortKind
@@ -102,6 +105,10 @@ pub data Reaches (target : Target) (answers : Answers) {A : Type 0}
       → root t ≡ op (inr i) next
       → answers m i m' (aborted kind)
       → Reaches target answers m t m' (aborted kind)
+  call_stops : {m m' : Memory} {t : Tree (Op ⊕ Call) A} {i : Invocation} {next : Value → Tree (Op ⊕ Call) A}
+      → root t ≡ op (inr i) next
+      → answers m i m' stopped
+      → Reaches target answers m t m' stopped
   -- ---- Requests to the world, with one thread (`Alone.antt`)
   atomics : {m middle m' : Memory} {t : Tree (Op ⊕ Call) A} {end : End A} {order : Ordering}
       {o : AtomicOp} {pointer : Pointer} {size : ℕ} {next : AtomicAnswer o → Tree (Op ⊕ Call) A}
@@ -278,6 +285,31 @@ mod _ {target : Target} {answers : Answers} {A B : Type 0} (f : A → Tree (Op �
   aborts-bind (remaps {choice = choice} {next = after} is does rest) =
       remaps {choice = choice} {next = λ c. after c >>= f} (begins is) does (aborts-bind rest)
 
+  pub stops-bind : {m m' : Memory} {t : Tree (Op ⊕ Call) A}
+      → Reaches target answers m t m' stopped
+      → Reaches target answers m (t >>= f) m' stopped
+  stops-bind (chooses {next = after} is choice rest) =
+      chooses {next = λ c. after c >>= f} (begins is) choice (stops-bind rest)
+  stops-bind (remembers {o = o} {next = after} {choice = choice} is does rest) =
+      remembers {o = o} {next = λ c. after c >>= f} {choice = choice} (begins is) does (stops-bind rest)
+  stops-bind (reserves {room = room} {next = after} is rest) =
+      reserves {room = room} {next = λ c. after c >>= f} (begins is) (stops-bind rest)
+  stops-bind (calls {next = after} is answer rest) =
+      calls {next = λ c. after c >>= f} (begins is) answer (stops-bind rest)
+  stops-bind (call_stops {next = after} is answer) = call_stops {next = λ c. after c >>= f} (begins is) answer
+  stops-bind (atomics {next = after} is does rest) =
+      atomics {next = λ c. after c >>= f} (begins is) does (stops-bind rest)
+  stops-bind (fences {next = after} is rest) = fences {next = λ c. after c >>= f} (begins is) (stops-bind rest)
+  stops-bind (waits {next = after} is held rest) =
+      waits {next = λ c. after c >>= f} (begins is) held (stops-bind rest)
+  stops-bind (wakes {next = after} is rest) = wakes {next = λ c. after c >>= f} (begins is) (stops-bind rest)
+  stops-bind (spawn_fails {next = after} is rest) =
+      spawn_fails {next = λ c. after c >>= f} (begins is) (stops-bind rest)
+  stops-bind (finds_local {address = address} {next = after} is does rest) =
+      finds_local {address = address} {next = λ c. after c >>= f} (begins is) does (stops-bind rest)
+  stops-bind (remaps {choice = choice} {next = after} is does rest) =
+      remaps {choice = choice} {next = λ c. after c >>= f} (begins is) does (stops-bind rest)
+
 -- A request to the world that goes on, as one of the rules above has it: every run from `t` that
 -- takes it goes on from `t'`.
 pub data WorldStep (target : Target) {A : Type 0}
@@ -341,6 +373,7 @@ widen (runs_out is short) = runs_out is short
 widen (calls _ never _) = elim never [ ]
 widen (call_faults _ never) = elim never [ ]
 widen (call_aborts _ never) = elim never [ ]
+widen (call_stops _ never) = elim never [ ]
 widen (atomics is does rest) = atomics is does (widen rest)
 widen (atomic_misuses is does) = atomic_misuses is does
 widen (fences is rest) = fences is (widen rest)
