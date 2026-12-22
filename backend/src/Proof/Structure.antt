@@ -12,7 +12,20 @@ from Prim.Native.Nat use suc, ℕ, ◌-◌
 use RattleDenotation.Expressions as Mir
 from RattleDenotation.Expressions use as_witness
 from RattleDenotation.Operations use for_tables
-from RattleDenotation.Denotation use of_trait
+from RattleDenotation.Context use as_bits
+from RattleDenotation.Denotation use of_trait, or_fault
+from RattleLanguage.Options use find, is_some
+from RattleMini.Control use bits_of, is_one_of
+from RattleMini.Numbers use Number
+from RattleMini.Words use Word
+from Rattle.assembler.specs.Machine use bit
+from RattleMiniProof.Control.Tests use HasBits, tests_keys
+from RattleMiniProof.Machine.Scene use Is
+from WasmBackend.Proof.Assigning use Poised, scene_in, view_of
+from WasmBackend.Proof.Commands use Pushes, words_run
+from WasmBackend.Proof.Runs use Leads
+from WasmBackend.Proof.Tests use bits_found
+from Wasm.Syntax use i64_of
 from RattleLanguage.Options use bind, only_if
 use RattleMini.Operands as Operands
 from WasmBackend.Proof.Moves use Computation
@@ -22,7 +35,7 @@ from RattleDenotation.Expressions use Locals
 from RattleDenotation.Tables use late_method
 from RattleLanguage.Proofs.Options use bind_found
 from RattleLanguage.Syntax use
-    AbortKind, Body, FunctionRef, Operand, Statement, Ty, abort, table_overflow, block, exit, label, local_types, loop, seq, skip,
+    AbortKind, Arms, Body, FunctionRef, arm, otherwise, switch, Operand, Statement, Ty, abort, table_overflow, block, exit, label, local_types, loop, seq, skip,
     unreachable, with_storage, with_witness
 from RattleLanguage.Target use Target
 from RattleLanguage.Types use Concrete
@@ -30,25 +43,26 @@ from RattleLanguage.Value use Value
 from RattleMemory.Memory use Memory
 use RattleMachine.History
 from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use ◌>>=◌
 from Wasm.Interpreter use Host, out_of_fuel, run, trapping
 from Wasm.Step use Stack, State
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, done, ◌then◌, ◌⨾◌
 use WasmBackend.Bodies as B
-from WasmBackend.Bodies use overflows, run_body, run_statement, trap_host
+from WasmBackend.Bodies use overflows, run_arms, run_body, run_statement, trap_host
 from WasmBackend.Bodies use stops as stopping_code
 from WasmBackend.Proof.Control use
-    After, Follows, Matches, stops, aborting_ok, block_ok, exit_ok, loop_ok, matches_inside, matches_under,
+    After, Follows, Matches, prefixed, returns, stops, aborting_ok, block_ok, exit_ok, loop_ok, matches_inside, matches_under,
     may_fault, nothing_ok, reserve_ok, sequence, spent, unreachable_ok
-from WasmBackend.Proof.Frame use Activation, Scope, Stands, the_frame
+from WasmBackend.Proof.Frame use Activation, Scope, Stands, rights_in, the_frame
 from WasmBackend.Proof.Reaches use ends, reaches-bind, faults, faults-bind, runs_out
-from WasmBackend.Proof.Statements use cond_ok
+from WasmBackend.Proof.Statements use cond_ok, decides_here, from_some
 from WasmBackend.Proof.WordCode use Helps, code_frame
 from WasmCompiler.Compile use under
-from native.Bool use ltb
+from native.Bool use eqb, ltb
 from native.List use get_elem?
 from std.Bool use Bool, false, true
-from std.List use List, ◌∷◌
+from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
@@ -56,6 +70,7 @@ from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
 -- The statements whose code this module proves.
 abbrev pub IsControl : Statement → Bool
 IsControl (Statement.cond _ _ _) = true
+IsControl (switch _ _) = true
 IsControl (block _) = true
 IsControl (loop _) = true
 IsControl (exit _) = true
@@ -90,6 +105,27 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
       → run_body cframe stack_limit this.context this.plan t result body top depth exits ≡ some code
       → Follows h wasm target (Fits scope) Gives labels
           (λ locals. Den.run_body this.context (local_types this.f) body locals) code
+
+  -- The frame as `Assigning` sees it.
+  abbrev pub poised : {scope : Scope this} {before : Memory} {locals : Locals} {s : State}
+      → (st : Stands this scope touched t before locals s)
+      → Poised this scope locals (record { memory = before; touched = touched }) st.bytes
+  poised st = record { frame = st.frame; well_formed = st.well_formed }
+
+  -- A `switch`'s arms, once the bits that it tests are read: `n`, in the words `bits`.
+  abbrev pub ProvesArms : Arms → Type 0
+  ProvesArms arms =
+      (scope : Scope this) (top depth : ℕ) (exits : List ℕ) (labels : ℕ → ℕ) (is_long : Bool)
+      (bits : Number) (code : Code)
+      → Matches labels depth exits
+      → run_arms cframe stack_limit this.context this.plan t result arms is_long bits top depth exits
+          ≡ some code
+      → (rest : Code) (fuel : ℕ) (before : Memory) (locals : Locals) (s : State) (vs : Stack)
+      → (st : Stands this scope touched t before locals s) (n : ℕ)
+      → HasBits (scene_in (view_of (poised st))) is_long bits n
+      → After h wasm target (Fits scope) Gives labels before
+          (Den.run_arms this.context (local_types this.f) arms n locals) vs rest
+          (run h wasm fuel s vs (code then rest))
 
   -- What is proved apart.
   pub record Leaves : Type 0 where
@@ -211,6 +247,84 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
           (yes_ok scope top (suc depth) exits _ when_yes inside is_yes)
           (no_ok scope top (suc depth) exits _ when_no inside is_no))
 
+  -- ---- Switches
+
+  abbrev PA : Arms → Type 0
+  PA = ProvesArms h wasm target this touched t Gives stack_limit result
+
+  abbrev arms_code : Arms → Bool → Number → (top depth : ℕ) → List ℕ → Option Code
+  arms_code arms is_long bits top depth exits =
+      run_arms (cframe h wasm target this touched t Gives stack_limit result) stack_limit this.context
+        this.plan t result arms is_long bits top depth exits
+
+  -- The code of a word that has the value `bit b` pushes it.
+  pushes_bit : {scope : Scope this} {before : Memory} {locals : Locals} {s : State} {vs : Stack}
+      {w : Word} {code : Code} {b : Bool}
+      → (st : Stands this scope touched t before locals s)
+      → word_code (cframe h wasm target this touched t Gives stack_limit result) w ≡ some code
+      → Is (scene_in (view_of (poised h wasm target this touched t Gives stack_limit result st))) w (bit b)
+      → Leads h wasm s vs code s (i64_of (bit b) ∷ vs)
+  pushes_bit {before = before} {s = s} {vs = vs} {w = w} st is_code is_word =
+      let rights = rights_in this (record { memory = before; touched = touched }) in
+      let pushes =
+        from_some {P = Pushes h wasm (the_frame this) this.fits rights helps w}
+          (word_code (code_frame (the_frame this)) w) is_code
+          (words_run h wasm (the_frame this) this.fits rights helps w) in
+      rw (← is_word.has_value)
+        (pushes st.bytes st.well_formed.has_bytes s st.shows is_word.can_compute vs)
+
+  arm_case : (keys : List ℕ) (body : Body) (others : Arms) → PB body → PA others
+      → PA (arm keys body others)
+  unfolding run_arms
+  arm_case keys body others body_ok others_ok scope top depth exits labels is_long bits code matches
+        found rest fuel before locals s vs st n has =
+      let c = cframe h wasm target this touched t Gives stack_limit result in
+      let (test, is_test, r1) = bind_found (word_code c (is_one_of is_long bits keys)) _ found in
+      let (when_yes, is_yes, r2) = bind_found (body_code body top (suc depth) exits) _ r1 in
+      let (when_no, is_no, is_all) = bind_found (arms_code others is_long bits top (suc depth) exits) _ r2 in
+      let inside = matches_inside matches in
+      subst (λ all. After h wasm target (Fits h wasm target this touched t Gives stack_limit result scope)
+          Gives labels before (Den.run_arms this.context (local_types this.f) (arm keys body others) n locals)
+          vs rest (run h wasm fuel s vs (all then rest)))
+        (some-injective _ _ is_all)
+        (decides_here h wasm target this scope touched t helps Gives {labels = labels} rest fuel
+          (is_some (find (eqb n) keys))
+          (pushes_bit st is_test (tests_keys is_long has keys))
+          (λ fuel'. body_ok scope top (suc depth) exits _ when_yes inside is_yes done fuel' before locals s
+            [] st)
+          (λ fuel'. others_ok scope top (suc depth) exits _ is_long bits when_no inside is_no done fuel'
+            before locals s [] st n has))
+
+  otherwise_case : (body : Body) → PB body → PA (otherwise body)
+  unfolding run_arms
+  otherwise_case body body_ok scope top depth exits labels is_long bits code matches found rest fuel
+        before locals s vs st n has =
+      body_ok scope top depth exits labels code matches found rest fuel before locals s vs st
+
+  switch_case : (a : Operand) (arms : Arms) → PA arms → P (switch a arms)
+  unfolding run_statement
+  switch_case a arms arms_ok scope top depth exits labels code matches found rest fuel before locals s
+        vs st =
+      by_read (bind (Mir.read this.context locals a) as_bits) refl
+    where
+      by_read : (o : Option ℕ)
+          → bind (Mir.read this.context locals a) as_bits ≡ o
+          → After h wasm target (Fits h wasm target this touched t Gives stack_limit result scope) Gives
+              labels before
+              (or_fault o >>= λ n. Den.run_arms this.context (local_types this.f) arms n locals)
+              vs rest (run h wasm fuel s vs (code then rest))
+      by_read none _ = may_fault {after = before} (faults-bind _ (faults (root-node _)))
+      by_read (some n) is =
+          let (it, is_read, as_n) = bind_found (Mir.read this.context locals a) as_bits is in
+          let (bits, is_bits, is_arms) =
+            bind_found (bits_of this.places this.context this.plan result a) _ found in
+          prefixed h wasm target (Fits h wasm target this touched t Gives stack_limit result scope) Gives
+            (returns h wasm target (Fits h wasm target this touched t Gives stack_limit result scope) Gives n)
+            (arms_ok scope top depth exits labels bits.0 bits.1 code matches is_arms rest fuel before
+              locals s vs st n
+              (bits_found (view_of (poised h wasm target this touched t Gives stack_limit result st))
+                result a bits it n is_bits is_read as_n))
+
   -- ---- Bodies
 
   seq_case : (first : Statement) (others : Body) → P first → PB others → PB (seq first others)
@@ -250,6 +364,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
     pub statement_ok : (statement : Statement) → P statement
     statement_ok (Statement.cond condition on_true on_false) =
         cond_case condition on_true on_false (body_ok on_true) (body_ok on_false)
+    statement_ok (switch a arms) = switch_case a arms (arms_ok arms)
     statement_ok (block body) = block_case body (body_ok body)
     statement_ok (loop body) = loop_case body (body_ok body)
     statement_ok (exit index) = exit_case index
@@ -264,3 +379,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
     pub body_ok : (body : Body) → PB body
     body_ok skip = skip_case
     body_ok (seq first others) = seq_case first others (statement_ok first) (body_ok others)
+
+    pub arms_ok : (arms : Arms) → PA arms
+    arms_ok (arm keys body others) = arm_case keys body others (body_ok body) (arms_ok others)
+    arms_ok (otherwise body) = otherwise_case body (body_ok body)

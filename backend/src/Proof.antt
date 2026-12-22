@@ -14,3 +14,4 @@ pub mod Reading
 pub mod Simple
 pub mod Statements
 pub mod Structure
+pub mod Tests
