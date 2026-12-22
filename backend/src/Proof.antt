@@ -71,5 +71,8 @@ pub mod Remaps
 pub mod Maps
 pub mod SystemCalls
 pub mod Specials
+pub mod PlatformWorld
+pub mod PlatformRequests
+pub mod PlatformSolo
 pub mod Whole
 pub mod Theorem
