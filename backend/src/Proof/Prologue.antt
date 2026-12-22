@@ -1,0 +1,247 @@
+-- A compiled function's prologue, whole: it stops the program when the frame doesn't fit above the
+-- stack's limit, and otherwise leaves the outermost frame standing, every argument in its home.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from std.Bool use false, true
+from RattleDenotation.Context use have_types
+from RattleDenotation.Operations use Invocation
+from RattleFunction.Agreement use Agree, IsWellFormed
+from RattleFunction.Processor use Setting
+from RattleLanguage.Proofs.Options use bind_found, index_in_bounds
+from RattleMemory.Memory use Memory
+from RattleMini.Item use Places
+from RattleMini.Statements.Calls use receive_all
+use RattleMachine.History
+from RattleMiniProof.Machine.Meaning use after
+from Wasm.Interpreter use Host, out_of_fuel, run, trapping
+from Wasm.Numbers use zero_of
+from Wasm.Step use Stack, State, Store
+use Wasm.Syntax as W
+from Wasm.Syntax use Code, Module, i64_of, ◌then◌, ◌⨾◌
+use WasmBackend.Bodies as B
+from WasmBackend.Bodies use first_temporary, in_arguments
+from WasmBackend.Proof.Assigning use stays_well_formed
+from WasmBackend.Proof.Commands use Does, Room, command_runs, reshow
+from WasmBackend.Proof.Convention use Entry, arguments_of
+from WasmBackend.Proof.Entering use
+    Opened, Planned, Stops, activation_of, checks, found_at, is_free, keeps_all, opens, outermost
+from WasmBackend.Proof.Frame use Activation, Described, Stands, frame_pointer, rights_in, scene_of, the_frame
+from WasmBackend.Proof.Homes use is_ordered
+use WasmBackend.Proof.CallSite as CallSiteLengths
+from WasmBackend.Proof.Receiving use receives_all
+from WasmBackend.Proof.Returned use writable_is_readable
+from WasmBackend.Proof.Runs use Leads, leads_then
+from WasmBackend.Proof.Statements use from_some
+from WasmBackend.Proof.WordCode use Helps, Shows
+from WasmBackend.Words use Frame as CodeFrame, command_code
+from WasmCompiler.Straight use Goes, goes_within
+from native.List use get_elem?, length, take
+from Rattle.assembler.specs.Machine use load
+from RattleMini.Frames use result_depth
+from RattleMiniProof.Control.Entering.Slots use same_count
+from RattleMiniProof.Invariant use Heap
+from WasmBackend.Bodies use argument_local, keep_arguments, overflows, result_local
+from WasmBackend.Bodies use stops as stopping_code
+from WasmBackend.Proof.Convention use HasArgument
+from WasmBackend.Proof.Entering use check_code
+from WasmBackend.Proof.Returned use stored_in
+from WasmBackend.Proof.WordCode use code_frame
+from WasmBackend.Words use as_address, number_code
+from WasmBackend.Words use frame_pointer as fp_local
+from native.List use drop
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub length_append : {A : Type 0} (a b : List A) → length (a ++ b) ≡ length a + length b
+length_append [] b = omega only
+length_append (_ ∷ a) b = omega only (length_append a b)
+
+pub take_length : {A : Type 0} (n : ℕ) (l : List A) → length (take n l) ≡ min n (length l)
+take_length zero _ = omega only
+take_length (suc n) [] = omega only
+take_length (suc n) (_ ∷ l) = omega only (take_length n l)
+
+-- A word among the first six is the local after the frame pointer and the result's address.
+pub word_local : (a b : W.Value) (words : List ℕ) (zeros : List W.Value) (index w : ℕ)
+    → index < 6 → get_elem? words index ≡ some w
+    → get_elem? ((a ∷ b ∷ map i64_of (take 6 words)) ++ zeros) (2 + index) ≡ some (i64_of w)
+word_local a b words zeros index w six found =
+    let same : 2 + index ≡ suc (suc index) = omega only in
+    ap (get_elem? ((a ∷ b ∷ map i64_of (take 6 words)) ++ zeros)) same ∙ in_taken 6 words index six found
+  where
+    in_taken : (n : ℕ) (l : List ℕ) (j : ℕ) → j < n → get_elem? l j ≡ some w
+        → get_elem? (map i64_of (take n l) ++ zeros) j ≡ some (i64_of w)
+    in_taken zero _ _ never _ = absurd (omega only never)
+    in_taken (suc n) [] _ _ never = absurd (cc only never)
+    in_taken (suc n) (x ∷ _) zero _ is = ap (λ y. some (i64_of y)) (some-injective _ _ is)
+    in_taken (suc n) (_ ∷ l) (suc j) below is = in_taken n l j (omega only below) is
+
+mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
+    (touched : List History.Access) (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ)
+    (stack_limit : ℕ) (low_limit : setting.stack.start ≤ stack_limit) (small_limit : stack_limit < 2 ^ 32)
+    {i : Invocation} {memory : Memory} {store : Store} {params : List W.Value}
+    (planned : Planned setting image places thread i)
+    (entry : Entry setting image places i memory store params)
+    (typed : have_types planned.context (arguments_of i) planned.f.parameters ≡ true) where
+  abbrev pub cf : CodeFrame
+  cf = record { places = places; image = image; thread = thread }
+
+  abbrev pub count : ℕ
+  count = length planned.f.parameters
+
+  abbrev pub t : ℕ
+  t = first_temporary count
+
+  abbrev pub locals0 : List W.Value
+  locals0 = params ++ map zero_of (B.locals_of cf stack_limit count)
+
+  abbrev pub s0 : State
+  s0 = record { store = store; locals = locals0 }
+
+  -- Once the prologue has run: the frame fits, and it stands.
+  pub record Entered (s : State) : Type 0 where
+    pub has_room : setting.stack.start + planned.plan.size ≤ entry.pointer
+    pub stands :
+        Stands (activation_of setting image places thread planned entry has_room)
+          (outermost (activation_of setting image places thread planned entry has_room))
+          touched t entry.start.memory (get_elem? (arguments_of i)) s
+
+  abbrev Result : (rest : Code) (fuel : ℕ) (vs : Stack) → Code → Type 0
+  Result rest fuel vs code =
+      ((run h wasm fuel s0 vs code ≡ out_of_fuel) ⊎ (run h wasm fuel s0 vs code ≡ trapping))
+      ⊎ ((s : State) × Entered s × Goes h wasm fuel (run h wasm fuel s0 vs code) s vs rest)
+
+  -- After the check: the result's address, the first words, and the arguments.
+  abbrev opening : Code → Code
+  opening cmd =
+      ((W.local_get fp_local ⨾ number_code result_depth then W.binary W.i64 W.sub ⨾ as_address)
+        then (W.local_get result_local ⨾ W.store W.i64 W.bits64 0 ⨾ W.done))
+      then (keep_arguments cf stack_limit planned.context planned.plan t 0 (in_arguments count) then cmd)
+
+  length_locals : length locals0 ≡ 2 + min 6 (length entry.words) + 3
+  unfolding native.List.replicate
+  length_locals =
+      rw entry.has_params (
+        length_append (i64_of entry.pointer ∷ i64_of entry.result ∷ map i64_of (take 6 entry.words))
+          (map zero_of (B.locals_of cf stack_limit count))
+        ∙ omega only (take_length 6 entry.words, CallSiteLengths.length_map i64_of (take 6 entry.words),
+            CallSiteLengths.length_map zero_of (B.locals_of cf stack_limit count)))
+
+  passes : (has_room : setting.stack.start + planned.plan.size ≤ entry.pointer)
+      → (receive : RattleMini.Words.Command) (cmd : Code)
+      → receive_all planned.plan count ≡ some receive
+      → command_code cf t receive ≡ some cmd
+      → (rest : Code) (fuel : ℕ) (vs : Stack)
+      → Goes h wasm fuel (run h wasm fuel s0 vs (check_code (planned.plan.size + stack_limit) then (opening cmd then rest))) s0 vs (opening cmd then rest)
+      → (s : State) × Entered s
+        × Goes h wasm fuel (run h wasm fuel s0 vs (check_code (planned.plan.size + stack_limit) then (opening cmd then rest))) s vs rest
+  passes has_room receive cmd is_receive is_cmd rest fuel vs goes =
+      let this = activation_of setting image places thread planned entry has_room in
+      let hp : Heap = record { memory = this.start.memory; touched = touched } in
+      let agree0 : Agree (Described this) this.start.memory this.start.bytes =
+        subst (λ m. Agree (Described this) m entry.start.bytes) (sym entry.same_memory) entry.agree in
+      let formed0 : IsWellFormed setting this.start.memory this.start.bytes =
+        subst (λ m. IsWellFormed setting m entry.start.bytes) (sym entry.same_memory) entry.well_formed in
+      let shows0 : Shows (scene_of this hp this.start.bytes formed0.has_bytes) s0 = record {
+        pointer = rw entry.has_params refl;
+        small = entry.shown.small;
+        readable = λ a r. entry.shown.readable a (rw entry.same_memory at r);
+        writable = λ a w. entry.shown.readable a (rw entry.same_memory at (writable_is_readable this hp a w));
+        has_bytes = λ a r. entry.shown.has_bytes a (rw entry.same_memory at r);
+      } in
+      let has_words : (index w : ℕ) → index < 6 → get_elem? entry.words index ≡ some w
+          → get_elem? locals0 (argument_local index) ≡ some (i64_of w) =
+        λ index w six found. rw entry.has_params (word_local _ _ entry.words _ index w six found) in
+      let has_result : get_elem? locals0 result_local ≡ some (i64_of this.result) =
+        rw entry.has_params refl in
+      let (lead1, op0) =
+        opens h wasm helps this agree0 formed0 hp refl entry.words locals0 has_words entry.small_words
+          formed0.has_bytes s0 shows0 refl has_result entry.are_words.1 vs in
+      let len_words : length entry.words ≡ count =
+        entry.same_count ∙ same_count planned.context (arguments_of i) planned.f.parameters typed in
+      let (s2, lead2, op2) =
+        keeps_all h wasm helps this agree0 formed0 hp refl entry.words locals0 has_words entry.small_words
+          cf stack_limit planned.context planned.plan t 0 (in_arguments count) (omega only)
+          (omega only len_words) _ op0 vs in
+      let order = is_ordered this in
+      let formed2 : IsWellFormed setting this.start.memory op2.bytes =
+        stays_well_formed op2.bytes formed0 op2.are λ a.
+          let cases : ((a + 64 < frame_pointer this) ⊎ (frame_pointer this ≤ a))
+              ⊎ ((frame_pointer this ≤ a + 64) × (a < frame_pointer this)) = omega only in
+          elim cases [
+            | inl outside ↦ inl (op2.keeps a outside)
+            | inr inside ↦ inr (is_free this agree0 formed0 a
+                (omega only (inside, order.has_reserve, order.has_frame, order.has_plan, order.has_return)))
+          ] in
+      let kept : (index w : ℕ) → index < 6 → get_elem? entry.words index ≡ some w
+          → load 8 (frame_pointer this - RattleMini.Frames.spare_depth index) op2.bytes ≡ w =
+        λ index w six found.
+          op2.spilled index w (omega only (six, index_in_bounds entry.words index w found, len_words)) found in
+      let arguments : (index w : ℕ) (value : RattleLanguage.Value.Value)
+          → get_elem? (arguments_of i) index ≡ some value → get_elem? entry.words index ≡ some w
+          → HasArgument setting image places this.start.memory this.start.bytes this.start.top value w =
+        λ index w value is_value found.
+          subst (λ m. HasArgument setting image places m entry.start.bytes entry.start.top value w)
+            (sym entry.same_memory) (entry.arguments index w value is_value found) in
+      let (can, formed3, frame3) =
+        receives_all this hp refl agree0 formed0 (arguments_of i) typed entry.words entry.same_count
+          entry.has_top arguments entry.spilled entry.small_words op2.bytes op2.keeps op2.has_result kept
+          formed2 receive is_receive in
+      let room2 : Room t s2 = record {
+        apart = omega only;
+        fits = rw op2.same_locals (omega only (length_locals, len_words));
+      } in
+      let did =
+        from_some {P = Does h wasm (the_frame this) this.fits (rights_in this hp) helps receive t}
+          (command_code (code_frame (the_frame this)) t receive) is_cmd
+          (command_runs h wasm (the_frame this) this.fits (rights_in this hp) helps t receive)
+          op2.bytes op2.are can s2 op2.shows room2 vs in
+      let qleads : Leads h wasm s0 vs (opening cmd) did.state vs =
+        leads_then h wasm lead1 (leads_then h wasm lead2 did.leads) in
+      (did.state,
+        record {
+          has_room = has_room;
+          stands = record {
+            bytes = after (the_frame this) receive op2.bytes;
+            well_formed = formed3;
+            frame = frame3;
+            shows = reshow h wasm (the_frame this) this.fits (rights_in this hp) helps did.shows;
+            room = did.room;
+          };
+        },
+        elim goes [
+          | inl ran_out ↦ inl ran_out
+          | inr (more, le, at) ↦
+              subst (λ o. Goes h wasm fuel o did.state vs rest) (sym at)
+                (goes_within le (qleads.goes rest more))
+        ])
+
+  runs_with : (receive : RattleMini.Words.Command) (cmd : Code)
+      → receive_all planned.plan count ≡ some receive
+      → command_code cf t receive ≡ some cmd
+      → (rest : Code) (fuel : ℕ) (vs : Stack)
+      → Result rest fuel vs (check_code (planned.plan.size + stack_limit) then (opening cmd then rest))
+  runs_with receive cmd is_receive is_cmd rest fuel vs =
+      let is_pointer : get_elem? s0.locals fp_local ≡ some (i64_of entry.pointer) = rw entry.has_params refl in
+      elim (checks h wasm stops s0 vs entry.pointer (planned.plan.size + stack_limit) is_pointer
+          (omega only entry.are_words) (omega only (planned.is_planned.is_ordered, small_limit))
+          (opening cmd then rest) fuel) [
+        | inl (_, stopped) ↦ inl stopped
+        | inr (ge, goes) ↦
+            inr (passes (omega only (ge, low_limit)) receive cmd is_receive is_cmd rest fuel vs goes)
+      ]
+
+  pub prologue_runs : (code : Code)
+      → B.prologue cf stack_limit planned.context planned.plan t count ≡ some code
+      → (rest : Code) (fuel : ℕ) (vs : Stack)
+      → ((run h wasm fuel s0 vs (code then rest) ≡ out_of_fuel)
+          ⊎ (run h wasm fuel s0 vs (code then rest) ≡ trapping))
+        ⊎ ((s : State) × Entered s × Goes h wasm fuel (run h wasm fuel s0 vs (code then rest)) s vs rest)
+  unfolding B.prologue
+  prologue_runs code found rest fuel vs =
+      let (receive, is_receive, more) = bind_found (receive_all planned.plan count) _ found in
+      let (cmd, is_cmd, same) = bind_found (command_code cf t receive) _ more in
+      subst (λ c. Result rest fuel vs (c then rest)) (some-injective _ _ same)
+        (runs_with receive cmd is_receive is_cmd rest fuel vs)

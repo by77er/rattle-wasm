@@ -188,7 +188,7 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ) where
   mod _ {i : Invocation} {memory : Memory} {store : Store} {params : List W.Value}
       (planned : Planned i) (entry : Entry setting image places i memory store params)
       (has_room : setting.stack.start + planned.plan.size ≤ entry.pointer) where
-    lent : is_word (result_of i) ≡ false
+    pub lent : is_word (result_of i) ≡ false
         → (entry.start.top ≤ entry.result)
           × ((n a : ℕ) → size setting.program.declarations (result_of i) ≡ some n
               → entry.result ≤ a → a < entry.result + n
@@ -203,7 +203,7 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ) where
           (rw entry.same_memory (place.each a inside),
             entry.lends a ∙ grind_qf only (not_word, inside)))
 
-    pub activation_of : Activation
+    abbrev pub activation_of : Activation
     activation_of = record {
       setting = setting;
       image = image;
