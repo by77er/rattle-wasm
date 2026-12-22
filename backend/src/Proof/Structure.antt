@@ -35,7 +35,7 @@ from RattleDenotation.Expressions use Locals
 from RattleDenotation.Tables use late_method
 from RattleLanguage.Proofs.Options use bind_found
 from RattleLanguage.Syntax use
-    AbortKind, Arms, Body, FunctionRef, arm, otherwise, switch, Operand, Statement, Ty, abort, table_overflow, block, exit, label, local_types, loop, seq, skip,
+    AbortKind, Arms, Body, FunctionRef, Rvalue, assign, call, return, arm, otherwise, switch, Operand, Statement, Ty, abort, table_overflow, block, exit, label, local_types, loop, seq, skip,
     unreachable, with_storage, with_witness
 from RattleLanguage.Target use Target
 from RattleLanguage.Types use Concrete
@@ -56,7 +56,11 @@ from WasmBackend.Proof.Control use
     may_fault, nothing_ok, reserve_ok, sequence, spent, unreachable_ok
 from WasmBackend.Proof.Frame use Activation, Scope, Stands, rights_in, the_frame
 from WasmBackend.Proof.Reaches use ends, reaches-bind, faults, faults-bind, runs_out
-from WasmBackend.Proof.Statements use cond_ok, decides_here, from_some
+from WasmBackend.Proof.Statements use cond_ok, decides_here, done_by, from_some
+from WasmBackend.Proof.Assigning use IsDoneBy
+from RattleMini.Simple use simple
+from WasmBackend.Proof.Simple use Apart, simple_is_done
+from RattleMini.Words use Command
 from WasmBackend.Proof.WordCode use Helps, code_frame
 from WasmCompiler.Compile use under
 from native.Bool use eqb, ltb
@@ -128,14 +132,35 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
           (run h wasm fuel s vs (code then rest))
 
   -- What is proved apart.
-  pub record Leaves : Type 0 where
-    pub leaf : (statement : Statement) → IsControl statement ≡ false → Proves statement
+  pub record Leaves : Type 1 where
+    -- A simple statement is done by its command: `Simple.simple_is_done`, given what it takes.
+    pub simple_done : (scope : Scope this) (statement : Statement) (command : Command)
+        → simple this.context this.plan this.places statement ≡ some command
+        → IsDoneBy target this scope
+            (λ locals. Den.run_statement this.context (local_types this.f) statement locals) command
+    -- The assignments that have code of their own.
+    pub specials : (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (rvalue : Rvalue) (code : Code)
+        → B.special cframe stack_limit this.context this.plan t to rvalue ≡ some code
+        → Follows h wasm target (Fits scope) Gives labels
+            (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
+    pub calls : (to : ℕ) (name : FunctionRef) (arguments : List Operand) → Proves (call to name arguments)
+    pub returns : (a : Operand) → Proves (return a)
     pub storage : (pointer : ℕ) (ty : Ty) (body : Body)
         → ProvesBody body → Proves (with_storage pointer ty body)
     -- The hosts that stop the program: the call traps, or gives back and `unreachable` traps.
     pub ends : (stopping : B.Host) (rest : Code) (fuel : ℕ) (s : State) (vs : Stack)
         → (run h wasm fuel s vs (stopping_code stopping then rest) ≡ out_of_fuel)
           ⊎ (run h wasm fuel s vs (stopping_code stopping then rest) ≡ trapping)
+
+-- `Leaves.simple_done`, from what the simple statements still take.
+pub simple_from : {target : Target} {this : Activation}
+    → ((scope : Scope this) → Apart target this scope)
+    → (scope : Scope this) (statement : Statement) (command : Command)
+    → simple this.context this.plan this.places statement ≡ some command
+    → IsDoneBy target this scope
+        (λ locals. Den.run_statement this.context (local_types this.f) statement locals) command
+simple_from {target} {this} apart scope statement command found =
+    simple_is_done target this scope (apart scope) statement command found
 
 mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched : List History.Access)
     (t : ℕ) (helps : Helps h wasm) (Gives : Memory → Value → State → Stack → Type 0) (stack_limit : ℕ)
@@ -325,6 +350,54 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
               (bits_found (view_of (poised h wasm target this touched t Gives stack_limit result st))
                 result a bits it n is_bits is_read as_n))
 
+  -- ---- Simple statements
+
+  simply_case : (scope : Scope this) (labels : ℕ → ℕ) (statement : Statement) (code : Code)
+      → B.simply (cframe h wasm target this touched t Gives stack_limit result) stack_limit this.context
+          this.plan t statement ≡ some code
+      → F scope labels (λ locals. Den.run_statement this.context (local_types this.f) statement locals) code
+  simply_case scope labels statement code found =
+      let (command, is_simple, is_code) =
+        bind_found (simple this.context this.plan this.places statement) _ found in
+      done_by h wasm target this scope touched t helps Gives {labels = labels}
+        (leaves.simple_done scope statement command is_simple) is_code
+
+  assign_case : (to : ℕ) (rvalue : Rvalue) → P (assign to rvalue)
+  unfolding run_statement
+  assign_case to rvalue scope top depth exits labels code matches found =
+      by_simply (B.simply (cframe h wasm target this touched t Gives stack_limit result) stack_limit
+          this.context this.plan t (assign to rvalue)) refl found
+    where
+      by_simply : (o : Option Code)
+          → B.simply (cframe h wasm target this touched t Gives stack_limit result) stack_limit
+              this.context this.plan t (assign to rvalue) ≡ o
+          → B.either (cframe h wasm target this touched t Gives stack_limit result) stack_limit
+              this.context this.plan t o
+              (λ _. B.special (cframe h wasm target this touched t Gives stack_limit result) stack_limit
+                this.context this.plan t to rvalue)
+            ≡ some code
+          → F scope labels
+              (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
+      by_simply (some c) is is_code = simply_case scope labels (assign to rvalue) code (is ∙ is_code)
+      by_simply none _ is_code = leaves.specials scope labels to rvalue code is_code
+  leaf_case : (statement : Statement) → IsControl statement ≡ false → P statement
+  unfolding run_statement
+  leaf_case (assign to rvalue) _ = assign_case to rvalue
+  leaf_case (call to name arguments) _ = leaves.calls to name arguments
+  leaf_case (return a) _ = leaves.returns a
+  leaf_case (Statement.cond _ _ _) never = absurd (cc only never)
+  leaf_case (switch _ _) never = absurd (cc only never)
+  leaf_case (block _) never = absurd (cc only never)
+  leaf_case (loop _) never = absurd (cc only never)
+  leaf_case (exit _) never = absurd (cc only never)
+  leaf_case (label _) never = absurd (cc only never)
+  leaf_case (abort _) never = absurd (cc only never)
+  leaf_case unreachable never = absurd (cc only never)
+  leaf_case (with_witness _ _ _ _ _) never = absurd (cc only never)
+  leaf_case (with_storage _ _ _) never = absurd (cc only never)
+  leaf_case statement _ = λ scope top depth exits labels code matches found.
+      simply_case scope labels statement code found
+
   -- ---- Bodies
 
   seq_case : (first : Statement) (others : Body) → P first → PB others → PB (seq first others)
@@ -374,7 +447,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched 
     statement_ok (with_witness table trait terms variables body) =
         witness_case table trait terms variables body
     statement_ok (with_storage pointer ty body) = leaves.storage pointer ty body (body_ok body)
-    statement_ok statement = leaves.leaf statement refl
+    statement_ok statement = leaf_case statement refl
 
     pub body_ok : (body : Body) → PB body
     body_ok skip = skip_case
