@@ -160,10 +160,11 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
   abbrev pub WasmShows : I.Outcome → Status → List Event → Type 0
   WasmShows = S.WasmShows source layout m is_module h is_for_x86
 
-  -- What the run does: runs out of fuel, or ends showing a status and a trace that keep the claim.
+  -- What the run does: runs out of fuel, having run as the machine may with the host seeing its
+  -- calls, or ends showing a status and a trace that keep the claim.
   abbrev pub WasmKeeps {κ μ} : Claim {κ, μ} → I.Outcome → Type (κ ⊔ μ)
   WasmKeeps claim o =
-      I.Spent o
+      S.RunsOut source layout m is_module h is_for_x86 o
       ⊎ ∥ ((status : Status) × (shown : List Event) × WasmShows o status shown
           × KeepsClaim program.system_calls claim status shown) ∥₁
 

@@ -87,9 +87,9 @@ from RattleTrees.Tree use root
 from WasmBackend.Proof.Alone use exchange_of, main_thread
 from RattleLanguage.Target use signed_word
 from RattleLanguage.Value use fits
-from WasmBackend.Proof.Control use After, goes_on, halts, hands_back, leaves, may_fault, spent, stops, strays
+from WasmBackend.Proof.Control use After, goes_on, halts, hands_back, leaves, may_fault, ran_out_seen, spent, stops, strays
 from WasmBackend.Proof.Moves use Computation
-from WasmBackend.Proof.Reaches use Answers, Now, Platform, now_of, replies
+from WasmBackend.Proof.Reaches use Answers, Now, Platform, now_of, pauses, replies
 from RattleLanguage.MemoryOp use load
 from native.Bool use ltb
 from native.List use drop, get_elem?, get_or, set
@@ -121,8 +121,9 @@ from WasmBackend.Proof.Frame use Activation, Described, Scope, Stands, the_frame
 from WasmBackend.Proof.Homes use value_is_of
 from WasmBackend.Proof.Passing use constant_holds, context_is_for_x86, pushes_passed, word_for, word_found
 from WasmBackend.Proof.Returning use passed_is_small
-from WasmBackend.Proof.Runs use Leads, Passes, leads_done, leads_straight, leads_then, passes, passes_then
-from WasmBackend.Proof.HostHistory use Seen, calls_pair, heard_after
+from WasmBackend.Proof.Runs use Leads, Passes, leads_done, leads_passes, leads_straight, leads_then
+from WasmBackend.Proof.Kept use Spends
+from WasmBackend.Proof.HostHistory use Seen, calls_pair, heard_after, seen_after
 from WasmBackend.Proof.WordCode use Helps, code_frame, not_zero
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
@@ -899,11 +900,12 @@ mod _ (h : Host) (wasm : Module) where
       → function_in wasm x ≡ some (host type)
       → split (length type.parameters) vs ≡ some (arguments, rest)
       → h s.store.history x arguments s.store.memory ≡ none
-      → Spent (run h wasm fuel s vs (W.call x ⨾ more))
+      → Spends s (run h wasm fuel s vs (W.call x ⨾ more))
         ⊎ (run h wasm fuel s vs (W.call x ⨾ more) ≡ trapping s.store)
   unfolding run
-  host_traps x type arguments rest more zero _ _ _ = inl (_, refl)
-  host_traps {s} {vs} x type arguments rest more (suc zero) _ _ _ = inl (_, begins h wasm zero s vs (W.call x) more)
+  host_traps x type arguments rest more zero _ _ _ = inl (_, refl, refl)
+  host_traps {s} {vs} x type arguments rest more (suc zero) _ _ _ =
+      inl (_, begins h wasm zero s vs (W.call x) more, refl)
   host_traps {s} {vs} x type arguments rest more (suc (suc fuel)) is_host is_split answers =
       inr (begins h wasm (suc fuel) s vs (W.call x) more
         ∙ ap (after_it h wasm (suc fuel) more)
@@ -933,7 +935,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
               replied main_thread (exchange_of opened received result) ]))
           (next result) vs rest out
       → Then labels m t vs rest out
-  after_reply _ _ _ _ _ _ _ (spent e) = spent e
+  after_reply {junk = junk} {received = received} is row started goes filled fit allowed (spent it heard e) =
+      spent (replies {junk = junk} {received = received} is row started goes filled fit allowed it) heard e
   after_reply {junk = junk} {received = received} is row started goes filled fit allowed (may_fault it) =
       may_fault (replies {junk = junk} {received = received} is row started goes filled fit allowed it)
   after_reply {junk = junk} {received = received} is row started goes filled fit allowed (stops it heard e) =
@@ -1012,18 +1015,20 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       arrives (holds, changed, ap pure (sym (some-injective _ _ same)), ty, listed, typed, same2)
 
   -- The code ends where MIR's moves do. (As `Maps.landing`.)
-  landing : {m' : Memory} {trace' : Trace} {changed : Locals} {s s' : State} {vs : Stack}
+  landing : {m' : Memory} {trace' : Trace} {changed : Locals} {s s' : State} {vs0 vs : Stack}
       {tree : Computation} (labels : ℕ → ℕ) (rest : Code) (fuel : ℕ) (within : fuel ≤ limit) (code : Code)
       → tree ≡ pure (normally changed)
-      → Passes h wasm s vs code s' vs
+      → Leads h wasm s vs0 code s' vs
       → Stands this scope touched t m' changed s'
       → Seen platform s'.store.history (calls_in trace')
-      → Then_ labels (now_of m' trace') tree vs rest (run h wasm fuel s vs (code then rest))
-  landing {m'} {trace'} {changed} {s} {s'} {vs} labels rest fuel within code same_t leads st' heard' =
-      subst (λ tr. Then_ labels (now_of m' trace') tr vs rest (run h wasm fuel s vs (code then rest)))
+      → Then_ labels (now_of m' trace') tree vs rest (run h wasm fuel s vs0 (code then rest))
+  landing {m'} {trace'} {changed} {s} {s'} {vs0} {vs} labels rest fuel within code same_t leads st' heard' =
+      subst (λ tr. Then_ labels (now_of m' trace') tr vs rest (run h wasm fuel s vs0 (code then rest)))
         (sym same_t)
         (elim (leads.goes rest fuel) [
-          | inl ran_out ↦ spent ran_out
+          | inl ran_out ↦
+              spent pauses (seen_after {trace = trace'} {trace' = trace'} {s = s'} {t = ran_out.0} ran_out.2 refl heard')
+                ran_out.1
           | inr (more, more_le, is) ↦
               goes_on {fuel = more}
                 (returns h wasm platform answers (Stands this scope touched t) Gives limit
@@ -1181,12 +1186,13 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
               by_test row.exits
                 (λ exits.
                   elim (pre.goes (call then rest) fuel) [
-                    | inl ran_out ↦ spent (ran_out.0, regrouped_run ∙ ran_out.1)
+                    | inl ran_out ↦ spent pauses (ran_out_seen here s ran_out.0 ran_out.2 heard) (regrouped_run ∙ ran_out.1)
                     | inr (more, _, is) ↦
                         elim (host_traps h wasm {s = s} {vs = args ++ vs} (B.host_index calls_system)
                             (host_type calls_system) args vs (keep sf stack_limit t home then rest) more
                             is_calls is_split (exits_none exits)) [
-                          | inl ran_out ↦ spent (ran_out.0, regrouped_run ∙ is ∙ ran_out.1)
+                          | inl ran_out ↦
+                              spent pauses (ran_out_seen here s ran_out.0 ran_out.2 heard) (regrouped_run ∙ is ∙ ran_out.1)
                           | inr traps ↦
                               halts {store = s.store} (exits_program {junk = s.store.memory.bytes} is_root row_p started_p exits)
                                 (record {
@@ -1226,46 +1232,68 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                       let at : At target (EndGoal (λ m. m ≡ middle) locals to value) middle
                             (pure value >>= k_of locals to) =
                         along target (pure-bind value (k_of locals to)) (ending middle locals to value refl) in
-                      after_reply h wasm platform answers (Stands this scope touched t) Gives limit
-                        {junk = s.store.memory.bytes} {received = received} {result = result}
-                        is_root row_p started_p goes (rw is_x86 fill_is) (rw is_x86 fit)
-                        (allowed (trace' ++ [ requested main_thread opened.request ]))
-                        (reached h wasm platform answers (Stands this scope touched t) Gives limit at
-                          λ m'' t'' goal trace'' same_calls''.
-                            let (is_mid, changed, same_t2, ty, listed_ty, typed, same_u) = goal in
-                            let (_, _, is_own, is_concrete, _, _, _, _) = this.is_planned.is_home to home is_home in
-                            let is_typed =
-                              is_of_type this.context value ty home.type
-                                (rw (some-injective _ _ (sym listed_ty ∙ is_own)) is_concrete) typed in
-                            let sized = size_of_value this.context.declarations value _ _ is_typed
-                              (home_facts this to home is_home).has_size in
-                            let small : home.size ≤ 8 = grind_qf only (sized, context_is_for_x86 this) in
-                            let (s', kept, st') =
-                              host_returns_sized h wasm this scope touched t helps stack_limit st exit to home is_home
-                                small ty listed_ty typed vs in
-                            subst (λ m. Then_ labels (now_of m trace'') t'' vs rest
-                                (run h wasm fuel s vs (call_code number passed home then rest)))
-                              (sym is_mid)
-                              (landing labels rest fuel within (call_code number passed home) same_t2
-                                (passes_then h wasm (passes h wasm n_leads) (passes_then h wasm (passes h wasm pushed)
-                                  (passes_then h wasm (passes h wasm z_leads) (passes_then h wasm calls (passes h wasm kept)))))
-                                (subst (λ it. Stands this scope touched t middle it s') same_u st')
-                                (heard_after {trace = trace' ++ [ requested main_thread opened.request,
-                                    replied main_thread (exchange_of opened received result) ]}
-                                  {trace' = trace''} {s = s1} {s' = s'} kept.keeps same_calls''
-                                  (subst (Seen platform s1.store.history)
-                                    (sym (calls_pair trace' (requested main_thread opened.request)
-                                      (replied main_thread (exchange_of opened received result)) refl refl))
-                                    (Seen.calls {exchange = exchange_of opened received result}
-                                      (record {
-                                        memory = before; name = name; number = number; operands = values;
-                                        words = words; row = row; opened = opened; received = received;
-                                        result = result; listed = row_p; numbered = is_number;
-                                        has_words = words_are; has_bytes = has_bytes_of st; opens = started_p;
-                                        function = refl; arguments = refl; results = refl;
-                                        writes = bytes_are; is_exchange = refl;
-                                      })
-                                      heard)))))
+                      let replied_trace = trace' ++ [ requested main_thread opened.request,
+                            replied main_thread (exchange_of opened received result) ] in
+                      -- The host has seen the call once it has answered.
+                      let heard1 : Seen platform s1.store.history (calls_in replied_trace) =
+                        subst (Seen platform s1.store.history)
+                          (sym (calls_pair trace' (requested main_thread opened.request)
+                            (replied main_thread (exchange_of opened received result)) refl refl))
+                          (Seen.calls {exchange = exchange_of opened received result}
+                            (record {
+                              memory = before; name = name; number = number; operands = values;
+                              words = words; row = row; opened = opened; received = received;
+                              result = result; listed = row_p; numbered = is_number;
+                              has_words = words_are; has_bytes = has_bytes_of st; opens = started_p;
+                              function = refl; arguments = refl; results = refl;
+                              writes = bytes_are; is_exchange = refl;
+                            })
+                            heard) in
+                      let replying : (o : Outcome)
+                            → Then_ labels (now_of middle replied_trace) (pure value >>= k_of locals to) vs rest o
+                            → Then_ labels here t' vs rest o =
+                        λ _ inner. after_reply h wasm platform answers (Stands this scope touched t) Gives limit
+                          {junk = s.store.memory.bytes} {received = received} {result = result}
+                          is_root row_p started_p goes (rw is_x86 fill_is) (rw is_x86 fit)
+                          (allowed (trace' ++ [ requested main_thread opened.request ])) inner in
+                      let pre_code = number_code number then (B.all_codes passed then zeros) in
+                      let call_one = W.call (B.host_index calls_system) ⨾ W.done in
+                      let up_to_call : Passes h wasm s vs (pre_code then call_one) s1 (i64_of w ∷ vs) =
+                        leads_passes h wasm pre calls in
+                      let regrouped : run h wasm fuel s vs (call_code number passed home then rest)
+                            ≡ run h wasm fuel s vs ((pre_code then call_one) then (keep sf stack_limit t home then rest)) =
+                        regrouped_run
+                        ∙ ap (run h wasm fuel s vs) (sym (then-then pre_code call_one (keep sf stack_limit t home then rest))) in
+                      subst (Then_ labels here t' vs rest) (sym regrouped)
+                        (elim (up_to_call.goes (keep sf stack_limit t home then rest) fuel) [
+                          -- The fuel ran out before the host saw the call: MIR pauses before it too.
+                          | inl (t0, is0, inl same0) ↦ spent pauses (ran_out_seen here s t0 same0 heard) is0
+                          | inl (t0, is0, inr same0) ↦
+                              replying _ (spent pauses (ran_out_seen (now_of middle replied_trace) s1 t0 same0 heard1) is0)
+                          | inr (more, more_le, is) ↦
+                              subst (Then_ labels here t' vs rest) (sym is) (replying _
+                                (reached h wasm platform answers (Stands this scope touched t) Gives limit at
+                                  λ m'' t'' goal trace'' same_calls''.
+                                    let (is_mid, changed, same_t2, ty, listed_ty, typed, same_u) = goal in
+                                    let (_, _, is_own, is_concrete, _, _, _, _) = this.is_planned.is_home to home is_home in
+                                    let is_typed =
+                                      is_of_type this.context value ty home.type
+                                        (rw (some-injective _ _ (sym listed_ty ∙ is_own)) is_concrete) typed in
+                                    let sized = size_of_value this.context.declarations value _ _ is_typed
+                                      (home_facts this to home is_home).has_size in
+                                    let small : home.size ≤ 8 = grind_qf only (sized, context_is_for_x86 this) in
+                                    let (s', kept, st') =
+                                      host_returns_sized h wasm this scope touched t helps stack_limit st exit to home
+                                        is_home small ty listed_ty typed vs in
+                                    subst (λ m. Then_ labels (now_of m trace'') t'' vs rest
+                                        (run h wasm more s1 (i64_of w ∷ vs) (keep sf stack_limit t home then rest)))
+                                      (sym is_mid)
+                                      (landing labels rest more (omega only (more_le, within)) (keep sf stack_limit t home)
+                                        same_t2 kept
+                                        (subst (λ it. Stands this scope touched t middle it s') same_u st')
+                                        (heard_after {trace = replied_trace} {trace' = trace''} {s = s1} {s' = s'}
+                                          kept.keeps same_calls'' heard1))))
+                        ])
 
   pub follows_system_call : (labels : ℕ → ℕ) (to : ℕ) (name : String) (operands : List Operand) (code : Code)
       → B.special sf stack_limit this.context this.plan t to (Syn.intrinsic (Syn.system_call name) operands)
