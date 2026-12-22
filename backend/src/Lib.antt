@@ -4,4 +4,5 @@ pub mod Helpers
 pub mod Words
 pub mod Bodies
 pub mod Program
+pub mod Loading
 pub mod Proof

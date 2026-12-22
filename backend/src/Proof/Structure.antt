@@ -36,7 +36,7 @@ from RattleDenotation.Tables use late_method
 from RattleLanguage.Proofs.Options use bind_found
 from RattleLanguage.Syntax use
     AbortKind, Arms, Body, FunctionRef, Rvalue, assign, call, return, arm, otherwise, switch, Operand, Statement, Ty, abort, table_overflow, block, exit, label, local_types, loop, seq, skip,
-    unreachable, with_storage, with_witness
+    unreachable, with_storage, with_witness, stack_overflow
 from RattleLanguage.Target use Target
 from RattleLanguage.Types use Concrete
 from RattleLanguage.Value use Value
@@ -154,9 +154,9 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
     pub storage : (pointer : ℕ) (ty : Ty) (body : Body)
         → ProvesBody body → Proves (with_storage pointer ty body)
     -- The hosts that stop the program: the call traps, or gives back and `unreachable` traps.
-    pub ends : (stopping : B.Host) (rest : Code) (fuel : ℕ) (s : State) (vs : Stack)
-        → Spent (run h wasm fuel s vs (stopping_code stopping then rest))
-          ⊎ Trapped (run h wasm fuel s vs (stopping_code stopping then rest))
+    pub ends : (kind : AbortKind) (rest : Code) (fuel : ℕ) (s : State) (vs : Stack)
+        → Spent (run h wasm fuel s vs (stopping_code (trap_host kind) then rest))
+          ⊎ Trapped (run h wasm fuel s vs (stopping_code (trap_host kind) then rest))
 
 -- `Leaves.simple_done`, from what the simple statements still take.
 pub simple_from : {target : Target} {this : Activation}
@@ -228,7 +228,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   abort_case kind scope top depth exits labels code matches at_top found =
       subst (F scope labels (λ locals. Den.run_statement this.context (local_types this.f) (abort kind) locals))
         (some-injective _ _ found)
-        (aborting_ok h wasm platform answers _ (Gives scope) limit {labels = labels} {code = stopping_code (trap_host kind)} kind (leaves.ends (trap_host kind)))
+        (aborting_ok h wasm platform answers _ (Gives scope) limit {labels = labels} {code = stopping_code (trap_host kind)} kind (leaves.ends kind))
 
   unreachable_case : P unreachable
   unfolding run_statement
@@ -252,7 +252,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
               vs rest (run h wasm fuel s vs (code then rest))
       by_found none is = may_fault {after = before} (rw is (faults-bind _ (faults (root-node _))))
       by_found (some witness) is =
-          elim (leaves.ends overflows rest fuel s vs) [
+          elim (leaves.ends stack_overflow rest fuel s vs) [
             | inl ran_out ↦ spent (rw (← some-injective _ _ found) ran_out)
             | inr trapped ↦
                 stops {after = before} {kind = table_overflow}
@@ -421,7 +421,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
             ] ≡ some code
           → F scope labels (λ locals. Den.run_body this.context (local_types this.f) (seq first others) locals) code
       by_late (some _) is is_code = rw is (subst (F scope labels _) (some-injective _ _ is_code)
-          (reserve_ok h wasm platform answers _ (Gives scope) limit {labels = labels} {code = stopping_code overflows} {room = for_tables} refl (leaves.ends overflows)))
+          (reserve_ok h wasm platform answers _ (Gives scope) limit {labels = labels} {code = stopping_code overflows} {room = for_tables} refl (leaves.ends stack_overflow)))
       by_late none is is_code =
           let (a, is_a, r) =
             bind_found (run_statement (cframe h wasm platform answers this touched t Gives limit stack_limit result)

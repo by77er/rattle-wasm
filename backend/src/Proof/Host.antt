@@ -1,7 +1,7 @@
 -- What the backend assumes of its host: the only assumption of the theorem about the host's calls.
 --
 -- The module imports six functions (`WasmBackend.Bodies.Host`). Overflowing and panicking end the
--- program, and are `Entering.Stops`. The other four are here. Mapping, unmapping and remapping are
+-- program: the host doesn't answer them. Mapping, unmapping and remapping are
 -- stated on the WebAssembly memory alone: a mapping is fresh, past all the memory that the host had
 -- given before, so it is clear of every block of MIR's, whatever MIR's memory is. Unmapping gives
 -- nothing back. A system call is answered as the program's row for its name allows
@@ -19,6 +19,7 @@ from RattleFunction.Processor use Setting
 from RattleIntegers.Integer use modulo, ℤ
 from RattleLanguage.Bytes use in_range, range
 from RattleLanguage.Options use all, traverse
+from RattleLanguage.Syntax use AbortKind, heap_overflow, stack_overflow, table_overflow, type_overflow, user_abort
 from RattleLanguage.Target use signed_word, x86_64
 from RattleLanguage.Value use Value, bool, byte, fits, int, ptr, to_bits
 from RattleMemory.Memory use Memory, has_address
@@ -28,7 +29,7 @@ from Wasm.Memory use page_size
 use Wasm.Memory as WM
 use Wasm.Step as WS
 from Wasm.Syntax use i64_of
-from WasmBackend.Bodies use call_number, calls_system, host_index, maps, remaps, unmaps
+from WasmBackend.Bodies use call_number, calls_system, host_index, maps, remaps, trap_host, unmaps
 from WasmBackend.Proof.Alone use exchange_of, start_call_alone
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_or, length, replicate, take
@@ -126,6 +127,10 @@ pub record HostContract (h : Host) (setting : Setting) : Type 0 where
           × ((i : ℕ) → i < size → i < new_size → received.bytes (moved + i) ≡ wasm.bytes (address + i))
           × ((i : ℕ) → size ≤ i → i < new_size → received.bytes (moved + i) ≡ 0))
 
+  -- Overflowing and panicking end the program: the host doesn't answer them, whatever came before.
+  pub stops : (history : List WS.Event) (wasm : WM.Memory) (kind : AbortKind)
+      → h history (host_index (trap_host kind)) [] wasm ≡ none
+
   -- A system call, by its number and the words of its first six operands. Whatever MIR's memory
   -- is, if it has the host's bytes, the request that MIR makes (sending the host's byte for each
   -- uninitialized one) is answered as the row allows: a call that exits gets no reply, and the
@@ -164,8 +169,8 @@ last_reversed : (xs : WS.Stack) (y : Wasm.Syntax.Value) (ys : WS.Stack)
 last_reversed [] _ _ = refl
 last_reversed (x ∷ xs) y ys = last_reversed xs x (y ∷ ys)
 
--- It refuses every mapping, unmaps nothing, and answers each system call that doesn't exit with
--- `error`, writing nothing. `exits` says, by its number, which calls end the program.
+-- It ends the program for overflowing and panicking, refuses every mapping, unmaps nothing, and
+-- answers each system call that doesn't exit with `error`, writing nothing. `exits` says, by its number, which calls end the program.
 abbrev pub refusing : (exits : ℕ → Bool) (error : ℤ) → Host
 refusing exits error history function arguments memory =
     cond (eqb function (host_index calls_system))
@@ -174,7 +179,7 @@ refusing exits error history function arguments memory =
           results = [ i64_of (modulo error (2 ^ 64)) ];
           received = record { pages = memory.pages; bytes = memory.bytes };
         })))
-      (some (record { results = [ i64_of 0 ]; received = memory }))
+      (cond (ltb function 2) none (some (record { results = [ i64_of 0 ]; received = memory })))
 
 nothing_fits : (filled : List Buffer) → fits_in filled [] ≡ true
 nothing_fits [] = refl
@@ -187,6 +192,15 @@ nothing_written bytes (buffer ∷ rest) a =
       (λ b. cond (in_range (range buffer.start.address 0) b) (get_or [] (b - buffer.start.address) 0) (bytes b))
       rest a
     ∙ grind_qf
+
+-- It doesn't answer overflowing or panicking.
+refusing_stops : (exits : ℕ → Bool) (error : ℤ) (history : List WS.Event) (wasm : WM.Memory) (kind : AbortKind)
+    → refusing exits error history (host_index (trap_host kind)) [] wasm ≡ none
+refusing_stops _ _ _ _ user_abort = refl
+refusing_stops _ _ _ _ stack_overflow = refl
+refusing_stops _ _ _ _ heap_overflow = refl
+refusing_stops _ _ _ _ type_overflow = refl
+refusing_stops _ _ _ _ table_overflow = refl
 
 -- It meets the contract when the calls that it ends, by the word that the code passes for their
 -- number, are those whose rows exit, and each row that doesn't exit allows the error, whatever came
@@ -204,6 +218,7 @@ refusing_meets setting exits error exits_by error_fits allowed = record {
   maps = λ _ _ _ _. inl refl;
   unmaps = λ _ _ _ _ _ _. refl;
   remaps = λ _ _ _ _ _ _ _ _. inl refl;
+  stops = refusing_stops exits error;
   calls_system = λ history wasm memory name number operands words row opened listed numbered _ _ _.
       let is_last : last_word (call_arguments number words) ≡ number % 2 ^ 64 =
         last_reversed (map i64_of (take 6 (words ++ replicate 6 0))) (i64_of (number % 2 ^ 64)) [] in
