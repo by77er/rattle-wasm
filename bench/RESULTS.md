@@ -1,0 +1,175 @@
+# This backend against Rust's WebAssembly
+
+Six compute-bound programs, each written twice: in Rattle (`bench/*.rt`, compiled by
+`tools/wasm.sh`) and in idiomatic Rust (`bench/rust/src/bin/*.rs`). Both give the same output.
+
+| Benchmark | What it exercises |
+|---|---|
+| `collatz` | integer loops: Collatz steps for every n < 4,000,000 |
+| `fib` | calls: naive recursive `fib(41)` |
+| `sieve` | `Vec<bool>` indexing: a sieve to 1,000,000, 200 times |
+| `sort` | `Vec<u64>` indexing and calls: hand-written quicksort of 1,000,000 numbers, 8 times, then a hash |
+| `mandel` | `f64` arithmetic: Mandelbrot escape counts on an 1800×1800 grid |
+| `trees` | allocation: build and walk a depth-16 tree of `Box`es, 200 times |
+
+How each was built:
+
+- **Rust, state of the art**: rustc 1.97 (cargo 1.97.1), `--release --target wasm32-wasip1`,
+  `opt-level=3, lto=true, codegen-units=1, panic="abort"`, then Binaryen `wasm-opt -O3` (version
+  134). `rust-checked` is the same with `overflow-checks = true`, as Rattle always checks.
+- **Ours**: `tools/wasm.sh` at commit `e7b3e02` (the integrate branch's parts 2–3).
+- **Native**: the same Rust for x86-64, and Rattle's own x86-64 build (`tools/reference.sh`).
+
+## Wall time
+
+Median of 5 runs (seconds), whole process, through `heavy mid 2` (nice 12). The PC was busy with
+other work: load average 3–13 on 20 threads during the runs; the spread between runs was under 5%
+except Node on our modules (up to 10%). Wasmtime 52.0.0 (Cranelift), Node 24.16 (V8). No
+hardware counters under WSL, so no instruction counts; static counts are below.
+
+| | Rust native | Rattle native | Rust wasm, Wasmtime | Rust checked, Wasmtime | Rust wasm, Node | **ours, Wasmtime** | **ours, Node** | ours / Rust (Wasmtime) | ours / Rust (Node) |
+|---|---|---|---|---|---|---|---|---|---|
+| collatz | 0.529 | 0.958 | 0.687 | 1.183 | 1.286 | **3.890** | **6.726** | 5.7× | 5.2× |
+| fib | 0.346 | 0.724 | 0.516 | 0.876 | 0.317 | **2.543** | **4.430** | 4.9× | 14× |
+| sieve | 0.389 | 0.607 | 0.433 | 0.461 | 0.971 | **26.03** | **119.7** | 60× | 123× |
+| sort | 0.547 | 0.678 | 0.640 | 0.784 | 0.634 | **14.63** | **71.45** | 23× | 113× |
+| mandel | 0.502 | 0.632 | 0.546 | 0.539 | 0.813 | **5.475** | **19.06** | 10× | 23× |
+| trees | 0.331 | 0.221 | 0.463 | 0.465 | 0.470 | **6.230** | **17.71** | 13× | 38× |
+
+Rattle's own x86-64 backend is within 1.2–2.1× of native Rust (and faster on `trees`), overflow
+checks included. So the front end and MIR are not the problem: the gap is this backend's code.
+
+Module size (bytes):
+
+| | ours | ours, re-encoded by wabt | ours + `wasm-opt -O3` | ours, all fixes below + `wasm-opt` | Rust + `wasm-opt` |
+|---|---|---|---|---|---|
+| collatz | 358,340 | 244,063 | 221,892 | 214,098 | 36,446 |
+| fib | 356,606 | 243,161 | 221,105 | 213,463 | 36,376 |
+| sieve | 628,153 | 380,385 | 333,461 | 294,740 | 36,482 |
+| sort | 635,120 | 383,837 | 336,188 | 297,179 | 39,351 |
+| mandel | 359,844 | 245,102 | 222,580 | 214,036 | 36,574 |
+| trees | 593,684 | 362,354 | 318,325 | 283,867 | 36,552 |
+
+## What the code looks like
+
+`fib`'s body is 292 WebAssembly instructions in ours (`out/variants/fib.wat`, function 148) against
+20 in Rust's. Every MIR local, including each `bool` that a condition or an overflow check makes,
+lives in linear memory at `frame pointer − K`; each access is `local.get 0; i64.const K; i64.sub;
+i32.wrap_i64; i64.load` (or a store). Each parameter arrives in a WebAssembly local, is stored to
+the frame in the prologue (`keep_arguments`), then copied to its home with `memory.copy` of 8 bytes.
+A comparison is computed, extended to i64, stored as a byte, loaded back, and tested with `eqz; if`.
+Every call passes 8 i64s (frame pointer, result address, 6 argument slots padded with zeros).
+Rust's loop keeps everything in locals and LLVM has turned one of the two recursive calls into a
+loop.
+
+In `sort`'s module, 2,956 of 3,342 `memory.copy` instructions copy 8 bytes or fewer, and 17,795 of
+116,713 instructions are `i32.wrap_i64`. The module has 530 functions to Rust's 81: nothing of the
+standard library is inlined. In `sieve`, a guest profile (`wasmtime run --profile=guest`,
+`bench/profile.py`) puts 48% of the time in one 100-instruction function, the bounds check behind
+`composite[i]`: a full prologue, then a 16-byte `memory.copy` of the caller's `Location` (only
+needed if it panics), then `i < len`. Its caller, `count_primes`, has another 26%.
+
+## Causes, by impact, with the evidence
+
+The evidence is hand-made variants of our modules (`bench/variant.py`, `bench/variants.sh`): each
+removes one cause, mechanically, from the whole module, and prints the same output as the original
+(they are not exact on panic paths: a slot promoted to a local is not written back before a call
+that never returns, which a compiler would do on that cold path).
+Median of 3 runs in Wasmtime (seconds; `out/times-variants.tsv`, `out/times-wide.tsv`):
+
+| | ours | 1: small copies as load/store | 1+2: and slots in locals | 1+2+3: and copies ≤ 64 B | then `wasm-opt -O3` | then also Binaryen's inlining, raised | Rust |
+|---|---|---|---|---|---|---|---|
+| collatz | 3.890 | 2.690 | 1.226 | 1.203 | 1.207 | 0.948 | 0.687 |
+| fib | 2.543 | 2.499 | 1.543 | 1.533 | 1.482 | 1.470 | 0.516 |
+| sieve | 26.03 | 21.16 | 18.59 | 10.12 | 9.976 | 9.677 | 0.433 |
+| sort | 14.63 | 14.28 | 10.69 | 5.877 | 6.144 | 5.896 | 0.640 |
+| mandel | 5.475 | 3.897 | 2.044 | 2.006 | **0.829** | – | 0.546 |
+| trees | 6.230 | 4.649 | 3.251 | 3.010 | 2.877 | 1.900 | 0.463 |
+
+`wasm-opt -O3` on our module as it is gains almost nothing (collatz 2.61, fib 2.50, sieve 21.9,
+sort 14.8, mandel 4.78, trees 4.98): it cannot see through the frame in memory. Once the slots are
+locals, it gets `mandel` to 1.5× Rust.
+
+In Node (one run each, the best variant): collatz 6.73 → 1.66, mandel 19.06 → 0.97, sieve
+119.7 → 11.9, sort 71.5 → 8.06, trees 17.7 → 3.10. V8 pays far more than Wasmtime for
+`memory.copy`, which is why Node is 1.7–5× slower than Wasmtime on our modules and not on Rust's.
+
+1. **Small fixed-size copies by `memory.copy`** (Words `command_code (copy …)`, used for every move
+   of a local, every argument into its home, every result). Both engines make a bulk copy a call
+   into the runtime. Replacing those of ≤ 8 bytes with a load and a store: 1.0–1.45× in Wasmtime;
+   those of 9–64 bytes (`Location`s, `Option<&T>`, slices): another 1.8× on `sieve` and `sort`.
+   Causes 1–3 together: 1.7–3.2× in Wasmtime, and most of the 4–10× that Node gains.
+2. **Every local in linear memory** (Words `below`/`load`/`store`, homes from the bootstrap's
+   `plan_for`). Promoting the frame slots whose address never escapes (a lower bound: an escaping
+   address blocks the 256 bytes above it): 1.1–2.2× on top of 1 (collatz 2.2×, mandel 1.9×,
+   fib 1.6×), and it is what lets any later optimiser work (mandel 2.0 → 0.83 with `wasm-opt`).
+3. **Calls: no inlining and a heavy convention.** After 1–3, `sieve` is still 23× Rust, `sort` 9×,
+   `trees` 6×, `fib` 3×: each `v[i]` is 2–3 calls, each with a stack check, eight i64 arguments,
+   parameters stored to memory and copied to homes, and the 16-byte `Location` copied eagerly. Raising
+   Binaryen's inlining limits helps `trees` (2.9 → 1.9) and `collatz` (1.2 → 0.95) but not `sieve`:
+   inlined bodies still go through the frame in memory for `&self`-style locals that escape. This is
+   most of what is left in `sieve`, `sort` and `trees`.
+4. **Overflow checks** (Rattle's semantics, not the backend's). They cost Rust 1.7× on `collatz` and
+   `fib`, 1.2× on `sort`, 6% or less on the rest. Out of reach without changing the language; with
+   cause 2 fixed they are a compare and a branch, as in Rust.
+5. **Booleans as bytes in memory**: `lt_u; extend_i32_u; store8 … load8_u; eqz; if` for each
+   condition. Gone with cause 2 plus any peephole (Cranelift and Binaryen remove the rest).
+6. **Floats as i64 words**: `f64.reinterpret_i64` / `i64.reinterpret_f64` around every operation
+   and copy (Bodies `to_float`/`from_float`); each is a move between integer and float registers.
+   Part of what `wasm-opt` removes on `mandel` after cause 2 (2.0 → 0.83, with the bools).
+7. **i64 addresses wrapped to i32 on every access**: no measurable cost (Cranelift folds the wrap);
+   only size.
+8. **Size: fixed-width LEB128** for constants (model `Encoder.constant`: every `i64.const` is 11
+   bytes, every `i32.const` 6). The same code re-encoded by wabt is 32–40% smaller. The rest of the
+   10× size gap to Rust is the per-access address code and the uninlined, unpruned library.
+
+## What to change, and what it does to the proof
+
+The proof relates each statement's code to MIR through the frame invariants (`Proof/Frame.antt`
+`Stands`/`Poised`) and the homes (`Proof/Homes.antt`); the words and commands come from the
+bootstrap's `RattleMini` (read only), turned into WebAssembly by `Words.word_code`/`command_code`.
+
+1. **Copies as loads and stores** — `Words.command_code (copy (suc size) to from)`: for 1, 2, 4, 8
+   bytes emit `load; store` of that width; up to 64 bytes, the two addresses to temporaries and an
+   unrolled sequence of 8-byte loads and stores (all loads first if MIR's `copy` may overlap).
+   Proof: a lemma on the WebAssembly model that load-then-store equals `memory.copy` of that size,
+   in the module that proves `copy` today (`Proof/Bulk.antt`/`Moves.antt`); no frame invariant
+   changes. **Easy, days.** Cuts Node's time by most of its excess.
+2. **Homes in WebAssembly locals** — give each local whose address MIR never takes, of size ≤ 8, a
+   WebAssembly local (a `promoted : ℕ → Option ℕ` in `Words.Frame`, from a scan of the body next to
+   `plan_for`), and make `word_code (load w (below d))` and `command_code (store w (below d) …)`
+   use `local.get`/`local.set` (masked to `w`) when `d` is promoted; `keep_arguments` and
+   `receive_all` then become `local.set`s. Proof: `HasValue` for a promoted home says the local
+   holds the value's word instead of the bytes at `fp − d`; those bytes leave the frame's claimed
+   bytes in `Homes`, which makes "what may change" simpler. The new obligation is that only
+   `load`/`store` of exactly that home reach it: a lemma over `RattleMini.Operands`' output for a
+   local that is never borrowed. The bootstrap has no template for it. **Hard, weeks; the biggest
+   win (1.2–2.2× alone, and the prerequisite for 3–6).**
+3. **Cheaper calls** — exact parameter counts for direct calls (`Bodies.function_type`, `padded`),
+   keeping the 8-word type only for functions whose address is taken; no copy of parameters into
+   homes once 2 is done; a `Location` passed by address and read only on the panic path. Proof:
+   `Proof/Calls`, `Direct`, `Passing`, `Receiving`; indirect calls keep the uniform type.
+   **Medium.** Then inlining: a MIR-to-MIR pass with its own theorem against MIR's semantics, or a
+   WebAssembly-to-WebAssembly pass proved on the model, after 2. **Hard.**
+4. **Conditions without bytes** — `run_statement (cond …)` on a local just set by a comparison:
+   test the comparison itself. Mostly free after 2. **Easy**, in `Proof/Control`/`Tests`.
+5. **Floats in f64** — with 2, give float locals `f64` WebAssembly locals and drop the reinterpret
+   pairs (`Bodies.to_float`/`from_float`). Proof: the bit round trip in `model/Floats`, in
+   `Proof/FloatOps`. **Easy after 2.**
+6. **Minimal LEB128** in `model/src/Encoder.antt` `constant`. Size only (−32%). **Trivial** if the
+   encoder is trusted; a decoding lemma if it is proved.
+
+**Order of attack**: 1 (cheap, and most of the Node gap), then 2 (the big one), then 4 and 5 (cheap
+once 2 is in), then 3, then inlining; 6 whenever.
+
+## Reproducing
+
+    tools/wasm.sh B bench/B.rt; tools/reference.sh B bench/B.rt < /dev/null   # each B
+    (cd bench/rust && cargo build --release --target wasm32-wasip1 && cargo build --release \
+      && cargo build --profile checked --target wasm32-wasip1)
+    wasm-opt -O3 bench/rust/target/wasm32-wasip1/{release,checked}/B.wasm -o out/rust/B{,.checked}.wasm
+    heavy mid 2 bench/run.sh 5                       # the first table
+    bench/variants.sh                                # the variants, each checked against the original
+    VARIANTS="copies locals locals,wide opt locals-opt wide-opt" PLACES='.*-wasmtime' bench/run.sh 3
+
+Raw timings: `bench/times/*.tsv`. Binaryen 134 is in `ext/binaryen` (from its GitHub release).

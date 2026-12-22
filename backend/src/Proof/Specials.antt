@@ -2,8 +2,9 @@
 --
 -- `Rest` asks for every rvalue that `B.special` compiles and for the statements `Simple.Apart`
 -- leaves out. The float operations (`FloatOps`), the fence, waits, wakes and spawns (`Atomics`), and
--- the vector and bulk statements (`Vectors`, `Bulk`) and thread locals (`Copies`) are proved; what is
--- left is `Assumed`: the atomic loads and stores, and the host's page mapping and system calls.
+-- the vector and bulk statements (`Vectors`, `Bulk`), thread locals (`Copies`) and the atomic loads,
+-- stores, swaps, compare-exchanges and fetches (`AtomicOps`) are proved; what is left is `Assumed`:
+-- the host's page mapping and system calls.
 
 
 from WasmBackend.Proof.Storage use storage_ok
@@ -107,6 +108,8 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 from WasmBackend.Proof.Claims use Evaluates, IsSimple
 from WasmBackend.Proof.Atomics use follows_fence, follows_spawn, follows_wait, follows_wake
+from WasmBackend.Proof.AtomicOps use atomic_done
+from WasmBackend.Proof.Statements use done_by
 from WasmBackend.Proof.FloatOps use follows_binary, follows_rounding_cast
 from WasmBackend.Proof.Bulk use simple_bulk
 from WasmBackend.Proof.Vectors use simple_vector
@@ -154,15 +157,23 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
         (suc depth) labels
         (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
 
-  -- What is still assumed, for a function's frame.
-  pub record Assumed (this : Activation) (t depth : ℕ) (result : Concrete) : Type 1 where
-    -- An atomic load, store, swap, compare-exchange or fetch, as one thread does it.
+  mod _ (this : Activation) (t depth : ℕ) (result : Concrete) where
+    -- An atomic load, store, swap, compare-exchange or fetch, as one thread does it
+    -- (`AtomicOps.atomic_done`).
     pub atomics : (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (name : Intrinsic)
         (operands : List Operand) (command : Command) (code : Code)
         → B.atomic (code_frame (the_frame this)) stack_limit this.context this.plan t name operands to
           ≡ some command
         → command_code (code_frame (the_frame this)) t command ≡ some code
         → Assigns this t depth result scope labels to (intrinsic name operands) code
+    atomics scope labels to name operands command code is_command coded =
+        done_by h wasm platform (answers (suc depth)) this scope touched t helps (Gives this result scope)
+          (suc depth) {labels = labels}
+          (atomic_done target this scope stack_limit t target_is to name operands command is_command)
+          coded
+
+  -- What is still assumed, for a function's frame.
+  pub record Assumed (this : Activation) (t depth : ℕ) (result : Concrete) : Type 1 where
     -- The host's system calls.
     pub system_calls : (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (name : String)
         (operands : List Operand) (code : Code)
@@ -212,7 +223,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
     specials scope labels to (intrinsic name operands) code found =
         let (command, is_command, coded) = elim_some (B.atomic cf stack_limit this.context this.plan t name operands to)
           (command_code cf t) code found in
-        assumed.atomics scope labels to name operands command code is_command coded
+        atomics this t depth result scope labels to name operands command code is_command coded
     specials scope labels to (binary bop ty a b) code found =
         follows_binary h wasm helps stops target setting image places thread stack_limit low_limit small_limit
           small_thread no_thread stack_low image_not_null static_address has_tables places_fit is_for_x86 target_is

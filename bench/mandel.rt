@@ -1,0 +1,31 @@
+#![dialect(Rust)]
+// Floats: the Mandelbrot set's escape times over a grid.
+
+fn main() {
+    let size = 1800;
+    let step = 3.0 / 1800.0;
+    let mut total: u64 = 0;
+    let mut cy = -1.5;
+    let mut row = 0;
+    while row < size {
+        let mut cx = -2.0;
+        let mut col = 0;
+        while col < size {
+            let mut x = 0.0;
+            let mut y = 0.0;
+            let mut i = 0;
+            while i < 400 && x * x + y * y <= 4.0 {
+                let t = x * x - y * y + cx;
+                y = 2.0 * x * y + cy;
+                x = t;
+                i += 1;
+            }
+            total += i;
+            cx = cx + step;
+            col += 1;
+        }
+        cy = cy + step;
+        row += 1;
+    }
+    println!("{}", total);
+}
