@@ -6,10 +6,14 @@
 -- request is answered as `Alone.atomic_alone` has it: a load, and maybe a store. The backend's
 -- command does the same, as a `set` of the target's home and then a store: the load is as
 -- `Steps.loads_into` proves MIR's loads, and the store as `Stores.caught_up` its stores.
+-- `is_plain`, `width_size`, `decodes_int` and `are_read` are copied from the bootstrap's
+-- `proof/src/Control/Atomics/Spelling.antt` and `proof/src/Control/Atomics.antt`.
+--
+-- `atomic_done` is each atomic that `B.atomic` compiles; `Specials.atomics` turns it into `Assigns`.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Operations use AtomicAnswer, AtomicOp, atomic, on_world
-from RattleDenotation.Context use Action, performs
+from RattleDenotation.Context use performs
 from RattleDenotation.Denotation use or_fault, run_action
 from RattleLanguage.Bytes use Bytes
 from RattleLanguage.Options use is_some
@@ -58,7 +62,7 @@ from RattleMiniProof.Machine.Scene use CanComputeIn, Is, Scene, after_in, value_
 from RattleMiniProof.Objects.Claims use Changes
 from WasmBackend.Proof.Returned use stored_has_bytes
 from std.List use List, [], ◌∷◌
-from std.Logic use inl, inr, ◌⊎◌
+from std.Logic use inl
 from RattleMini.Words use branch, skip, ◌⨾◌
 from RattleMini.Operands use is_local, unless_among
 from RattleMiniProof.Operands.Reading use among_found
@@ -103,40 +107,41 @@ from RattleMiniProof.Encodings.Encodings use decoded_encodes
 from RattleMiniProof.Encodings.Laws use holds_of_decode
 from RattleMiniProof.Invariant use Heap
 from RattleMiniProof.Machine.Meaning use AllIn
-from RattleMiniProof.Machine.Scene use Denotes, Gives
+from RattleMiniProof.Machine.Scene use Denotes
 from RattleMiniProof.Objects.Claims use IsOf
 from RattleMiniProof.Objects.Layouts use has_size
 from RattleMiniProof.Objects.Scalars use
     HasPublicProvenance, IsUsable, get_denotes, gives_of_denotes, held_is_usable, number_of,
     scalar_has_size
 from RattleMiniProof.Objects.Typing use is_of_encoded
-from RattleMiniProof.Scalars use bits_of, scalar_size
+from RattleMiniProof.Scalars use scalar_size
 from WasmBackend.Proof.Accesses use by_size, stored_rights
 from WasmBackend.Proof.Stores use caught_up
 from RattleMiniProof.Control.Atomics.Spelling use encodes, some_found, spelled_number
 from RattleMiniProof.Objects.Scalars use low_is
 from WasmBackend.Proof.Reading use reads
 from WasmBackend.Proof.Homes use with_value
-from WasmBackend.Proof.Frame use HasValue, IsFrame
+from WasmBackend.Proof.Frame use IsFrame
 from RattleFunction.Agreement use IsWellFormed
 from RattleLanguage.Options use only_if
 from Rattle.x64_refinement.specs.Lemmas.Values use holds_unit
 from RattleDenotation.Context use has_type
 from RattleDenotation.Expressions use update
-from RattleLanguage.Value use byte, float, maybe_nan, no_provenance, uninit, unit
+from RattleLanguage.Value use byte, no_provenance, uninit, unit
 from native.List use get_elem?
 use RattleMini.Operands as Operands
 from RattleMiniProof.Control.Atomics.Spelling use Spells
-from WasmBackend.Proof.Accesses use HasLoaded, has_loaded, is_hidden, mirs_are_low, mirs_are_readable
+from WasmBackend.Proof.Accesses use has_loaded, is_hidden, mirs_are_low, mirs_are_readable
 from WasmBackend.Proof.Assigning use
-    IsDoneBy, IsOwed, Poised, SameRights, WritesHome, finishes, is_owed, object_of, same_rights, scene_at,
+    IsDoneBy, IsOwed, Poised, SameRights, finishes, is_owed, object_of, same_rights, scene_at,
     view_of
 from WasmBackend.Proof.Frame use Activation, Described, PublicIn, Scope, encoding_in, rights_in, the_frame
-from WasmBackend.Proof.Homes use IsHome, home_facts
+from WasmBackend.Proof.Homes use home_facts
 from WasmBackend.Proof.Located use on_x86, pointer_is
 from WasmBackend.Proof.Moves use if_found, no_action, regrouped, unless_fault
 from WasmBackend.Proof.Reading use local_found
 from WasmBackend.Proof.Steps use sets_home
+from WasmBackend.Proof.Atomics use fence_done
 from WasmBackend.Proof.WordCode use code_frame
 use WasmBackend.Bodies as B
 
@@ -1873,3 +1878,26 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
               apart_p apart_e apart_n Goal locals h bytes rest now
               (subst (λ c. Then Goal h bytes c rest) (sym (some-injective _ _ is_command)) next)
               values (are_read (Meaning.read this.context locals) [ p, e, n ] values found_values))
+
+  -- Every atomic that `B.atomic` compiles, as one thread does it.
+  pub atomic_done : (target_is : target ≡ x86_64) (to : Local) (name : Intrinsic)
+      (operands : List Operand) (command : Command)
+      → B.atomic cf stack_limit this.context this.plan t name operands to ≡ some command
+      → IsDoneBy target this scope (Statement to name operands) command
+  unfolding WasmBackend.Bodies.atomic
+  atomic_done _ to (atomic_load order ty) [ p ] command found =
+      loads_done to order ty p command found
+  atomic_done _ to (atomic_store order ty) [ p, n ] command found =
+      stores_done to order ty p n command found
+  atomic_done _ to (swap order ty) [ p, n ] command found =
+      swaps_done to order ty p n command found
+  atomic_done target_is to (compare_exchange order ty) [ p, e, n ] command found =
+      exchanges_done target_is to order ty p e n command found
+  atomic_done _ to (fetch (add wrapping) order ty) [ p, n ] command found =
+      adds_done to order ty p n command found
+  atomic_done _ to (fetch (sub wrapping) order ty) [ p, n ] command found =
+      subtracts_done to order ty p n command found
+  atomic_done _ to Intrinsic.fence [] command found =
+      subst (IsDoneBy target this scope (Statement to Intrinsic.fence []))
+        (some-injective _ _ found) (fence_done target this scope to)
+  atomic_done _ _ _ _ _ found = absurd (cc only found)
