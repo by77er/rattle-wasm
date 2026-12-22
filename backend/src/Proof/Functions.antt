@@ -127,7 +127,7 @@ mod _ (h : Host) (wasm : Module) (stops : Stops h wasm) (target : Target) (setti
   stops_at_start depth {i} {memory} {trace} entry fuel s =
       let (next, is_reserve) = reserves_first i in
       let ran = subst (λ code. Spent (run h wasm fuel s [] code) ⊎ Trapped (run h wasm fuel s [] code))
-          (then-done (stopping_code overflows)) (stops overflows done fuel s []) in
+          (then-done (stopping_code overflows)) (stops stack_overflow done fuel s []) in
       elim ran [
         | inl spent ↦ rw spent.1 A.runs_out
         | inr trapped ↦

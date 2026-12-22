@@ -42,6 +42,11 @@ from WasmBackend.Proof.HostHistory use Seen
 from RattleDenotation.Platform use calls_in
 from WasmBackend.Proof.Linking use at_index, module_helps, module_hosts, one_tree, placed, places_fit
 from WasmBackend.Proof.Host use HostContract
+from WasmBackend.Proof.Entering use Stops
+from WasmBackend.Proof.SystemCalls use host_traps
+from WasmBackend.Proof.Linking use host_function
+from WasmBackend.Bodies use host_type, trap_host
+from RattleLanguage.Syntax use AbortKind, heap_overflow, stack_overflow, table_overflow, type_overflow, user_abort
 from WasmBackend.Proof.Indirect use tabled_here
 from Wasm.Step use entry_in
 from WasmBackend.Proof.WordCode use Helps
@@ -130,10 +135,27 @@ from_word : {A B : Type 0} (b : Bool) → elim b [ | true ↦ A | false ↦ B ] 
 from_word true holds _ = holds
 from_word false _ never = absurd (cc only never)
 
+-- ---- The host's contract ends the program for overflowing and panicking
+
+plain_stops : (kind : AbortKind) → host_type (trap_host kind) ≡ W.plain
+plain_stops user_abort = refl
+plain_stops stack_overflow = refl
+plain_stops heap_overflow = refl
+plain_stops type_overflow = refl
+plain_stops table_overflow = refl
+
+pub contract_stops : {h : Host} {m : Module} {setting : Setting} → HostContract h setting
+    → m.imports ≡ host_types → Stops h m
+contract_stops {h} {m} contract imports kind rest fuel s vs =
+    host_traps h m {s = s} {vs = vs} (host_index (trap_host kind)) W.plain [] vs
+      ((W.unreachable ⨾ W.done) then rest) fuel
+      (host_function m imports (trap_host kind) ∙ ap (λ t. some (W.host t)) (plain_stops kind))
+      refl (contract.stops s.store.history s.store.memory kind)
+
 -- ---- The theorem
 
 mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of source layout ≡ some m)
-    (h : Host) (stops : WasmBackend.Proof.Entering.Stops h m) (setting : Setting)
+    (h : Host) (setting : Setting) (contract : HostContract h setting)
     (same_declarations : setting.program.declarations ≡ source.declarations)
     (same_functions : setting.program.functions ≡ source.functions)
     (is_for_x86 : setting.program.declarations.target ≡ x86_64)
@@ -147,6 +169,10 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     where
   abbrev pub places : Places
   places = places_in tree
+
+  -- Overflowing and panicking end the program, by the contract.
+  pub stops : Stops h m
+  stops = contract_stops contract (module_hosts source layout m is_module).0
 
   abbrev pub main_call : Invocation
   main_call = Invocation.call main [] result
@@ -277,11 +303,11 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     pub module_max_pages : m.max_pages ≡ 65536
     module_max_pages = (module_hosts source layout m is_module).1
 
-    pub rest_here : HostContract h setting → ((a : ℕ) → in_cache setting.image a ≡ false)
+    pub rest_here : ((a : ℕ) → in_cache setting.image a ≡ false)
         → (this : WasmBackend.Proof.Frame.Activation) → this.setting ≡ setting
         → (t depth : ℕ) (result : Concrete)
         → RestHere this t depth result
-    rest_here contract no_cache this same t depth result =
+    rest_here no_cache this same t depth result =
         S.rest_from h m helps stops x86_64 setting image places 0 stack_bottom low_limit (omega only)
           (omega only) refl stack_low (omega only) static_address has_tables fits_here is_for_x86 refl []
           contract no_cache module_imports module_max_pages this same t depth result

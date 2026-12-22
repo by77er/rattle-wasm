@@ -10,7 +10,7 @@ from Wasm.Interpreter use Spent, Trapped, Host, Outcome, after_label, compute, o
 from Wasm.Step use Stack, State
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, done, i32_of, i64_of, ◌then◌, ◌⨾◌
-from WasmBackend.Bodies use overflows
+from WasmBackend.Bodies use overflows, trap_host
 from WasmBackend.Bodies use stops as stopping_code
 use WasmBackend.Bodies as B
 from WasmBackend.Words use number_code
@@ -53,7 +53,7 @@ from RattleDenotation.Operations use Invocation
 from RattleFunction.Agreement use is_private
 from RattleFunction.Processor use Setting
 from RattleLanguage.Bytes use in_range, range
-from RattleLanguage.Syntax use Function, local_types
+from RattleLanguage.Syntax use AbortKind, Function, local_types, stack_overflow
 from RattleLanguage.Target use x86_64
 from RattleMemory.Memory use Memory
 from RattleMini.Frames use Plan
@@ -79,9 +79,9 @@ from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 -- The host's calls that stop the program stop it: they trap, unless the fuel runs out first.
 abbrev pub Stops : Host → Module → Type 0
 Stops h m =
-    (stopping : B.Host) (rest : Code) (fuel : ℕ) (s : State) (vs : Stack)
-    → Spent (run h m fuel s vs (stopping_code stopping then rest))
-      ⊎ Trapped (run h m fuel s vs (stopping_code stopping then rest))
+    (kind : AbortKind) (rest : Code) (fuel : ℕ) (s : State) (vs : Stack)
+    → Spent (run h m fuel s vs (stopping_code (trap_host kind) then rest))
+      ⊎ Trapped (run h m fuel s vs (stopping_code (trap_host kind) then rest))
 
 -- ---- The frame check
 
@@ -111,7 +111,7 @@ mod _ (h : Host) (m : Module) (stops : Stops h m) where
                   not_zero) in
       let ends : Spent (o) ⊎ Trapped (o) =
         subst (λ code. Spent (run h m fuel s [] code) ⊎ Trapped (run h m fuel s [] code))
-          (then-done (stopping_code overflows)) (stops overflows done fuel s []) in
+          (then-done (stopping_code overflows)) (stops stack_overflow done fuel s []) in
       elim ends [
         | inl spent ↦ inl (spent.0, same ∙ ap (λ x. after_it h m (suc (suc fuel)) rest (label_end h m [] vs x)) spent.1)
         | inr trapped ↦ inr (trapped.0, same ∙ ap (λ x. after_it h m (suc (suc fuel)) rest (label_end h m [] vs x)) trapped.1)

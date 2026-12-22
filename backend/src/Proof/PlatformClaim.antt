@@ -10,8 +10,8 @@
 --
 -- `module_meets_claim` takes `IsVerified` (`RattleGuarantees.Verified`) for x86-64, as the backend
 -- lays out its types: the program that the crates link to is correct for every input that the
--- loader gives. What it assumes beyond that and the host's contract (`Host.HostContract`):
--- - `Entering.Stops`: the host ends the program when the module calls `overflows` or `panics`;
+-- loader gives. What it assumes beyond that and the host's contract (`Host.HostContract`, which has
+-- the host end the program when the module calls `overflows` or `panics`):
 -- - `LoadsAs`: the module's MIR program is the linked program, loaded with an input that the loader
 --   may give, and its `main` is the program's (the loader's part, to be proved);
 -- - nothing of a run that runs out of fuel: such a run is in the statement, but says nothing.
@@ -43,7 +43,6 @@ from Wasm.Interpreter use Host, out_of_fuel
 use Wasm.Interpreter as I
 from Wasm.Syntax use Module
 from WasmBackend.Program use Layout, module_of
-from WasmBackend.Proof.Entering use Stops
 from WasmBackend.Proof.Host use HostContract
 from WasmBackend.Proof.PlatformSolo use one_step, steps_then
 use WasmBackend.Proof.PlatformSafety as S
@@ -149,16 +148,16 @@ mod _ (program : Program) (main : Invocation) where
 -- ---- A run of the module
 
 mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of source layout ≡ some m)
-    (h : Host) (stops : Stops h m) (is_for_x86 : source.declarations.target ≡ x86_64)
+    (h : Host) (is_for_x86 : source.declarations.target ≡ x86_64)
     where
   abbrev pub program : Program
-  program = (S.setting source layout m is_module h stops is_for_x86).program
+  program = (S.setting source layout m is_module h is_for_x86).program
 
   abbrev pub main : Invocation
-  main = S.main source layout m is_module h stops is_for_x86
+  main = S.main source layout m is_module h is_for_x86
 
   abbrev pub WasmShows : I.Outcome → Status → List Event → Type 0
-  WasmShows = S.WasmShows source layout m is_module h stops is_for_x86
+  WasmShows = S.WasmShows source layout m is_module h is_for_x86
 
   -- What the run does: runs out of fuel, or ends showing a status and a trace that keep the claim.
   abbrev pub WasmKeeps {κ μ} : Claim {κ, μ} → I.Outcome → Type (κ ⊔ μ)
@@ -249,10 +248,10 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
             }
 
     -- Every run of the entry keeps the claim, or runs out of fuel.
-    pub wasm_keeps_claim : HostContract h (S.setting source layout m is_module h stops is_for_x86)
-        → (fuel : ℕ) → WasmKeeps claim (S.runs source layout m is_module h stops is_for_x86 fuel)
+    pub wasm_keeps_claim : HostContract h (S.setting source layout m is_module h is_for_x86)
+        → (fuel : ℕ) → WasmKeeps claim (S.runs source layout m is_module h is_for_x86 fuel)
     wasm_keeps_claim contract fuel =
-        elim (S.wasm_is_safe source layout m is_module h stops is_for_x86 correct contract fuel) [
+        elim (S.wasm_is_safe source layout m is_module h is_for_x86 correct contract fuel) [
           | inl spent ↦ inl spent
           | inr shown ↦ inr (∥∥₁_elim shown ∥∥₁_prop λ (status, seen, shows).
               ∥∥₁_map (keeps shows) λ kept. (status, seen, shows, kept))
@@ -278,20 +277,20 @@ pub module_meets_claim {κ μ} :
     {claim : Input → Claim {κ, μ}}
     → IsVerified x86_64 limits system_calls loader crates main claim
     → (source : Source) (layout : Layout) (m : Module) (is_module : module_of source layout ≡ some m)
-      (h : Host) (stops : Stops h m) (is_for_x86 : source.declarations.target ≡ x86_64)
+      (h : Host) (is_for_x86 : source.declarations.target ≡ x86_64)
     → (built : LoadsAs loader (link x86_64 limits system_calls crates) main
-        (program source layout m is_module h stops is_for_x86) source.main)
-    → HostContract h (S.setting source layout m is_module h stops is_for_x86)
+        (program source layout m is_module h is_for_x86) source.main)
+    → HostContract h (S.setting source layout m is_module h is_for_x86)
     → (fuel : ℕ)
-    → WasmKeeps source layout m is_module h stops is_for_x86 (claim built.input)
-        (S.runs source layout m is_module h stops is_for_x86 fuel)
+    → WasmKeeps source layout m is_module h is_for_x86 (claim built.input)
+        (S.runs source layout m is_module h is_for_x86 fuel)
 module_meets_claim {limits = limits} {system_calls = system_calls} {loader = loader} {crates = crates}
-      {main = main} {claim = claim} verified source layout m is_module h stops is_for_x86 built =
+      {main = main} {claim = claim} verified source layout m is_module h is_for_x86 built =
     let linked = link x86_64 limits system_calls crates in
     let correct : IsCorrect (loaded loader linked main built.input) main (claim built.input) =
       verified.correct.given built.input built.starts in
-    let here : IsCorrect (program source layout m is_module h stops is_for_x86) source.main (claim built.input) =
-      subst (λ f. IsCorrect (program source layout m is_module h stops is_for_x86) f (claim built.input))
+    let here : IsCorrect (program source layout m is_module h is_for_x86) source.main (claim built.input) =
+      subst (λ f. IsCorrect (program source layout m is_module h is_for_x86) f (claim built.input))
         (sym built.same_main)
         (subst (λ p. IsCorrect p main (claim built.input)) (sym built.is_loaded) correct) in
-    wasm_keeps_claim source layout m is_module h stops is_for_x86 here
+    wasm_keeps_claim source layout m is_module h is_for_x86 here
