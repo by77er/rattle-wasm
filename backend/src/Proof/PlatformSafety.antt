@@ -22,6 +22,7 @@
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌<◌, ◌^◌
 from RattleBehavior.Behavior use Status, exited, has_aborted, has_exited, has_returned, status_for
 use RattleBehavior.Behavior as B
+from WasmBackend.Proof.PlatformEnds use EndsAsClaimed
 from RattleDenotation.Operations use Invocation
 from RattleDenotation.Platform use Event, SystemRequest, calls_in, requested
 from RattleDenotation.Program use Program, enter
@@ -293,7 +294,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
       (stopped, earlier ++ [ requested main_thread last ], ends, has_exited earlier main_thread last has_code)
   shows_mir (exits {code} {trace} _ _ ends _) = (returned (int u8 (pos code)), trace, ends, has_returned)
 
-  mod _ {κ μ} {claim : Claim {κ, μ}} (correct : IsCorrect program source.main claim) where
+  mod _ {κ μ} {claim : Claim {κ, μ}} (correct : EndsAsClaimed program source.main claim) where
     -- A run that ends shows a status and a trace as the machine's run does; none faults.
     pub is_safe : {o : I.Outcome} → EndsAs o
         → I.Spent o

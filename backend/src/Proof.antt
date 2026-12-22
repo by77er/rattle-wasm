@@ -77,6 +77,7 @@ pub mod PlatformWorld
 pub mod PlatformRequests
 pub mod PlatformSolo
 pub mod PlatformTrace
+pub mod PlatformEnds
 pub mod PlatformSafety
 pub mod PlatformLoader
 pub mod PlatformClaim

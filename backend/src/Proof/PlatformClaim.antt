@@ -37,6 +37,7 @@ from RattleLinuxInputs.Inputs use Inputs, linux_loader
 from RattleMini.Index use Indices, source_of
 from WasmBackend.Loading use AreIndices, no_inputs
 use WasmBackend.Proof.PlatformLoader as L
+from WasmBackend.Proof.PlatformEnds use EndsAs, EndsAsClaimed, EndsWithin, from_correct
 from RattleIntegers.Integer use pos
 from RattleLanguage.Limits use CompilationConfig
 from RattleLanguage.Syntax use
@@ -174,7 +175,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
   shown_trace (S.WasmShows.calls_exit {earlier = earlier} _ ends _ _) = (earlier, before_stop program main ends, refl)
   shown_trace (S.WasmShows.exits {trace = trace} _ _ ends _) = (trace, ended_with program main ends, refl)
 
-  mod _ {κ μ} {claim : Claim {κ, μ}} (correct : IsCorrect program source.main claim) where
+  mod _ {κ μ} {claim : Claim {κ, μ}} (correct : EndsAsClaimed program source.main claim) where
     -- What the status says of the claim, from how MIR's run ends.
     ends_well : {o : I.Outcome} {status : Status} {shown : List Event} → WasmShows o status shown
         → ∥ ((status ≡ panicked → claim.may_panic ≡ true)
@@ -182,7 +183,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     ends_well (S.WasmShows.aborts {kind} {trace} ends _) =
         ∥∥₁_map (correct.ends_well (aborted kind) trace ends) λ it.
           (λ panics.
-            (subst (λ k. MayEndAs claim (aborted k) trace) (only_user kind panics) it).lower,
+            (subst (λ k. EndsAs claim (aborted k) trace) (only_user kind panics) it).lower,
             λ code exits. absurd (never_exits kind code exits))
     ends_well (S.WasmShows.calls_exit {earlier} {last} {code} has_code ends _ _) =
         ∥∥₁_map (correct.ends_well stopped (earlier ++ [ requested main_thread last ]) ends)
@@ -219,16 +220,14 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     panic_is (S.WasmShows.exits _ _ _ _) never = absurd (cc only never)
 
     shows_only : (limit : Option (Builtin → Type 0))
-        → RattleGuarantees.Limit.KeepsWithin program main limit
+        → EndsWithin program main limit
         → {o : I.Outcome} {status : Status} {shown : List Event} → WasmShows o status shown
         → ShowsOnly program.system_calls limit status shown
     shows_only none _ _ = tt
     shows_only (some _) keeps shows = λ may passes.
         let within = keeps may passes in
-        let (trace, had, same) = shown_trace shows in
-        (∥∥₁_map (within.requests trace had) λ asks.
-            subst (RequestsOnly program.system_calls (λ operation. may operation ≡ true)) same
-              (among_calls program.system_calls (λ operation. may operation ≡ true) trace asks),
+        let (_, _, ends, seen) = S.shows_mir source layout m is_module h is_for_x86 shows in
+        (within.requests ends seen,
           λ panics.
             let (aborting, ends) = panic_is shows panics in
             is_true _ (within.panics aborting ends))
@@ -237,13 +236,13 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     keeps : {o : I.Outcome} {status : Status} {shown : List Event} → WasmShows o status shown
         → ∥ KeepsClaim program.system_calls claim status shown ∥₁
     keeps {shown = shown} shows =
-        let (trace, had, same) = shown_trace shows in
+        let (_, _, ends, seen) = S.shows_mir source layout m is_module h is_for_x86 shows in
         ∥∥₁_elim (ends_well shows) ∥∥₁_prop λ (may_panic, ensures).
-          ∥∥₁_map (correct.always trace had) λ always.
+          ∥∥₁_map (correct.always ends seen) λ always.
             record {
               has_not_crashed = has_not_crashed shows;
               may_panic = may_panic;
-              always = subst claim.always same always;
+              always = always;
               ensures = ensures;
               limit = shows_only claim.limit correct.keeps_limit shows;
             }
@@ -277,4 +276,4 @@ pub module_meets_claim {κ μ} :
 module_meets_claim {limits = limits} {crates = crates} {it = it} {main = main} verified layout m is_module
       are h =
     wasm_keeps_claim (source_of limits it main) layout m is_module h refl
-      (L.correct_setting limits crates it main layout m is_module h are verified)
+      (from_correct (L.correct_setting limits crates it main layout m is_module h are verified))

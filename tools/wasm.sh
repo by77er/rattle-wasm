@@ -19,6 +19,14 @@ step() { echo "$name: $* ($SECONDS s)" >&2; }
 
 step "MIR"
 "$here/tools/mir.sh" "$name" "$file" "$out/whole.mir" > mir.log 2>&1 || { cat mir.log >&2; exit 1; }
+# OPTIMIZE=1 runs Rattle's MIR optimizer over the whole program first (`listing optimize`), and the
+# backend compiles what it gives. `Proof.PlatformOptimized` then carries the claim of the crates as
+# written over to the module, given that the optimizer's run and `apply` ensure what they say.
+if [ "${OPTIMIZE:-0}" = 1 ]; then
+  step "optimizing"
+  mv whole.mir written.mir
+  "$here/ext/tools/listing" optimize "$JOBS" < written.mir > whole.mir 2> optimize.log || { cat optimize.log >&2; exit 1; }
+fi
 "$here/tools/terms.sh" whole.mir listing
 main=$(od -An -tu8 -j4 -N8 --endian=little whole.mir | tr -d ' ')
 depth=$(od -An -tu4 -N4 --endian=little whole.mir | tr -d ' ')
