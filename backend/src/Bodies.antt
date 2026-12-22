@@ -310,12 +310,12 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
     return_code result a = elim (is_word result) [
       | true ↦ bind (as_word context plan a) λ it. bind (passed_word it) λ code.
           some (flush_code frame.promoted then code then one W.return)
-      | false ↦ guarded frame.promoted do
+      | false ↦ do
         writes ←
             Operands.write context plan frame.places a
               (object (load Bits64 (below result_depth)) result)
-        code ← command_code frame temporary writes
-        some (code then number_code 0 then one W.return)
+        code ← command_code (record frame { promoted = [] }) temporary writes
+        some (flush_code frame.promoted then (code then number_code 0 then one W.return))
     ]
 
     -- ---- Entering
