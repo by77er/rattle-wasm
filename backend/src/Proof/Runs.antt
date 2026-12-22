@@ -291,20 +291,13 @@ mod _ (h : Host) (m : Module) where
       by_end (inl spent) = inl (ap (run h m fuel s []) (sym (then-done body)) ∙ spent)
       by_end (inr out) = inr (ap (run h m fuel s []) (sym (then-done body)) ∙ out)
 
-  -- A loop whose body keeps `Inv`, with one less each time it branches back, until it branches out of
-  -- the label around the loop at 0.
-  mod _ (body : Code) (Inv : ℕ → State → Type 0) (Final : State → Type 0)
-      (again : (k : ℕ) (s : State) → Inv (suc k) s → (s₁ : State) × Exits s [] body 0 s₁ [] × Inv k s₁)
-      (out : (s : State) → Inv 0 s → (s' : State) × Exits s [] body 1 s' [] × Final s') where
+  -- A loop of `body`, in a block of its own. What it does depends only on the body; how its rounds go
+  -- is for the modules below.
+  mod _ (body : Code) where
     abbrev pub Ends : State → State → Type 0
     Ends s s' = (fuel : ℕ)
         → (perform h m fuel s [] (W.loop W.plain body) ≡ out_of_fuel)
           ⊎ (perform h m fuel s [] (W.loop W.plain body) ≡ branching 0 s' [])
-
-    pub record Looped (s : State) : Type 0 where
-      pub state : State
-      pub final : Final state
-      pub ends : Ends s state
 
     loop_out : (s s' : State) → Exits s [] body 1 s' [] → Ends s s'
     unfolding perform after_label
@@ -331,28 +324,17 @@ mod _ (h : Host) (m : Module) where
         by_end (inr is) (inl spent) = inl (rw is spent)
         by_end (inr is) (inr ends) = inr (rw is ends)
 
-    pub loops : (n : ℕ) (s : State) → Inv n s → Looped s
-    loops zero s inv =
-        let o = out s inv in record { state = o.0; final = o.2; ends = loop_out s o.0 o.1 }
-    loops (suc k) s inv =
-        let step = again k s inv in
-        let later = loops k step.0 step.2 in
-        record { state = later.state; final = later.final; ends = loop_again s step.0 later.state step.1 later.ends }
-
-    -- The loop in a block of its own: what the backend's loops look like.
-    pub leads_loop : (n : ℕ) (s : State) (inv : Inv n s) {vs : Stack}
-        → Leads s vs (W.block W.plain (W.loop W.plain body ⨾ done) ⨾ done) (loops n s inv).state vs
+    -- A loop that ends so, in a block of its own: what the backend's loops look like.
+    pub leads_ending : (s s' : State) → Ends s s' → {vs : Stack}
+        → Leads s vs (W.block W.plain (W.loop W.plain body ⨾ done) ⨾ done) s' vs
     unfolding run perform after_label
-    leads_loop n s inv {vs} = record { goes = by_fuel }
+    leads_ending s s' ends {vs} = record { goes = by_fuel }
       where
-        s' : State
-        s' = (loops n s inv).state
-
         inner : (fuel : ℕ)
             → (run h m fuel s [] (W.loop W.plain body ⨾ done) ≡ out_of_fuel)
               ⊎ (run h m fuel s [] (W.loop W.plain body ⨾ done) ≡ branching 0 s' [])
         inner zero = inl refl
-        inner (suc fuel) = by_end ((loops n s inv).ends fuel)
+        inner (suc fuel) = by_end (ends fuel)
           where
             by_end : (perform h m fuel s [] (W.loop W.plain body) ≡ out_of_fuel)
                   ⊎ (perform h m fuel s [] (W.loop W.plain body) ≡ branching 0 s' [])
@@ -377,3 +359,49 @@ mod _ (h : Host) (m : Module) where
                     s' vs rest
             by_end (inl spent) = inl (rw spent refl)
             by_end (inr is) = inr (suc fuel, omega, rw is refl)
+
+    -- A loop whose body keeps `Inv`, with one less each time it branches back, until it branches out
+    -- of the label around the loop at 0.
+    mod _ (Inv : ℕ → State → Type 0) (Final : State → Type 0)
+        (again : (k : ℕ) (s : State) → Inv (suc k) s → (s₁ : State) × Exits s [] body 0 s₁ [] × Inv k s₁)
+        (out : (s : State) → Inv 0 s → (s' : State) × Exits s [] body 1 s' [] × Final s') where
+      pub record Looped (s : State) : Type 0 where
+        pub state : State
+        pub final : Final state
+        pub ends : Ends s state
+
+      pub loops : (n : ℕ) (s : State) → Inv n s → Looped s
+      loops zero s inv =
+          let o = out s inv in record { state = o.0; final = o.2; ends = loop_out s o.0 o.1 }
+      loops (suc k) s inv =
+          let step = again k s inv in
+          let later = loops k step.0 step.2 in
+          record { state = later.state; final = later.final; ends = loop_again s step.0 later.state step.1 later.ends }
+
+      pub leads_loop : (n : ℕ) (s : State) (inv : Inv n s) {vs : Stack}
+          → Leads s vs (W.block W.plain (W.loop W.plain body ⨾ done) ⨾ done) (loops n s inv).state vs
+      leads_loop n s inv {vs} = leads_ending s (loops n s inv).state (loops n s inv).ends {vs = vs}
+
+    -- As above, but a round may also branch out of the label around the loop, with `Final`.
+    mod _ (Inv : ℕ → State → Type 0) (Final : State → Type 0)
+        (step : (k : ℕ) (s : State) → Inv (suc k) s
+          → ((s₁ : State) × Exits s [] body 0 s₁ [] × Inv k s₁) ⊎ ((s' : State) × Exits s [] body 1 s' [] × Final s'))
+        (out : (s : State) → Inv 0 s → (s' : State) × Exits s [] body 1 s' [] × Final s') where
+      pub record Stopped (s : State) : Type 0 where
+        pub state : State
+        pub final : Final state
+        pub ends : Ends s state
+
+      pub stops : (n : ℕ) (s : State) → Inv n s → Stopped s
+      stops zero s inv =
+          let o = out s inv in record { state = o.0; final = o.2; ends = loop_out s o.0 o.1 }
+      stops (suc k) s inv = elim (step k s inv) [
+        | inl next ↦
+            let later = stops k next.0 next.2 in
+            record { state = later.state; final = later.final; ends = loop_again s next.0 later.state next.1 later.ends }
+        | inr o ↦ record { state = o.0; final = o.2; ends = loop_out s o.0 o.1 }
+      ]
+
+      pub leads_stopping : (n : ℕ) (s : State) (inv : Inv n s) {vs : Stack}
+          → Leads s vs (W.block W.plain (W.loop W.plain body ⨾ done) ⨾ done) (stops n s inv).state vs
+      leads_stopping n s inv {vs} = leads_ending s (stops n s inv).state (stops n s inv).ends {vs = vs}

@@ -18,3 +18,5 @@ pub mod Tests
 pub mod Calling
 pub mod Helping
 pub mod Dividing
+pub mod Comparing
+pub mod Helped

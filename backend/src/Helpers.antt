@@ -1,7 +1,8 @@
 -- Functions for what WebAssembly 1.0 has no instruction for: the high half of a 64-bit product,
 -- 128-bit division, and comparing two runs of bytes. They are the module's functions 6, 7 and 8,
 -- right after the host's. Their meaning is that of `RattleMiniProof.Machine.Meaning`'s
--- `multiply_high`, `long_quotient`, `long_remainder` and `compare_bytes`. Not proved yet.
+-- `multiply_high`, `long_quotient`, `long_remainder` and `compare_bytes`, as `WasmBackend.Proof.Helping`,
+-- `Dividing` and `Comparing` prove.
 
 from Prim.Native.Nat use ℕ, ◌-◌, ◌^◌
 use Wasm.Syntax as W
@@ -116,24 +117,40 @@ long_division_helper = record {
     ⨾ division_choice;
 }
 
+-- One round of the comparison: the two bytes, into locals 3 and 4.
+abbrev pub compare_round : Code
+compare_round =
+    get 0 ⨾ W.change W.wrap_i64 ⨾ W.load W.i64 W.bits8 W.unsigned 0 ⨾ put 3
+    ⨾ get 1 ⨾ W.change W.wrap_i64 ⨾ W.load W.i64 W.bits8 W.unsigned 0 ⨾ put 4 ⨾ done
+
+-- On to the next two bytes.
+abbrev pub compare_next : Code
+compare_next =
+    get 0 ⨾ k 1 ⨾ op W.add ⨾ put 0
+    ⨾ get 1 ⨾ k 1 ⨾ op W.add ⨾ put 1
+    ⨾ get 2 ⨾ k 1 ⨾ op W.sub ⨾ put 2 ⨾ done
+
+-- The answer from the last two bytes: 1 if the left one is higher, 2^64 - 1 if lower, else 0.
+abbrev pub compare_answer : Code
+compare_answer =
+    get 4 ⨾ get 3 ⨾ W.compare W.i64 (W.lt W.unsigned) ⨾ W.change (W.extend_i32 W.unsigned)
+    ⨾ get 3 ⨾ get 4 ⨾ W.compare W.i64 (W.lt W.unsigned) ⨾ W.change (W.extend_i32 W.unsigned)
+    ⨾ op W.sub ⨾ done
+
 -- (left right count) → 2^64 - 1 if the first byte that differs is lower on the left, 1 if it is
--- higher, and 0 if none differs. Locals: 3 and 4 the two bytes.
+-- higher, and 0 if none differs. The loop leaves at the first difference, or when no bytes are left,
+-- with the last two bytes in locals 3 and 4 (or the 0s that they start with), and the answer comes
+-- from them.
 abbrev pub compare_bytes_helper : W.Function
 compare_bytes_helper = record {
   type = record { parameters = [ word, word, word ]; results = [ word ] };
   locals = [ word, word ];
   body =
-    W.loop W.plain (
-        get 2 ⨾ W.eqz W.i64 ⨾ W.if W.plain (k 0 ⨾ W.return ⨾ done) done
-        ⨾ get 0 ⨾ W.change W.wrap_i64 ⨾ W.load W.i64 W.bits8 W.unsigned 0 ⨾ put 3
-        ⨾ get 1 ⨾ W.change W.wrap_i64 ⨾ W.load W.i64 W.bits8 W.unsigned 0 ⨾ put 4
-        ⨾ get 3 ⨾ get 4 ⨾ W.compare W.i64 (W.lt W.unsigned) ⨾ W.if W.plain (k (2 ^ 64 - 1) ⨾ W.return ⨾ done) done
-        ⨾ get 4 ⨾ get 3 ⨾ W.compare W.i64 (W.lt W.unsigned) ⨾ W.if W.plain (k 1 ⨾ W.return ⨾ done) done
-        ⨾ get 0 ⨾ k 1 ⨾ op W.add ⨾ put 0
-        ⨾ get 1 ⨾ k 1 ⨾ op W.add ⨾ put 1
-        ⨾ get 2 ⨾ k 1 ⨾ op W.sub ⨾ put 2
-        ⨾ W.br 0 ⨾ done)
-    ⨾ W.unreachable ⨾ done;
+    W.block W.plain (W.loop W.plain (
+        get 2 ⨾ W.eqz W.i64 ⨾ W.br_if 1
+        ⨾ (compare_round then get 3 ⨾ get 4 ⨾ W.compare W.i64 W.ne ⨾ W.br_if 1 ⨾ (compare_next then W.br 0 ⨾ done)))
+      ⨾ done)
+    ⨾ compare_answer;
 }
 
 -- In the order of their numbers.
