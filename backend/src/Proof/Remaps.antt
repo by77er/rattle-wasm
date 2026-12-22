@@ -1,0 +1,196 @@
+-- A remapping: the host's `remaps` import does what MIR's `remap_pages` request does.
+--
+-- MIR's request, with one thread (`Alone.remap_alone`, after `RattleMachine.World.perform`,
+-- Apache-2.0, Anthropic PBC), loads the old bytes, unmaps them, maps a new block where the machine
+-- chooses and stores the bytes there; or refuses. The host's contract (`Host.HostContract.remaps`)
+-- moves the bytes to a fresh mapping past the memory it had given, or refuses. When the host moves
+-- them, MIR chooses the host's address; when it refuses, MIR refuses too.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLanguage.Bytes use Bytes, Range, end_of, from_offset, in_range, is_inside, overlap, overwrite, range
+from RattleLanguage.MemoryOp use load, map_pages, store, unmap_pages
+from RattleLanguage.Options use all, any
+from RattleLanguage.Target use address_space, x86_64
+from RattleLanguage.Value use BlockId, Byte, Pointer, byte, no_provenance, to_block, uninit
+from RattleMemory.Memory use
+    Block, Memory, access, allocate, block_id, has_address, is_clear_of, is_pages, load_bytes, new_block,
+    pages, perform_memory, pointer_into, store_bytes, unmap
+from RattleMemory.Result use Result, assumed, done, impossible, undefined, ◌>>=◌
+from RattleMemory.Proofs.Memory use IfDone, if_done-bind
+from RattleFunction.Proofs.Blocks use PointsInto, by_test, load_is_possible, load_reads
+from WasmBackend.Proof.Alone use remap_alone
+from native.Bool use all_below, all_below_of_forall, eqb, leb, ltb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Results that are not `impossible`
+
+-- A result that is undefined, or done with what `P` says.
+abbrev pub Lands : {A : Type 0} → (A → Type 0) → Result A → Type 0
+Lands {A} P r = (r ≡ undefined) ⊎ ((a : A) × (r ≡ done a) × P a)
+
+pub lands_of : {A : Type 0} {P : A → Type 0} (r : Result A)
+    → ¬ (r ≡ impossible) → IfDone r P → Lands P r
+lands_of (done a) _ holds = inr (a, refl, holds)
+lands_of undefined _ _ = inl refl
+lands_of impossible never _ = absurd (never refl)
+
+pub lands_bind : {A B : Type 0} {Q : A → Type 0} {P : B → Type 0}
+    (first : Result A) (next : A → Result B)
+    → Lands Q first
+    → ((a : A) → first ≡ done a → Q a → Lands P (next a))
+    → Lands P (first >>= next)
+lands_bind {P = P} first next (inl is) _ = subst (λ r. Lands P (r >>= next)) (sym is) (inl refl)
+lands_bind {P = P} first next (inr (a, is, holds)) rest =
+    subst (λ r. Lands P (r >>= next)) (sym is) (rest a is holds)
+
+-- ---- Lists
+
+pub length_set : {A : Type 0} (list : List A) (index : ℕ) (x : A) → length (set list index x) ≡ length list
+length_set [] _ _ = refl
+length_set (_ ∷ _) zero _ = refl
+length_set (_ ∷ rest) (suc index) x = ap suc (length_set rest index x)
+
+pub set_last : {A : Type 0} (list : List A) (old new : A)
+    → set (list ++ [ old ]) (length list) new ≡ list ++ [ new ]
+set_last [] _ _ = refl
+set_last (first ∷ rest) old new = ap (first ∷◌) (set_last rest old new)
+
+-- ---- The steps of MIR's remapping
+
+-- The old block once its bytes are unmapped.
+abbrev pub freed_block : Block → Pointer → (size : ℕ) → Block
+freed_block old pointer size = record old {
+  holes = range pointer.address size ∷ old.holes;
+  live = old.live && ltb size old.addresses.size;
+}
+
+abbrev pub zeros : ℕ → Byte
+zeros _ = byte 0 no_provenance
+
+-- The bytes that a load gives.
+abbrev pub Loaded : Memory → Pointer → (size : ℕ) → Bytes → Type 0
+Loaded memory pointer size bytes =
+    ((size ≡ 0) × ((i : ℕ) → bytes i ≡ uninit))
+    ⊎ ((id : BlockId) × (block : Block) × PointsInto memory pointer size (id, block)
+      × (overwrite (range 0 size) (from_offset pointer.address block.contents) (λ _. uninit) ≡ bytes))
+
+mod _ (memory : Memory) (pointer : Pointer) where
+  pub loads : (size : ℕ)
+      → Lands (λ (l : Bytes × Memory). (l.1 ≡ memory) × Loaded memory pointer size l.0)
+          (perform_memory x86_64 (load pointer size 1) tt memory)
+  loads size =
+      lands_of _ (load_is_possible memory pointer size 1)
+        (if_done-bind _ (load_bytes memory pointer size 1) _ λ bytes went. (refl, by_size size went))
+    where
+      by_size : (n : ℕ) {bytes : Bytes} → load_bytes memory pointer n 1 ≡ done bytes
+          → Loaded memory pointer n bytes
+      by_size zero {bytes} went =
+          let whole : eqb (pointer.address % 1) 0 ≡ true = grind_qf in
+          let same : done (λ (_ : ℕ). uninit) ≡ done bytes = grind_qf only (went, whole) in
+          inl (refl, λ i. ap (λ (r : Result Bytes). elim r [ done b ↦ b i | _ ↦ uninit ]) (sym same))
+      by_size (suc n) {bytes} went =
+          let (id, block, points, same) = load_reads memory pointer (suc n) 1 bytes omega went in
+          inr (id, block, points, same)
+
+  -- Unmapping: the pointer's block, a mapping, gets a hole.
+  abbrev pub Unmapped : (size : ℕ) → Unit {0} × Memory → Type 0
+  Unmapped size f =
+      (id : BlockId) × (old : Block) × PointsInto memory pointer size (id, old)
+      × (is_pages old.kind ≡ true) × (f.1 ≡ set memory id (freed_block old pointer size))
+
+  pub unmaps : (size : ℕ)
+      → Lands (Unmapped size) (perform_memory x86_64 (unmap_pages pointer size) tt memory)
+  unmaps size = lands_of _ (λ never. grind_qf only never) grind_qf
+
+pub get_last : {A : Type 0} (list : List A) (new : A) → get_elem? (list ++ [ new ]) (length list) ≡ some new
+get_last [] _ = refl
+get_last (_ ∷ rest) new = get_last rest new
+
+-- Mapping at the host's address, which is clear of every block.
+pub maps_at : (f : Memory) (moved ns : ℕ)
+    → 0 < moved → moved % 4096 ≡ 0 → moved + ns < 2 ^ 64
+    → all (is_clear_of (range moved ns)) f ≡ true
+    → perform_memory x86_64 (map_pages ns) (some moved) f
+      ≡ done (some (pointer_into (length f) moved), f ++ [ new_block pages (range moved ns) zeros ])
+maps_at f moved ns positive at_page small clear =
+    let first : (ltb 0 moved && eqb (moved % 4096) 0) ≡ true = grind_qf only (positive, at_page) in
+    let second : ltb (moved + ns) (address_space x86_64) ≡ true = grind_qf only small in
+    rw (first, second, clear) refl
+
+-- Storing the old bytes in the new block.
+pub stores_new : (f : Memory) (moved ns : ℕ) (bytes : Bytes)
+    → (c : ℕ → Byte)
+      × (perform_memory x86_64 (store (pointer_into (length f) moved) ns 1 bytes) tt
+          (f ++ [ new_block pages (range moved ns) zeros ])
+        ≡ done (tt, f ++ [ new_block pages (range moved ns) c ]))
+      × ((i : ℕ) → i < ns → c (moved + i) ≡ bytes i)
+stores_new f moved zero bytes = (zeros, grind_qf, λ i never. absurd (omega only never))
+stores_new f moved (suc n) bytes =
+    let nb = new_block pages (range moved (suc n)) zeros in
+    let c = overwrite (range moved (suc n)) bytes zeros in
+    (c,
+      grind_qf only (get_last f nb, set_last f nb (new_block pages (range moved (suc n)) c)),
+      λ i inside. grind_qf only inside)
+
+all_of : {A : Type 0} (test : A → Bool) (xs : List A)
+    → ((k : ℕ) (x : A) → get_elem? xs k ≡ some x → test x ≡ true)
+    → all test xs ≡ true
+all_of _ [] _ = refl
+all_of test (x ∷ xs) each =
+    grind_qf only (each 0 x refl, all_of test xs (λ k y found. each (suc k) y found))
+
+clear_unless_shared : (new : Range) (old : Block)
+    → ((address : ℕ) → in_range new address ≡ true → has_address old address ≡ false)
+    → is_clear_of new old ≡ true
+clear_unless_shared new old apart =
+    by_test (old.live && overlap old.addresses new)
+      (λ overlaps. rw overlaps (
+        all_below_of_forall new.size (λ i. not (has_address old (new.start + i)))
+          λ i less. grind_qf only (apart (new.start + i) (grind_qf only less))))
+      λ is_apart. rw is_apart
+
+get_set_same : {A : Type 0} (list : List A) (index : ℕ) (old new : A)
+    → get_elem? list index ≡ some old
+    → get_elem? (set list index new) index ≡ some new
+get_set_same [] _ old _ found = absurd (cc only found)
+get_set_same (_ ∷ _) zero _ _ _ = refl
+get_set_same (_ ∷ rest) (suc index) old new found = get_set_same rest index old new found
+
+get_set_other : {A : Type 0} (list : List A) (index other : ℕ) (new : A)
+    → ¬ (other ≡ index)
+    → get_elem? (set list index new) other ≡ get_elem? list other
+get_set_other [] _ _ _ _ = refl
+get_set_other (_ ∷ _) zero zero _ differs = absurd (differs refl)
+get_set_other (_ ∷ _) zero (suc _) _ _ = refl
+get_set_other (_ ∷ _) (suc _) zero _ _ = refl
+get_set_other (_ ∷ rest) (suc index) (suc other) new differs =
+    get_set_other rest index other new λ same. differs (ap suc same)
+
+get_set_none : {A : Type 0} (list : List A) (index : ℕ) (new : A)
+    → get_elem? list index ≡ none
+    → get_elem? (set list index new) index ≡ none
+get_set_none [] _ _ _ = refl
+get_set_none (_ ∷ _) zero _ found = absurd (cc only found)
+get_set_none (_ ∷ rest) (suc index) new found = get_set_none rest index new found
+
+-- A block of the memory after a block is set: the new one, or one that was there.
+pub set_found : (memory : Memory) (id k : BlockId) (new b : Block)
+    → get_elem? (set memory id new) k ≡ some b
+    → ((k ≡ id) × (b ≡ new)) ⊎ (get_elem? memory k ≡ some b)
+set_found memory id k new b found =
+    by_test (eqb k id)
+      (λ same.
+        let is : k ≡ id = grind_qf only same in
+        let here : get_elem? (set memory id new) id ≡ some b = ap (get_elem? (set memory id new)) (sym is) ∙ found in
+        inl (is, by_old (get_elem? memory id) refl here))
+      λ differs. inr (sym (get_set_other memory id k new (grind_qf only differs)) ∙ found)
+  where
+    by_old : (o : Option Block) → get_elem? memory id ≡ o
+        → get_elem? (set memory id new) id ≡ some b → b ≡ new
+    by_old (some old) is here = some-injective _ _ (sym here ∙ get_set_same memory id old new is)
+    by_old none is here = absurd (cc only (sym here ∙ get_set_none memory id new is))
