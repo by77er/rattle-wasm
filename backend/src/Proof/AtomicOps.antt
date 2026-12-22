@@ -27,7 +27,8 @@ from RattleLanguage.Bytes use read_number
 from RattleTrees.Proofs.Tree use node-bind, pure-bind, root-node
 from WasmBackend.Proof.Alone use atomic_alone
 from WasmBackend.Proof.Moves use At, Computation, along, faulting, stepping
-from WasmBackend.Proof.Reaches use atomic_misuses, atomic_step
+from WasmBackend.Proof.Reaches use atomic_step
+from WasmBackend.Proof.Moves use Faults
 from std.Bool use Bool, cond, false, not, true, ◌||◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
@@ -207,7 +208,7 @@ mod _ (tg : Target) {Goal : Memory → Computation → Type 0} where
           along tg (node-bind _ next)
             (stepping (atomic_step (root-node _) is)
               (rest answer m' (alone_done tg o pointer size m answer m' is)))
-      by_result undefined is = along tg (node-bind _ next) (faulting (atomic_misuses (root-node _) is))
+      by_result undefined is = along tg (node-bind _ next) (faulting (Faults.atomic_misuses (root-node _) is))
       by_result impossible never = absurd (grind_qf only never)
 
 -- ## The operands
