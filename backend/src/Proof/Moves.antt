@@ -103,9 +103,9 @@ mod _ (target : Target) where
 
 -- What the code does from where MIR's moves end, it does from where they start.
 mod _ (h : Host) (wasm : Module) (target : Target) (Fits : Memory → Locals → State → Type 0)
-    (Gives : Memory → Value → State → Stack → Type 0) where
+    (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) where
   abbrev Then : (labels : ℕ → ℕ) → Memory → Computation → Stack → Code → Outcome → Type 0
-  Then = After h wasm target Fits Gives
+  Then = After h wasm target Fits Gives limit
 
   chosen : {labels : ℕ → ℕ} {m : Memory} {t : Computation} {arity : Arity}
       {next : Choice arity → Computation} {vs : Stack} {rest : Code} {o : Outcome}
@@ -116,7 +116,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (Fits : Memory → Locals →
   chosen _ _ (spent is) = spent is
   chosen is choice (may_fault it) = may_fault (chooses is choice it)
   chosen is choice (stops it e) = stops (chooses is choice it) e
-  chosen is choice (goes_on {fuel = fuel} it fits e) = goes_on {fuel = fuel} (chooses is choice it) fits e
+  chosen is choice (goes_on {fuel = fuel} it fits w e) = goes_on {fuel = fuel} (chooses is choice it) fits w e
   chosen is choice (leaves {depth = depth} it fits e) = leaves {depth = depth} (chooses is choice it) fits e
   chosen is choice (hands_back it gives e) = hands_back (chooses is choice it) gives e
 
@@ -130,8 +130,8 @@ mod _ (h : Host) (wasm : Module) (target : Target) (Fits : Memory → Locals →
   remembered _ _ (spent is) = spent is
   remembered {choice = c} is does (may_fault it) = may_fault (remembers {choice = c} is does it)
   remembered {choice = c} is does (stops it e) = stops (remembers {choice = c} is does it) e
-  remembered {choice = c} is does (goes_on {fuel = fuel} it fits e) =
-      goes_on {fuel = fuel} (remembers {choice = c} is does it) fits e
+  remembered {choice = c} is does (goes_on {fuel = fuel} it fits w e) =
+      goes_on {fuel = fuel} (remembers {choice = c} is does it) fits w e
   remembered {choice = c} is does (leaves {depth = depth} it fits e) =
       leaves {depth = depth} (remembers {choice = c} is does it) fits e
   remembered {choice = c} is does (hands_back it gives e) =
