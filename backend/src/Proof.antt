@@ -4,3 +4,5 @@ pub mod Runs
 pub mod Arithmetic
 pub mod WordCode
 pub mod Commands
+pub mod Reaches
+pub mod Control
