@@ -91,6 +91,11 @@ from RattleMiniProof.Control.Atomics.Spelling use IsPlain, IsSmall
 from RattleFunction.Proofs.Blocks use by_test
 from RattleLanguage.Layout.Scalars use bool_layout, int_layout, pointer_layout
 from RattleLanguage.Proofs.Value use eq_of_eqb_IntTy
+from Rattle.x64_refinement.specs.Internal.Frame use Scalar, a_bool, an_int
+from Rattle.x64_refinement.specs.Internal.Value.Words use scalar_of
+from Rattle.x64_refinement.specs.Internal.Codegen use has_sign, int_width, is_narrow, scalar_width
+from Rattle.x64_refinement.specs.Lemmas.Values use extend
+from Rattle.assembler.specs.Loaded use sign_extend
 from RattleLanguage.Target use word_bytes as word_size
 from native.Bool use eqb, leb, ltb
 from RattleMiniProof.Encodings.Digits use digits_of_load
@@ -249,6 +254,48 @@ positive Bits16 = omega
 positive Bits32 = omega
 positive Bits64 = omega
 
+-- What the machine's words say about the values of a layout.
+pub record Kinded (layout : Layout) (w : Width) : Type 0 where
+  pub kind : Scalar
+  pub kind_width : scalar_width kind ≡ w
+  pub decoded_kind : (bytes : Bytes) (v : Value) → layout.decode bytes ≡ some v
+      → scalar_of v ≡ some kind
+  pub encoded_kind : (v : Value) (bytes : Bytes) → layout.encode 0 v ≡ some bytes
+      → scalar_of v ≡ some kind
+
+int_kind : (ty : IntTy) (w : Width) → width_for (width ty / 8) ≡ some w
+    → ((n : ℤ) → scalar_of (int ty n) ≡ some (an_int ty)) × (int_width ty ≡ w)
+int_kind u128 _ never = absurd (cc only never)
+int_kind i128 _ never = absurd (cc only never)
+int_kind u8 _ is_width = (λ _. refl, some-injective _ _ is_width)
+int_kind u16 _ is_width = (λ _. refl, some-injective _ _ is_width)
+int_kind u32 _ is_width = (λ _. refl, some-injective _ _ is_width)
+int_kind u64 _ is_width = (λ _. refl, some-injective _ _ is_width)
+int_kind i8 _ is_width = (λ _. refl, some-injective _ _ is_width)
+int_kind i16 _ is_width = (λ _. refl, some-injective _ _ is_width)
+int_kind i32 _ is_width = (λ _. refl, some-injective _ _ is_width)
+int_kind i64 _ is_width = (λ _. refl, some-injective _ _ is_width)
+
+int_encoded : (target : Target) (ty : IntTy) (w : Width) (v : Value) (bytes : Bytes)
+    → width_for (width ty / 8) ≡ some w
+    → (int_layout target ty).encode 0 v ≡ some bytes
+    → scalar_of v ≡ some (an_int ty)
+int_encoded _ ty w (int own n) _ is_width encodes =
+    let same : own ≡ ty =
+      eq_of_eqb_IntTy own ty (grind_qf only (only_if_found _ _ encodes).0) in
+    subst⁻¹ (λ o. scalar_of (int o n) ≡ some (an_int ty)) same ((int_kind ty w is_width).0 n)
+int_encoded _ _ _ _ _ _ never = absurd (cc only never)
+
+bool_encoded : (target : Target) (v : Value) (bytes : Bytes)
+    → (bool_layout target).encode 0 v ≡ some bytes → scalar_of v ≡ some a_bool
+bool_encoded _ (bool _) _ _ = refl
+bool_encoded _ _ _ never = absurd (cc only never)
+
+pointer_encoded : (target : Target) (lowest : ℕ) (v : Value) (bytes : Bytes)
+    → (pointer_layout target lowest).encode 0 v ≡ some bytes → scalar_of v ≡ some (an_int u64)
+pointer_encoded _ _ (ptr _) _ _ = refl
+pointer_encoded _ _ _ _ never = absurd (cc only never)
+
 -- A type that an atomic works on, as an integer of a width.
 pub record Plain (context : Context) (ty : Ty) (own : IntTy) (layout : Layout) : Type 0 where
   pub has_layout : atomic_layout context ty ≡ some layout
@@ -258,6 +305,7 @@ pub record Plain (context : Context) (ty : Ty) (own : IntTy) (layout : Layout) :
   pub w : Width
   pub is_width : width_for (width own / 8) ≡ some w
   pub encodes_small : (v : Value) (bytes : Bytes) → layout.encode 0 v ≡ some bytes → IsSmall v
+  pub kinds : Kinded layout w
   pub facts : IsPlain context.declarations type layout w
 
 -- As the bootstrap's `Spelling.has_width` and `decodes_int`.
@@ -425,6 +473,58 @@ mod _ (context : Context) (is_for_x86 : context.declarations.target ≡ x86_64) 
           encodes)
   encodes_small _ _ _ found _ _ _ _ = absurd (cc only found)
 
+  kinded : (ty : Concrete) (layout : Layout) (w : Width)
+      → atomic_layout (record context { environment = [ some ty ] }) (Syn.generic 0) ≡ some layout
+      → bind (as_integer ty) (λ own. width_for (width own / 8)) ≡ some w
+      → Kinded layout w
+  kinded (scalar Syn.bool) layout w found is_width =
+      let tg = context.declarations.target in
+      subst (λ it. Kinded it w) (only_if_found _ _ found).1
+        (record {
+          kind = a_bool;
+          kind_width = some-injective _ _ is_width;
+          decoded_kind = λ bytes v decodes.
+              let (n, _, more) = bind_found (read_number tg.endianness 1 bytes) _ decodes in
+              subst (λ x. scalar_of x ≡ some a_bool) (only_if_found (ltb n 2) _ more).1 refl;
+          encoded_kind = λ v bytes encodes. bool_encoded tg v bytes encodes;
+        })
+  kinded (scalar (Syn.int ty)) layout w found is_width =
+      let tg = context.declarations.target in
+      subst (λ it. Kinded it w) (only_if_found _ _ found).1
+        (record {
+          kind = an_int ty;
+          kind_width = (int_kind ty w is_width).1;
+          decoded_kind = λ bytes v decodes.
+              let (bits, _, more) =
+                bind_found (read_number tg.endianness (width ty / 8) bytes) _ decodes in
+              subst (λ x. scalar_of x ≡ some (an_int ty)) (some-injective _ _ more)
+                ((int_kind ty w is_width).0 _);
+          encoded_kind = λ v bytes encodes. int_encoded tg ty w v bytes is_width encodes;
+        })
+  kinded (scalar Syn.raw_pointer) layout w found is_width =
+      let tg = context.declarations.target in
+      subst (λ it. Kinded it w) (only_if_found _ _ found).1
+        (record {
+          kind = an_int u64;
+          kind_width = some-injective _ _ is_width;
+          decoded_kind = λ bytes v decodes.
+              let (n, _, more) = bind_found (read_number tg.endianness (word_size tg) bytes) _ decodes in
+              subst (λ x. scalar_of x ≡ some (an_int u64)) (only_if_found (leb 0 n) _ more).1 refl;
+          encoded_kind = λ v bytes encodes. pointer_encoded tg 0 v bytes encodes;
+        })
+  kinded (scalar Syn.non_null) layout w found is_width =
+      let tg = context.declarations.target in
+      subst (λ it. Kinded it w) (only_if_found _ _ found).1
+        (record {
+          kind = an_int u64;
+          kind_width = some-injective _ _ is_width;
+          decoded_kind = λ bytes v decodes.
+              let (n, _, more) = bind_found (read_number tg.endianness (word_size tg) bytes) _ decodes in
+              subst (λ x. scalar_of x ≡ some (an_int u64)) (only_if_found (leb 1 n) _ more).1 refl;
+          encoded_kind = λ v bytes encodes. pointer_encoded tg 1 v bytes encodes;
+        })
+  kinded _ _ _ found _ = absurd (cc only found)
+
   pub plain_found : (ty : Ty) (layout : Layout) (own : IntTy)
       → atomic_layout context ty ≡ some layout
       → bind (concrete context ty) as_integer ≡ some own
@@ -444,6 +544,9 @@ mod _ (context : Context) (is_for_x86 : context.declarations.target ≡ x86_64) 
               (ap (λ it. bind it λ (o : IntTy). width_for (width o / 8)) is_own ∙ is_w);
         encodes_small =
             encodes_small type layout w (rw is_type at has_layout)
+              (ap (λ it. bind it λ (o : IntTy). width_for (width o / 8)) is_own ∙ is_w);
+        kinds =
+            kinded type layout w (rw is_type at has_layout)
               (ap (λ it. bind it λ (o : IntTy). width_for (width o / 8)) is_own ∙ is_w);
       }
 
