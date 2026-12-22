@@ -4,7 +4,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
 from Rattle.assembler.specs.Loaded use sign_extend
-from Rattle.assembler.specs.Machine use byte_count, load as read
+from Rattle.assembler.specs.Machine use bit, byte_count, load as read
 from RattleFunction.Proofs.Blocks use by_test
 from RattleMini.Words use
     Binary, Half, Unary, Word, above, add, address_of, and, below, binary, choose, compare_bytes,
@@ -28,14 +28,18 @@ from WasmBackend.Proof.Runs use Leads, leads_as, leads_done, leads_if, leads_str
 from WasmBackend.Helpers use compare_bytes_function, long_division_function, multiply_high_function
 from WasmBackend.Words use
     Access, Frame, Promoted, access, guarded, home_access, in_local, in_memory, load_code, misses, refused, same_width,
-    binary_code, frame_pointer, gives, half_kind, number_code, one, unary_code, width_of, word_code, ◌>>◌
+    binary_code, frame_pointer, gives, half_kind, most_by, number_code, one, unary_code, width_of,
+    word_code, ◌>>◌
 from WasmBackend.Words use held_value, of_word, to_word
 from WasmCompiler.Correct use IfSome, both
 from WasmCompiler.Straight use execute
 from native.Bool use eqb, leb, leb-eq-true_iff, ltb
 from native.Bits use bit_and-two-pow-sub-one
 from native.List use get_elem?
-from native.Nat use mod-eq_of_lt
+from native.Nat use
+    div-eq_of_lt, div-le_self, div-lt_iff_lt-mul, le-div_iff_mul-le, mod-eq_of_lt, mul_comm
+from native.Bool use eqb-eq-true_iff
+from std.Bool use false≢true
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
@@ -362,6 +366,58 @@ mod _ (h : Host) (m : Module) (s : State) where
   unary_runs count_ones a _ vs =
       leads_as h m refl (ap (λ n. i64_of n ∷ vs) (same_ones 64 a)) (leads_straight h m _ refl)
 
+-- ---- A product with a constant fits in a word when the other factor is at most `most_by`
+
+pub fits_below : (d x : ℕ) → 0 < d → x < 2 ^ 64
+    → bit (leb x ((2 ^ 64 - 1) / d)) ≡ bit (eqb (d * x / 2 ^ 64) 0)
+fits_below d x positive small =
+    by_test (leb x ((2 ^ 64 - 1) / d))
+      (λ yes.
+        let below : x ≤ (2 ^ 64 - 1) / d = (leb-eq-true_iff x ((2 ^ 64 - 1) / d)).0 yes in
+        let product : x * d ≤ 2 ^ 64 - 1 = (le-div_iff_mul-le {k = d} {x = x} {y = 2 ^ 64 - 1} positive).0 below in
+        let turned : d * x ≡ x * d = mul_comm d x in
+        let fits : d * x < 2 ^ 64 = omega only (product, turned) in
+        let none_high : d * x / 2 ^ 64 ≡ 0 = div-eq_of_lt fits in
+        let is_zero : eqb (d * x / 2 ^ 64) 0 ≡ true = (eqb-eq-true_iff (d * x / 2 ^ 64) 0).1 none_high in
+        rw (yes, is_zero) refl)
+      (λ no.
+        let is_high : eqb (d * x / 2 ^ 64) 0 ≡ false = by_test (eqb (d * x / 2 ^ 64) 0)
+          (λ zero_high.
+            let none_high : d * x / 2 ^ 64 ≡ 0 = (eqb-eq-true_iff (d * x / 2 ^ 64) 0).0 zero_high in
+            let low : d * x < 1 * 2 ^ 64 =
+              (div-lt_iff_lt-mul {k = 2 ^ 64} {x = d * x} {y = 1} (omega only)).0 (omega only none_high) in
+            let turned : d * x ≡ x * d = mul_comm d x in
+            let product : x * d ≤ 2 ^ 64 - 1 = omega only (low, turned) in
+            let below : x ≤ (2 ^ 64 - 1) / d = (le-div_iff_mul-le {k = d} {x = x} {y = 2 ^ 64 - 1} positive).1 product in
+            let yes : leb x ((2 ^ 64 - 1) / d) ≡ true = (leb-eq-true_iff x ((2 ^ 64 - 1) / d)).1 below in
+            absurd (false≢true (sym no ∙ yes)))
+          (λ other. other) in
+        rw (no, is_high) refl)
+
+pub most_is_word : (c : ℕ) → most_by c < 2 ^ 64
+unfolding most_by
+most_is_word zero = omega only
+most_is_word (suc c) = let at_most : (2 ^ 64 - 1) / suc c ≤ 2 ^ 64 - 1 = div-le_self (2 ^ 64 - 1) (suc c) in omega only at_most
+
+pub at_most_by : (x d : ℕ) → x < 2 ^ 64
+    → bit (leb x (most_by d % 2 ^ 64)) ≡ bit (eqb (d * x / 2 ^ 64) 0)
+unfolding most_by
+at_most_by x zero small =
+    let yes : leb x ((2 ^ 64 - 1) % 2 ^ 64) ≡ true =
+      (leb-eq-true_iff x ((2 ^ 64 - 1) % 2 ^ 64)).1 (omega only small) in
+    let none_high : 0 * x / 2 ^ 64 ≡ 0 = div-eq_of_lt (omega only) in
+    let is_zero : eqb (0 * x / 2 ^ 64) 0 ≡ true = (eqb-eq-true_iff (0 * x / 2 ^ 64) 0).1 none_high in
+    rw (yes, is_zero) refl
+at_most_by x (suc d) small =
+    let word : (2 ^ 64 - 1) / suc d % 2 ^ 64 ≡ (2 ^ 64 - 1) / suc d =
+      mod-eq_of_lt (most_is_word (suc d)) in
+    rw word (fits_below (suc d) x (omega only) small)
+
+-- `at_most_code c` gives what `multiply_high c x == 0` means.
+pub at_most_is : (c x : ℕ) → x < 2 ^ 64
+    → bit (leb x (most_by (c % 2 ^ 64) % 2 ^ 64)) ≡ bit (eqb (c % 2 ^ 64 * x / 2 ^ 64) 0)
+at_most_is c x small = at_most_by x (c % 2 ^ 64) small
+
 -- ---- Words
 
 pub guarded_some : {R : Code → Type 0} (promoted : List Promoted) (x : Option Code)
@@ -439,6 +495,29 @@ mod _ (h : Host) (m : Module) (promoted : List Promoted) (scene : Scene) (s : St
   pub word_runs : (w : Word) → IfSome (word_code frame w) (Runs w)
   unfolding word_code value CanCompute compute
   word_runs (number n) = λ _ vs. leads_straight h m _ refl
+  word_runs (binary is_equal (binary multiply_high (number c) b) (number zero)) =
+      after_some {P = Runs b}
+        {R = Runs (binary is_equal (binary multiply_high (number c) b) (number zero))}
+        (word_code frame b) _ (word_runs b)
+        λ code pushes can vs.
+          let small : value_in scene b < 2 ^ 64 =
+            value_is_word {rights = scene.rights} {bytes = scene.bytes} scene.fits b can.0.1 in
+          leads_then h m (pushes can.0.1 vs)
+            (leads_as h m refl (ap (λ n. i64_of n ∷ vs) (at_most_is c (value_in scene b) small))
+              (leads_straight h m _ refl))
+  word_runs (binary is_equal (binary multiply_high a (number c)) (number zero)) =
+      after_some {P = Runs a}
+        {R = Runs (binary is_equal (binary multiply_high a (number c)) (number zero))}
+        (word_code frame a) _ (word_runs a)
+        λ code pushes can vs.
+          let small : value_in scene a < 2 ^ 64 =
+            value_is_word {rights = scene.rights} {bytes = scene.bytes} scene.fits a can.0.0 in
+          leads_then h m (pushes can.0.0 vs)
+            (leads_as h m refl
+              (ap (λ n. i64_of n ∷ vs)
+                (at_most_is c (value_in scene a) small
+                  ∙ ap (λ p. bit (eqb (p / 2 ^ 64) 0)) (mul_comm (c % 2 ^ 64) (value_in scene a))))
+              (leads_straight h m _ refl))
   word_runs (below offset) = λ can vs.
       let runs : execute (W.local_get frame_pointer ⨾ W.const (i64_of (offset % 2 ^ 64)) ⨾ W.binary W.i64 W.sub ⨾ done) s vs
           ≡ some (s, i64_of ((scene.frame.pointer + (2 ^ 64 - offset % 2 ^ 64)) % 2 ^ 64) ∷ vs) =

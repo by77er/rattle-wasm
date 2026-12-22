@@ -5,7 +5,7 @@
 -- local that this code may use for itself. Memory takes an address of 32 bits, so this keeps
 -- everything below 4 GiB, and a word that is an address is wrapped to its low 32 bits.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
 from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
 from Rattle.assembler.specs.Machine use byte_count
 from native.Bool use eqb, leb, ltb
@@ -114,6 +114,17 @@ binary_code is_equal = some (test_code W.eq)
 binary_code is_below = some (test_code (W.lt W.unsigned))
 binary_code is_less = some (test_code (W.lt W.signed))
 binary_code multiply_high = some (one (W.call multiply_high_function))
+
+-- The largest word that this one times keeps within a word (`RattleMini` tests whether a checked
+-- product of words overflows as `multiply_high a b == 0`; with `a` a constant, that is `b` at most
+-- this, which needs no call of the helper).
+unfoldable pub most_by : ℕ → ℕ
+most_by zero = 2 ^ 64 - 1
+most_by (suc c) = (2 ^ 64 - 1) / suc c
+
+-- With a word on the stack: 1 if it is at most `most_by c`, else 0.
+abbrev pub at_most_code : ℕ → Code
+at_most_code c = number_code (most_by (c % 2 ^ 64)) then test_code (W.le W.unsigned)
 
 -- Which half the helper for long division gives.
 abbrev pub half_kind : Half → ℕ
@@ -321,6 +332,11 @@ mod _ (frame : Frame) where
   word_code thread_pointer = some (number_code frame.thread)
   word_code (load w address) = load_code w (word_code address) (access frame.promoted address w)
   word_code (unary op a) = word_code a >> some (unary_code op)
+  -- Whether a product with a constant fits in a word: a compare instead of the helper.
+  word_code (binary is_equal (binary multiply_high (number c) b) (number zero)) =
+      word_code b >> some (at_most_code c)
+  word_code (binary is_equal (binary multiply_high a (number c)) (number zero)) =
+      word_code a >> some (at_most_code c)
   word_code (binary op a b) = word_code a >> word_code b >> binary_code op
   word_code (choose test a b) = do
     test' ← word_code test
