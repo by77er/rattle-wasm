@@ -1,0 +1,14 @@
+# load before: 3.86 5.18 5.69
+collatz	locals,wide-wasmtime	1.203	1207 1203 1173	583065367 596 
+collatz	wide-opt-wasmtime	1.207	1211 1207 1186	583065367 596 
+fib	locals,wide-wasmtime	1.533	1542 1520 1533	165580141 
+fib	wide-opt-wasmtime	1.482	1482 1492 1481	165580141 
+sieve	locals,wide-wasmtime	10.122	10122 10230 10087	15700878 
+sieve	wide-opt-wasmtime	9.976	10087 9976 9799	15700878 
+sort	locals,wide-wasmtime	5.877	5877 6036 5835	12612740189361603865 
+sort	wide-opt-wasmtime	6.144	6076 6144 6318	12612740189361603865 
+mandel	locals,wide-wasmtime	2.006	2006 2039 1995	232720983 
+mandel	wide-opt-wasmtime	0.829	823 838 829	232720983 
+trees	locals,wide-wasmtime	3.010	3057 3010 2867	26214200 
+trees	wide-opt-wasmtime	2.877	2877 2856 2908	26214200 
+# load after: 2.66 4.20 5.24
