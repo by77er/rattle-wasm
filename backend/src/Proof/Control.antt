@@ -5,7 +5,7 @@
 -- here once. `Fits` says when a WebAssembly state stands for MIR's memory and locals, and `Gives`
 -- when a returning state hands back MIR's value; the frame's proof supplies both.
 
-from Prim.Native.Nat use suc, zero, ℕ
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌
 from RattleDenotation.Denotation use
     Flow, after_block, after_iteration, aborting, and_then, exiting, normally, reserving
 from RattleDenotation.Expressions use Locals
@@ -28,8 +28,9 @@ from WasmBackend.Proof.Reaches use
 from WasmCompiler.Compile use under
 from WasmCompiler.Correct use then-done, then-then
 from native.Bool use eqb
+from native.List use get_elem?
 from std.Bool use cond, true
-from std.List use [], ◌++◌, ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -444,3 +445,33 @@ mod _ (h : Host) (m : Module) (target : Target) (Fits : Memory → Locals → St
   reserve_ok {labels} {code} {room} {kind} {inner} {next} short traps =
       abort_ok {labels = labels} {code = code} traps
         λ before locals. (before, kind, aborts-bind next (runs_out (root-node _) short))
+
+-- ---- The labels that `Bodies` gives MIR's exits
+
+-- At `depth` labels, with `exits` the depth of the label of each of MIR's exits: each is below
+-- `depth`, and `labels` counts the labels between here and it, as `br` does.
+abbrev pub Matches : (labels : ℕ → ℕ) (depth : ℕ) (exits : List ℕ) → Type 0
+Matches labels depth exits = (index target : ℕ)
+    → get_elem? exits index ≡ some target
+    → (target < depth) × (labels index ≡ depth - 1 - target)
+
+-- Inside a block or a loop.
+pub matches_under : {labels : ℕ → ℕ} {depth : ℕ} {exits : List ℕ}
+    → Matches labels depth exits → Matches (under labels) (suc depth) (depth ∷ exits)
+matches_under {labels} {depth} {exits} outer zero target is =
+    let same : depth ≡ target = ap (λ o. elim o [ | some t ↦ t | none ↦ depth ]) is in
+    (omega only same, omega only same)
+matches_under {labels} {depth} {exits} outer (suc index) target is =
+    let it = outer index target is in
+    let below : target < depth = it.0 in
+    let label : labels index ≡ depth - 1 - target = it.1 in
+    (omega only below, rw label (omega only below))
+
+-- Inside an `if`'s arm.
+pub matches_inside : {labels : ℕ → ℕ} {depth : ℕ} {exits : List ℕ}
+    → Matches labels depth exits → Matches (λ index. suc (labels index)) (suc depth) exits
+matches_inside {labels} {depth} {exits} outer index target is =
+    let it = outer index target is in
+    let below : target < depth = it.0 in
+    let label : labels index ≡ depth - 1 - target = it.1 in
+    (omega only below, rw label (omega only below))
