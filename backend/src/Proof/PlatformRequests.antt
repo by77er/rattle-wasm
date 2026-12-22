@@ -32,6 +32,13 @@ from RattleMachine.History use View, learn, same_location, set_messages
 from RattleLanguage.Bytes use from_offset, in_range, is_inside, overlap
 from RattleLanguage.Options use any
 from std.Bool use not, ◌||◌
+from RattleLanguage.Syntax use Ordering, StaticId, acquire_release, seq_cst
+from RattleMachine.World use after_seq_cst
+from RattleMachine.History use publish, view_if
+from RattleMemory.ThreadLocals use is_copy_of, own_copy
+from RattleMemory.Memory use find_block, new_block, thread_local
+from RattleLanguage.MemoryOp use map_pages, unmap_pages
+from WasmBackend.Proof.PlatformWorld use Change, added, allocated, kept_good
 from RattleMachine.World use atomic_answer, may_write, needs_a_number, perform_atomic, reads, written
 from RattleLanguage.Options use is_some
 from RattleLanguage.Value use uninit
@@ -514,3 +521,85 @@ mod _ (target : Target) (o : AtomicOp) (pointer : Pointer) (size : ℕ) (trace :
           (λ no_id. rw (no_id) refl)))
         (λ loaded. rw (loaded) refl)
         (λ loaded. rw (loaded) tt)
+
+  -- What the machine does around the atomic keeps the history good.
+  wrap : (ours : Result (AtomicAnswer o × Memory)) (machine : Result (Bytes × World))
+      (finish : Bytes → World → World)
+      → ((bytes : Bytes) (memory : Memory) (history : History) → Good memory history
+          → (later : History) × Good memory later
+            × (finish bytes (world_of memory history trace) ≡ world_of memory later trace))
+      → AtomicAgrees ours machine
+      → Agrees (λ _. trace) ours (machine >>= λ result. done (atomic_answer o result.0, finish result.0 result.1))
+  wrap (done r) _ finish keeps (bytes, later, good, answer, is) =
+      let (after, good', finished) = keeps bytes r.1 later good in
+      (after, good',
+        rw (is)
+          (ap (λ w. done (atomic_answer o bytes, w)) finished
+            ∙ ap (λ a. done (a, world_of r.1 after trace)) (sym answer)))
+  wrap undefined _ _ _ is = rw (is) refl
+  wrap impossible _ _ _ _ = tt
+
+  pub atomic_agrees : (order : Ordering) {memory : Memory} {history : History}
+      → Good memory history
+      → Agrees (λ _. trace) (atomic_alone target o pointer size memory)
+          (perform target 0 (atomic order o pointer size) 0 (world_of memory history trace))
+  atomic_agrees acquire_release good =
+      wrap _ _ (λ _ w. w) (λ _ _ history good'. (history, good', refl)) (atomic_core good)
+  atomic_agrees seq_cst {memory} {history} good =
+      rw (nothing_newer (world_of memory history trace) pointer size)
+        (wrap _ _ (λ bytes w. after_seq_cst target 0 (is_some (written target.endianness o size bytes)) w)
+          (λ bytes _ later good'.
+            (publish (view_if (is_some (written target.endianness o size bytes)) (later.views 0)) later,
+              viewed_good _ good' (λ _ seen. seen) refl refl, refl))
+          (atomic_core (learned_good (view_if (reads o) history.fenced) good)))
+
+-- ---- Thread locals and remapping
+
+copy_change : (target : Target) (id : StaticId) (size align address : ℕ) (memory : Memory)
+    (r : Pointer × Memory)
+    → own_copy target 0 id size align address memory ≡ done r
+    → Change memory (cleared none) r.1
+copy_change target id size align address memory r copied =
+    by_option (find_block (is_copy_of id 0) 0 memory)
+      (λ found is.
+        subst (Change memory (cleared none)) (ap (λ x. x.1) (done_injective (rw (is) at copied))) unchanged)
+      (λ is.
+        subst (Change memory (cleared none))
+          (ap (λ x. x.1)
+            (sym (allocated {target = target}
+              {new = new_block (thread_local id 0) (range address size) λ _. byte 0 no_provenance}
+              {align = align} (rw (is) at copied))))
+          (added _))
+
+pub local_agrees : (target : Target) (id : StaticId) (size align address : ℕ) {memory : Memory}
+    {history : History} (trace : List Event)
+    → Good memory history
+    → Agrees (λ _. trace) (own_copy target 0 id size align address memory)
+        (perform target 0 (find_thread_local id size align) address (world_of memory history trace))
+local_agrees target id size align address {memory} {history} trace good =
+    by_result (own_copy target 0 id size align address memory)
+      (λ r copied.
+        rw (copied)
+          (history,
+            kept_good good (change_keeps (copy_change target id size align address memory r copied)),
+            refl))
+      (λ copied. rw (copied) refl)
+      (λ copied. rw (copied) tt)
+
+pub remap_agrees : (target : Target) (pointer : Pointer) (size new_size : ℕ) (choice : Option ℕ)
+    {memory : Memory} {history : History} (trace : List Event)
+    → Good memory history
+    → Agrees (λ _. trace) (remap_alone target pointer size new_size choice memory)
+        (perform target 0 (remap_pages pointer size new_size) choice (world_of memory history trace))
+remap_agrees _ _ _ _ none {history = history} _ good = (history, good, refl)
+remap_agrees target pointer size new_size (some address) trace good =
+    agrees_bind _ _ _ _ (plain_agrees target (load pointer size 1) tt trace good) λ loaded _ _ good'.
+      agrees_bind _ _ _ _ (plain_agrees target (unmap_pages pointer size) tt trace good') λ _ _ _ good''.
+        agrees_bind _ _ _ _ (plain_agrees target (map_pages new_size) (some address) trace good'')
+          λ mapped _ _ good'''.
+            by_option mapped
+              (λ moved is.
+                rw (is)
+                  (agrees_bind _ _ _ _ (plain_agrees target (store moved new_size 1 loaded) tt trace good''')
+                    λ _ _ later good''''. (later, good'''', refl)))
+              (λ is. rw (is) tt)
