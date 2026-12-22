@@ -1,0 +1,483 @@
+-- The claim through Rattle's MIR optimizer: a module that the backend builds from the optimized
+-- crates keeps the claim that is verified of the crates as written.
+--
+-- Rattle's theorem of the optimizer (`RattleMirOptimizer.Proofs.Optimized.optimizing_composes`,
+-- Apache-2.0, Anthropic PBC) is about fair, endless runs: if the original is safe, so is the copy,
+-- and each behaviour that the copy allows, the original allows. A run of MIR that ends is such a
+-- behaviour: it takes its steps and then pauses, which is fair, since no thread is left to move
+-- (`explained`). So the original has a run that ends showing the same status and the same requests
+-- and replies (`back`), and what `EndsAsClaimed` says of the original's runs holds of the copy's
+-- (`carried`). A chain of the optimizer's runs carries it along (`carried_along`).
+--
+-- Rattle's x86-64 build composes the same theorem with its backend's (`Rattle.inlined.specs.
+-- Lemmas.Theorem.optimized_build`); there the executable's runs are fair already. What a run of
+-- the copy shows before it ends isn't carried: such a prefix is a fair run only once it is
+-- extended, which can't be done constructively in general (`RattleSep.Proofs.FairRuns` finds one
+-- under `¬ ¬`).
+--
+-- `IsRewritten` is the first two fields of `Rattle.inlined.specs.Optimized.AreOptimized`, with
+-- `RattleGuarantees.Crates.link` in place of `Rattle.codegen.specs.Program.program_of` (which is
+-- `link x86_64 limits linux_calls`). Rattle's `rewritten_build` (`compiler/backend/build/theory/
+-- lemmas/Joining.antt`) gives them from `Every IsRewrite runs` and `Applies limits old runs new`,
+-- which `mir_optimizer::rewrite_by` and `apply::apply` ensure of what `listing optimize` writes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌%◌
+from RattleBehavior.Behavior use
+    Behavior, Explanation, HangingCalls, IsSafe, Shows, Source, StartsIn, Status, as_loaded,
+    at_most, exited, has_aborted, has_exited, has_returned, panicked, refusals_in, status_for,
+    takes_at_most
+use RattleBehavior.Behavior as B
+from RattleBehavior.Budget use RuntimeConfig, Usage, usage
+from RattleBehavior.Proofs.Behavior use steps_to
+from RattleBehavior.Proofs.Statics use same_steps
+from RattleDenotation.Operations use Builtin, Invocation
+from RattleDenotation.Platform use Event, calls_in, map_refused, replied, requested, spawn_refused
+from RattleDenotation.Program use Program
+from RattleGuarantees.Crates use CrateCode, link
+from RattleGuarantees.Guarantee use Claim, main_call
+from RattleGuarantees.Verified use IsVerified
+from RattleIntegers.Integer use pos
+from RattleLanguage.Limits use CompilationConfig
+from RattleLanguage.Options use all
+from RattleLanguage.Syntax use
+    AbortKind, FunctionId, heap_overflow, stack_overflow, table_overflow, type_overflow, u8, user_abort
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Value use int
+from RattleLinux.SystemCalls use linux_calls
+from RattleLinuxInputs.Inputs use Inputs, linux_loader
+from RattleMachine.Fairness use IsFair, MayHang, Run, access_count, in_calls, is_runnable, missed_writes
+from RattleMachine.History use Message
+from RattleMachine.Machine use
+    MayEnd, Outcome, Starts, State, Step, Steps, aborted, first_step, halted, no_steps,
+    pauses, returned, running, schedules, stopped, trace_of, wakes_up
+from RattleMirOptimizer.BlockIds use CallsIgnoreIds
+from RattleMirOptimizer.Inlined use Functions, with_functions
+from RattleMirOptimizer.Optimized use AreDerived
+from RattleMirOptimizer.Proofs.BlockIds.Linux use linux_ignores_ids
+from RattleMirOptimizer.Proofs.Optimized use optimizing_composes
+from RattleMini.Index use Indices
+use RattleMini.Index as Ix
+from Wasm.Interpreter use Host
+from Wasm.Syntax use Module
+from WasmBackend.Loading use AreIndices, no_inputs
+from WasmBackend.Program use Layout, module_of
+from WasmBackend.Proof.Host use HostContract
+from WasmBackend.Proof.PlatformEnds use
+    EndsAs, EndsAsClaimed, EndsWithin, can_show, from_correct
+use WasmBackend.Proof.PlatformClaim as C
+use WasmBackend.Proof.PlatformLoader as L
+use WasmBackend.Proof.PlatformSafety as S
+from WasmBackend.Proof.PlatformSafety use same_parts
+from native.Bool use leb
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use Lift, ∥∥₁_elim, ∥∥₁_map, ∥∥₁_prop
+from std.Option use Option, none, some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The setting
+
+-- The platform's settings, with the inputs that the host gives: none. Only the inputs matter here.
+abbrev pub launched : RuntimeConfig
+launched = record {
+  stack_size = 0;
+  thread_overhead = 0;
+  table_space = 0;
+  uses_avx512 = false;
+  inputs = some no_inputs;
+}
+
+abbrev pub given : Program → Invocation → RuntimeConfig → Source
+given program main config = record { program = program; main = main; config = config }
+
+-- ---- A run that ends, as an endless one
+
+abbrev HasHalted : State → Type 0
+HasHalted (halted _ _) = Unit
+HasHalted (running _ _) = ⊥
+
+mod _ {program : Program} where
+  -- The states of the steps, and then the last one.
+  abbrev pub at : {a b : State} → Steps program a b → ℕ → State
+  at {a} _ zero = a
+  at {a} (no_steps _) (suc _) = a
+  at (first_step _ more) (suc time) = at more time
+
+  abbrev pub length_of : {a b : State} → Steps program a b → ℕ
+  length_of (no_steps _) = 0
+  length_of (first_step _ more) = suc (length_of more)
+
+  pub step_at : {a b : State} (steps : Steps program a b) (time : ℕ)
+      → Step program (at steps time) (at steps (suc time))
+  step_at (no_steps a) zero = pauses a
+  step_at (no_steps a) (suc _) = pauses a
+  step_at (first_step step _) zero = step
+  step_at (first_step _ more) (suc time) = step_at more time
+
+  abbrev pub run_of : {a b : State} → Steps program a b → Run program
+  run_of steps = record { state = at steps; step = step_at steps }
+
+  pub at_end : {a b : State} (steps : Steps program a b) (time : ℕ)
+      → length_of steps ≤ time → at steps time ≡ b
+  at_end (no_steps _) zero _ = refl
+  at_end (no_steps _) (suc _) _ = refl
+  at_end (first_step _ _) zero never = absurd (omega only never)
+  at_end (first_step _ more) (suc time) late = at_end more time (omega only late)
+
+  pub rest_from : {a b : State} (steps : Steps program a b) (time : ℕ)
+      → Steps program (at steps time) b
+  rest_from steps zero = steps
+  rest_from (no_steps a) (suc _) = no_steps a
+  rest_from (first_step _ more) (suc time) = rest_from more time
+
+  pub quiet_after : {a b : State} (steps : Steps program a b) (time : ℕ)
+      → length_of steps ≤ time → missed_writes (step_at steps time) ≡ []
+  unfolding step_at
+  quiet_after (no_steps _) zero _ = refl
+  quiet_after (no_steps _) (suc _) _ = refl
+  quiet_after (first_step _ _) zero never = absurd (omega only never)
+  quiet_after (first_step _ more) (suc time) late = quiet_after more time (omega only late)
+
+  -- A program that has halted stays so.
+  pub stays : {a b : State} → Steps program a b → HasHalted a → a ≡ b
+  stays (no_steps _) _ = refl
+  stays (first_step (pauses _) more) it = stays more it
+  stays (first_step (schedules _ _ _ _ _ _ _) _) never = absurd never
+  stays (first_step (wakes_up _ _ _ _) _) never = absurd never
+
+  -- Once it has halted, no thread can move, and no write is passed over.
+  pub ends_fairly : {a : State} {outcome : Outcome} {trace : List Event}
+      (steps : Steps program a (halted outcome trace)) (may_hang : MayHang)
+      → IsFair may_hang (run_of steps)
+  ends_fairly steps may_hang = record {
+    to_threads = λ id now.
+        let ended = at_end steps (now + length_of steps) (omega) in
+        (now + length_of steps, omega,
+          λ runnable. absurd (false≢true
+            (subst (λ s. is_runnable may_hang s id ≡ true) ended runnable)));
+    to_writes = λ now. (length_of steps, λ time late.
+        subst
+          (λ (missed : List Message).
+            all (λ (write : Message). leb (access_count (at steps now)) write.access) missed ≡ true)
+          (sym (quiet_after steps time late))
+          refl);
+  }
+
+-- ---- What it looks like
+
+cond_at_most : (b : Bool) → cond b 1 0 ≤ 1
+cond_at_most true = omega
+cond_at_most false = omega
+
+one_fewer : (has_size counts : ℕ → Bool) (event : Event)
+    → refusals_in has_size counts [ event ] ≤ refusals_in has_size (λ _. true) [ event ]
+one_fewer _ _ (requested _ _) = omega
+one_fewer _ _ (replied _ _) = omega
+one_fewer _ _ (map_refused _) = omega
+one_fewer _ counts (spawn_refused asked) = omega only (cond_at_most (counts asked))
+
+-- Counting every refused spawn counts the most.
+fewer : (has_size counts : ℕ → Bool) (events : List Event)
+    → refusals_in has_size counts events ≤ refusals_in has_size (λ _. true) events
+fewer _ _ [] = omega
+fewer has_size counts (first ∷ rest) =
+    omega only (fewer has_size counts rest, one_fewer has_size counts first)
+
+asks_self : (config : RuntimeConfig) (state : State) (used : Usage) → B.MayAsk config state used used
+asks_self _ (running _ _) _ = λ _. omega
+asks_self _ (halted _ _) _ = tt
+
+mod _ (config : RuntimeConfig) {program : Program} {a : State} {outcome : Outcome}
+    {trace : List Event} (steps : Steps program a (halted outcome trace)) (status : Status)
+    (shown : List Event) where
+  abbrev pub status_at : State → Status
+  status_at (running _ _) = B.running
+  status_at (halted _ _) = status
+
+  abbrev pub shown_at : State → List Event
+  shown_at (running _ world) = calls_in world.trace
+  shown_at (halted _ _) = shown
+
+  -- What the run shows: it runs, and then it shows `status` and `shown`.
+  abbrev pub behavior : Behavior
+  behavior time = record {
+    status = status_at (at steps time);
+    trace = shown_at (at steps time);
+    ledger = record {
+      asked = usage config (run_of steps) time;
+      refused_maps = λ has_size. refusals_in has_size (λ _. true) (trace_of (at steps time));
+      refused_threads = 0;
+    };
+  }
+
+  shows_at : (state : State) → Steps program state (halted outcome trace)
+      → Shows (halted outcome trace) status shown
+      → Shows state (status_at state) (shown_at state)
+  shows_at (running _ _) _ _ = Shows.is_running
+  shows_at (halted _ _) rest last = subst (λ s. Shows s status shown) (sym (stays rest tt)) last
+
+  pub explained : (main : Invocation) (may_hang : HangingCalls)
+      → StartsIn (given program main config) a
+      → Shows (halted outcome trace) status shown
+      → Explanation (given program main config) may_hang behavior
+  explained main may_hang starts last = record {
+    run = run_of steps;
+    starts = starts;
+    is_fair = ends_fairly steps (in_calls may_hang);
+    clock = λ time. time;
+    never_goes_back = λ time. omega;
+    never_stops = λ target. (target, omega);
+    explains = λ time. (
+        shows_at (at steps time) (rest_from steps time) last,
+        asks_self config (at steps time) (usage config (run_of steps) time),
+        λ has_size. fewer has_size (λ _. false) (trace_of (at steps time)),
+        λ most. omega only (fewer (at_most most) (takes_at_most config most) (trace_of (at steps time))));
+  }
+
+-- ---- Statuses
+
+abbrev IsDone : Status → Type 0
+IsDone B.running = ⊥
+IsDone B.deadlocked = ⊥
+IsDone _ = Unit
+
+done_of : {outcome : Outcome} {trace shown : List Event} {status : Status}
+    → Shows (halted outcome trace) status shown → IsDone status
+done_of (has_aborted {kind = user_abort}) = tt
+done_of (has_aborted {kind = stack_overflow}) = tt
+done_of (has_aborted {kind = heap_overflow}) = tt
+done_of (has_aborted {kind = type_overflow}) = tt
+done_of (has_aborted {kind = table_overflow}) = tt
+done_of has_returned = tt
+done_of (has_exited _ _ _ _) = tt
+done_of (Shows.is_deadlocked never) = absurd never
+
+halted_of : {state : State} {status : Status} {shown : List Event}
+    → Shows state status shown → IsDone status
+    → (outcome : Outcome) × (trace : List Event) × (state ≡ halted outcome trace)
+halted_of Shows.is_running never = absurd never
+halted_of (Shows.is_deadlocked _) never = absurd never
+halted_of (has_aborted {kind} {trace}) _ = (aborted kind, trace, refl)
+halted_of (has_returned {code} {trace}) _ = (returned (int u8 (pos code)), trace, refl)
+halted_of (has_exited trace id last _) _ = (stopped, trace ++ [ requested id last ], refl)
+
+only_user : (kind : AbortKind) → status_for kind ≡ panicked → kind ≡ user_abort
+only_user user_abort _ = refl
+only_user stack_overflow never = absurd (cc only never)
+only_user heap_overflow never = absurd (cc only never)
+only_user type_overflow never = absurd (cc only never)
+only_user table_overflow never = absurd (cc only never)
+
+panicked_end : {state : State} {status : Status} {shown : List Event}
+    → Shows state status shown → status ≡ panicked
+    → (trace : List Event) × (state ≡ halted (aborted user_abort) trace)
+panicked_end (has_aborted {kind} {trace}) panics =
+    (trace, λ i. halted (aborted (only_user kind panics i)) trace)
+panicked_end Shows.is_running never = absurd (cc only never)
+panicked_end (Shows.is_deadlocked _) never = absurd (cc only never)
+panicked_end has_returned never = absurd (cc only never)
+panicked_end (has_exited _ _ _ _) never = absurd (cc only never)
+
+-- ---- What the claim says of a status
+
+abbrev Verdict {κ μ} : Claim {κ, μ} → Status → List Event → Type μ
+Verdict claim status shown =
+    (status ≡ panicked → Lift {0, μ} (claim.may_panic ≡ true))
+    × ((code : ℕ) → status ≡ exited code → (code < 256) × claim.ensures code shown)
+
+aborted_verdict {κ μ} : (claim : Claim {κ, μ}) (kind : AbortKind) (trace : List Event)
+    → EndsAs claim (aborted kind) trace → Verdict claim (status_for kind) (calls_in trace)
+aborted_verdict _ user_abort _ it = (λ _. it, λ _ never. absurd (cc only never))
+aborted_verdict _ stack_overflow _ _ = (λ never. absurd (cc only never), λ _ never. absurd (cc only never))
+aborted_verdict _ heap_overflow _ _ = (λ never. absurd (cc only never), λ _ never. absurd (cc only never))
+aborted_verdict _ type_overflow _ _ = (λ never. absurd (cc only never), λ _ never. absurd (cc only never))
+aborted_verdict _ table_overflow _ _ = (λ never. absurd (cc only never), λ _ never. absurd (cc only never))
+
+verdict_of {κ μ} : (claim : Claim {κ, μ}) {outcome : Outcome} {trace : List Event}
+    {status : Status} {shown : List Event}
+    → Shows (halted outcome trace) status shown → EndsAs claim outcome trace
+    → Verdict claim status shown
+verdict_of claim (has_aborted {kind} {trace}) it = aborted_verdict claim kind trace it
+verdict_of claim (has_returned {code} {trace}) (status, small, is_value, ensures) =
+    let same : status ≡ code = grind_qf only is_value in
+    (λ never. absurd (cc only never),
+      λ code' exits.
+        let is_code : status ≡ code' = same ∙ grind_qf only exits in
+        (omega only (small, is_code), subst (λ c. claim.ensures c (calls_in trace)) is_code ensures))
+verdict_of claim (has_exited {code} trace id last has_code) (earlier, last', status, same, exit, ensures) =
+    let (same_earlier, same_last) = same_parts earlier trace last' (requested id last) same in
+    let same_status : status % 256 ≡ code % 256 =
+      grind_qf only (exit.is_it ∙ same_last, has_code, exit.arguments) in
+    (λ never. absurd (cc only never),
+      λ code' exits.
+        let is_code : status % 256 ≡ code' = same_status ∙ grind_qf only exits in
+        (omega only (is_code),
+          subst (λ c. claim.ensures c (calls_in trace)) is_code
+            (subst (λ t. claim.ensures (status % 256) (calls_in t)) same_earlier ensures)))
+verdict_of _ (Shows.is_deadlocked never) _ = absurd never
+
+aborted_from {κ μ} : (claim : Claim {κ, μ}) (kind : AbortKind) (trace : List Event)
+    → (status_for kind ≡ panicked → Lift {0, μ} (claim.may_panic ≡ true))
+    → EndsAs claim (aborted kind) trace
+aborted_from _ user_abort _ panics = panics refl
+aborted_from _ stack_overflow _ _ = tt
+aborted_from _ heap_overflow _ _ = tt
+aborted_from _ type_overflow _ _ = tt
+aborted_from _ table_overflow _ _ = tt
+
+from_verdict {κ μ} : (claim : Claim {κ, μ}) {outcome : Outcome} {trace : List Event}
+    {status : Status} {shown : List Event}
+    → Shows (halted outcome trace) status shown → Verdict claim status shown
+    → EndsAs claim outcome trace
+from_verdict claim (has_aborted {kind} {trace}) verdict = aborted_from claim kind trace verdict.0
+from_verdict claim (has_returned {code} {trace}) verdict =
+    let (small, ensures) = verdict.1 code refl in (code, small, refl, ensures)
+from_verdict claim (has_exited {code} trace id last has_code) verdict =
+    let (_, ensures) = verdict.1 (code % 256) refl in
+    (trace, requested id last, code, refl,
+      record { thread = id; request = last; is_it = refl; arguments = has_code }, ensures)
+from_verdict _ (Shows.is_deadlocked never) _ = absurd never
+
+-- ---- One run of the optimizer
+
+mod _ {κ μ} (old : Program) (functions : Functions) (main : FunctionId) {claim : Claim {κ, μ}}
+    (passes : AreDerived old functions) (ignores : CallsIgnoreIds old.system_calls)
+    (before : EndsAsClaimed (as_loaded launched old) main claim) where
+  abbrev new : Program
+  new = with_functions old functions
+
+  safe_before : IsSafe (given old (main_call main) launched)
+  safe_before outcome trace (first, starts, steps) =
+      ∥∥₁_map
+        (before.ends_well outcome trace
+          (first, starts, same_steps old (as_loaded launched old).statics steps))
+        (can_show claim outcome trace)
+
+  -- What a run of the copy that ends shows, a run of the original that ends shows too.
+  pub back : {outcome : Outcome} {trace : List Event} {status : Status} {shown : List Event}
+      → MayEnd (as_loaded launched new) (main_call main) outcome trace
+      → Shows (halted outcome trace) status shown
+      → ∥ ((ended : Outcome) × (seen : List Event) × Shows (halted ended seen) status shown
+          × MayEnd (as_loaded launched old) (main_call main) ended seen) ∥₁
+  back {outcome} {trace} {status} {shown} (first, starts, steps) last =
+      let unloaded : Steps new first (halted outcome trace) =
+        same_steps (as_loaded launched new) new.statics steps in
+      let why = explained launched unloaded status shown (main_call main) (λ _ _. false) starts last in
+      let allowed =
+        (optimizing_composes launched old functions (main_call main) passes (λ _. refl) ignores
+          safe_before).1 (λ _ _. false) (behavior launched unloaded status shown) ∣ why ∣₁ in
+      ∥∥₁_map allowed λ was.
+        let k = length_of unloaded in
+        let ended = at_end unloaded k (omega) in
+        let shows : Shows (was.run.state (was.clock k)) status shown =
+          subst
+            (λ s. Shows (was.run.state (was.clock k))
+              (status_at launched unloaded status shown s) (shown_at launched unloaded status shown s))
+            ended (was.explains k).0 in
+        let (outcome', trace', is_halted) = halted_of shows (done_of last) in
+        (outcome', trace', subst (λ s. Shows s status shown) is_halted shows,
+          (was.run.state 0, was.starts,
+            subst (Steps (as_loaded launched old) (was.run.state 0)) is_halted
+              (same_steps old (as_loaded launched old).statics (steps_to was.run (was.clock k)))))
+
+  limit : (limit : Option (Builtin → Type 0))
+      → EndsWithin (as_loaded launched old) (main_call main) limit
+      → EndsWithin (as_loaded launched new) (main_call main) limit
+  limit none _ = tt
+  limit (some _) within = λ may passes.
+      let was = within may passes in
+      record {
+        requests = λ ends last.
+            ∥∥₁_elim (back ends last) ∥∥₁_prop λ (_, _, shows, ended). was.requests ended shows;
+        panics = λ trace ends.
+            ∥∥₁_elim (back ends has_aborted) ∥∥₁_prop λ (_, _, shows, ended).
+              let (trace', is_panic) = panicked_end shows refl in
+              let (first, starts, steps) = ended in
+              was.panics trace' (first, starts, subst (Steps _ first) is_panic steps);
+      }
+
+  -- What the claim needs of the original's runs that end holds of the copy's.
+  pub carried : EndsAsClaimed (as_loaded launched new) main claim
+  carried = record {
+    ends_well = λ outcome trace ends.
+        let (first, starts, steps) = ends in
+        let unloaded : Steps new first (halted outcome trace) =
+          same_steps (as_loaded launched new) new.statics steps in
+        let safe = (optimizing_composes launched old functions (main_call main) passes (λ _. refl)
+          ignores safe_before).0 in
+        ∥∥₁_elim (safe outcome trace (first, starts, unloaded)) ∥∥₁_prop λ (_, _, last).
+          ∥∥₁_elim (back ends last) ∥∥₁_prop λ (ended, seen, shows, ended_so).
+            ∥∥₁_map (before.ends_well ended seen ended_so) λ it.
+              from_verdict claim last (verdict_of claim shows it);
+    always = λ ends last.
+        ∥∥₁_elim (back ends last) ∥∥₁_prop λ (_, _, shows, ended). before.always ended shows;
+    keeps_limit = limit claim.limit before.keeps_limit;
+  }
+
+-- ---- Runs of the optimizer
+
+-- One run (`AreOptimized`'s `same_rest` and `passes`).
+pub record IsRewritten (old new : Program) : Type 0 where
+  pub same_rest : new ≡ with_functions old new.functions
+  pub passes : AreDerived old new.functions
+
+-- Any number of runs, one after another.
+pub data AreRewritten : Program → Program → Type 0 where
+  as_written : (it : Program) → AreRewritten it it
+  rewritten : {old middle new : Program}
+      → IsRewritten old middle → AreRewritten middle new → AreRewritten old new
+
+pub carried_along {κ μ} : {old new : Program} {main : FunctionId} {claim : Claim {κ, μ}}
+    → AreRewritten old new
+    → CallsIgnoreIds old.system_calls
+    → EndsAsClaimed (as_loaded launched old) main claim
+    → EndsAsClaimed (as_loaded launched new) main claim
+carried_along (as_written _) _ it = it
+carried_along {old} {main = main} {claim = claim} (rewritten {middle = middle} one rest) ignores it =
+    let here =
+      subst (λ p. EndsAsClaimed (as_loaded launched p) main claim) (sym one.same_rest)
+        (carried old middle.functions main one.passes ignores it) in
+    carried_along rest (subst (λ (p : Program). CallsIgnoreIds p.system_calls) (sym one.same_rest) ignores)
+      here
+
+-- The copy starts where the original does: the optimizer changes only functions.
+pub starts_back : {old new : Program} {main : Invocation} {first : State}
+    → AreRewritten old new
+    → Starts (as_loaded launched new) main first
+    → Starts (as_loaded launched old) main first
+starts_back (as_written _) it = it
+starts_back {main = main} {first = first} (rewritten {old = old} {middle = middle} one rest) it =
+    subst (λ p. Starts (as_loaded launched p) main first) one.same_rest (starts_back rest it)
+
+-- ---- The claim
+
+-- A module that the backend builds from optimized crates keeps the claim that is verified of the
+-- crates as written, for no inputs, with any host that keeps the contract: each run of its entry
+-- ends showing a status and a trace that keep the claim, or runs out of fuel. The optimized
+-- crates link to the program that runs of Rattle's MIR optimizer make of the original's
+-- (`AreRewritten`), and the build's indices are theirs (`AreIndices`, which the build checks).
+pub module_meets_claim_optimized {κ μ} :
+    {limits : CompilationConfig} {old new : List CrateCode} {it : Indices} {main : FunctionId}
+    {claim : Inputs → Claim {κ, μ}}
+    → IsVerified x86_64 limits linux_calls linux_loader old main claim
+    → AreRewritten (link x86_64 limits linux_calls old) (link x86_64 limits linux_calls new)
+    → (layout : Layout) (m : Module) (is_module : module_of (Ix.source_of limits it main) layout ≡ some m)
+    → AreIndices limits new it main layout.statics
+    → (h : Host) → HostContract h (S.setting (Ix.source_of limits it main) layout m is_module h refl)
+    → (fuel : ℕ)
+    → C.WasmKeeps (Ix.source_of limits it main) layout m is_module h refl (claim no_inputs)
+        (S.runs (Ix.source_of limits it main) layout m is_module h refl fuel)
+module_meets_claim_optimized {limits = limits} {old = old} {new = new} {it = it} {main = main}
+      {claim = claim} verified runs layout m is_module are h =
+    let (first, starts) = (L.starts_here limits new it main layout m is_module h are).starts in
+    let correct =
+      verified.correct.given no_inputs (record {
+        is_given = L.no_inputs_given;
+        starts = (first, starts_back runs starts);
+      }) in
+    let carried_here =
+      carried_along runs linux_ignores_ids (from_correct correct) in
+    C.wasm_keeps_claim (Ix.source_of limits it main) layout m is_module h refl
+      (subst (λ (p : Program). EndsAsClaimed p main (claim no_inputs))
+        (sym (L.setting_is_linked limits new it main layout m is_module h are))
+        carried_here)

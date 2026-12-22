@@ -81,5 +81,6 @@ pub mod PlatformEnds
 pub mod PlatformSafety
 pub mod PlatformLoader
 pub mod PlatformClaim
+pub mod PlatformOptimized
 pub mod Whole
 pub mod Theorem
