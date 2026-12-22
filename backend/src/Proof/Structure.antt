@@ -181,7 +181,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
             (λ locals. Den.run_statement this.context (local_types this.f) statement locals) command
     -- The assignments that have code of their own.
     -- The specials and calls are proved with no promoted home: with some, their code is `around`
-    -- them (`by_around`). The storage has code only with no promoted home.
+    -- them (`by_around`). The storage is proved with the promoted homes.
     pub specials : (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (rvalue : Rvalue) (code : Code)
         → B.special (cframeQ []) stack_limit this.context this.plan t to rvalue ≡ some code
         → Follows h wasm platform answers (FitsQ [] scope) (Gives scope) limit labels
@@ -189,7 +189,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
     pub calls : (to : ℕ) (name : FunctionRef) (arguments : List Operand) → ProvesQ [] (call to name arguments)
     pub returns : (a : Operand) → Proves (return a)
     pub storage : (pointer : ℕ) (ty : Ty) (body : Body)
-        → ProvesBodyQ [] body → ProvesQ [] (with_storage pointer ty body)
+        → ProvesBody body → Proves (with_storage pointer ty body)
     -- The hosts that stop the program: the call traps, or gives back and `unreachable` traps.
     pub ends : (kind : AbortKind) (rest : Code) (fuel : ℕ) (s : State) (vs : Stack)
         → Spends s (run h wasm fuel s vs (stopping_code (trap_host kind) then rest))
@@ -397,24 +397,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   abbrev cfQ : List Promoted → WasmBackend.Words.Frame
   cfQ promoted = code_frame_in promoted (the_frame this)
 
-  storage_empty : (pointer : ℕ) (ty : Ty) (body : Body) (promoted : List Promoted)
-      (top depth : ℕ) (exits : List ℕ) (code : Code)
-      → run_statement (cfQ promoted) stack_limit this.context this.plan t result (with_storage pointer ty body) top depth exits
-          ≡ some code
-      → promoted ≡ []
-  unfolding run_statement
-  storage_empty pointer ty body promoted _ _ _ _ found = guarded_empty promoted found
-
   storage_case : (pointer : ℕ) (ty : Ty) (body : Body) → PB body → P (with_storage pointer ty body)
-  storage_case pointer ty body inner scope top depth exits labels code matches at_top found =
-      subst (λ promoted. PBQ promoted body
-          → run_statement (cfQ promoted) stack_limit this.context this.plan t result (with_storage pointer ty body) top depth
-              exits ≡ some code
-          → FQ promoted scope labels
-              (λ locals. Den.run_statement this.context (local_types this.f) (with_storage pointer ty body) locals) code)
-        (sym (storage_empty pointer ty body this.promoted top depth exits code found))
-        (λ inner' found'. leaves.storage pointer ty body inner' scope top depth exits labels code matches at_top found')
-        inner found
+  storage_case pointer ty body inner = leaves.storage pointer ty body inner
 
   abbrev F : Scope this → (ℕ → ℕ) → (Locals → Computation) → Code → Type 0
   F scope = Follows h wasm platform answers (Fits h wasm platform answers this touched t Gives limit stack_limit result scope) (Gives scope) limit

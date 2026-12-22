@@ -671,7 +671,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
                     stack_limit c.result same_result;
                 storage = λ pointer ty body.
                     storage_ok h wasm platform (answers (suc depth)) this touched t helps (suc depth)
-                      stack_limit c.result target_is pointer ty body;
+                      stack_limit c.result target_is this.promoted this.promoted_valid pointer ty body;
                 ends = stops;
               } in
               rw (c.body_is, then-then (fill_code c.promoted) c.inner_code (one W.unreachable)) (

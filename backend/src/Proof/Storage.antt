@@ -80,7 +80,10 @@ from WasmBackend.Proof.Statements use from_some
 from WasmBackend.Proof.Steps use gives_word
 from WasmBackend.Proof.Structure use ProvesQ, ProvesBodyQ, cframeQ
 from WasmBackend.Proof.WordCode use Helps, Shows, code_frame
-from WasmBackend.Words use command_code
+from WasmBackend.Words use Promoted, command_code, valid
+from WasmBackend.Proof.Promoting use DoesIn, commands_run_in, held_kept_in
+from WasmBackend.Proof.WordCode use ShowsIn, View, code_frame_in, held_in, shows_in, view_in
+from WasmBackend.Proof.Frame use StandsP
 from WasmCompiler.Correct use then-then
 from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, length
@@ -266,6 +269,43 @@ mod _ {this : Activation} where
       has_bytes = λ a r. it.has_bytes a (widen a r);
     }
 
+  -- And so with promoted homes.
+  pub views_within : {promoted : List Promoted} {hp later : Heap} {bytes : ℕ → ℕ}
+      {are are' : (address : ℕ) → bytes address < 256} {s : State}
+      → ((a : ℕ) → is_readable_in this.setting later.memory a ≡ true
+          → is_readable_in this.setting hp.memory a ≡ true)
+      → View promoted (scene_of this hp bytes are) s → View promoted (scene_of this later bytes are') s
+  views_within {promoted} {hp} {later} fewer it =
+    let local = this.has_tables.in_locals in
+    let widen : (a : ℕ) → (is_readable_in this.setting later.memory a || local a) ≡ true
+          → (is_readable_in this.setting hp.memory a || local a) ≡ true =
+      λ a r. by_test (local a) (λ yes. grind_qf only yes)
+        λ no. grind_qf only (fewer a (grind_qf only (r, no))) in
+    record {
+      pointer = it.pointer;
+      small = it.small;
+      readable = λ a r. it.readable a (widen a r);
+      writable = λ a w.
+          it.readable a (widen a (by_test (local a) (λ yes. grind_qf only yes)
+            λ not_local.
+              by_test (any (λ (b : Block). has_byte a b && b.writable) later.memory)
+                (λ yes. grind_qf only (writable_readable later.memory a yes))
+                λ no. grind_qf only (w, no, not_local)));
+      has_bytes = λ a r.
+          let wide : (is_readable_in this.setting hp.memory a || local a) ≡ true = widen a (grind_qf only r) in
+          it.has_bytes a (grind_qf only (r, wide));
+    }
+
+  pub shows_within_in : {promoted : List Promoted} {hp later : Heap} {bytes : ℕ → ℕ}
+      {are are' : (address : ℕ) → bytes address < 256} {s : State}
+      → ((a : ℕ) → is_readable_in this.setting later.memory a ≡ true
+          → is_readable_in this.setting hp.memory a ≡ true)
+      → ShowsIn promoted (scene_of this hp bytes are) s → ShowsIn promoted (scene_of this later bytes are') s
+  shows_within_in {promoted} {hp} {later} {s = s} fewer it =
+      shows_in promoted {s = s}
+        (views_within {promoted = promoted} {hp = hp} {later = later} fewer (view_in promoted it))
+        (held_kept_in promoted refl refl (held_in promoted it))
+
   pub shown_within : {memory later : Memory} {bytes : ℕ → ℕ} {store : _}
       → ((a : ℕ) → is_readable_in this.setting later a ≡ true
           → is_readable_in this.setting memory a ≡ true)
@@ -304,12 +344,13 @@ moved_result {this} grows false it = holds_later {this = this} grows it
 
 mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation)
     (touched : List History.Access) (t : ℕ) (helps : Helps h wasm) (limit stack_limit : ℕ)
-    (result : Concrete) (is_x86 : platform.target ≡ x86_64) where
+    (result : Concrete) (is_x86 : platform.target ≡ x86_64) (promoted : List Promoted)
+    (promoted_valid : valid promoted ≡ true) where
   abbrev target : Target
   target = platform.target
 
   abbrev Fits : Scope this → Memory → Locals → State → Type 0
-  Fits scope = Stands this scope touched t
+  Fits scope = StandsP this promoted scope touched t
 
   abbrev ThenIn : Scope this → (ℕ → ℕ) → Now → Computation → Stack → Code → Outcome → Type 0
   ThenIn scope = After h wasm platform answers (Fits scope) (Gives this result scope) limit
@@ -425,7 +466,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                   λ _ _ _. refl;
           };
           seen = st.seen;
-          shows = shows_within {this = this} {hp = record { memory = m2; touched = st.seen }}
+          shows = shows_within_in {this = this} {promoted = promoted} {hp = record { memory = m2; touched = st.seen }}
               {later = record { memory = m3; touched = st.seen }} (readable_before this.setting shrinks)
               st.shows;
           room = st.room;
@@ -490,13 +531,13 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   -- in a scope that has the block; MIR allocates it there, writes the local, runs the body and frees
   -- it.
   pub storage_ok : (pointer : ℕ) (ty : Ty) (body : Body)
-      → ProvesBodyQ h wasm platform answers this touched t (Gives this result) limit stack_limit result []
+      → ProvesBodyQ h wasm platform answers this touched t (Gives this result) limit stack_limit result promoted
           body
-      → ProvesQ h wasm platform answers this touched t (Gives this result) limit stack_limit result []
+      → ProvesQ h wasm platform answers this touched t (Gives this result) limit stack_limit result promoted
           (with_storage pointer ty body)
   unfolding run_statement B.begin_storage
   storage_ok pointer ty body body_ok scope top depth exits labels code matches at_top found =
-      let c = cframeQ h wasm platform answers this touched t (Gives this result) limit stack_limit result [] in
+      let c = cframeQ h wasm platform answers this touched t (Gives this result) limit stack_limit result promoted in
       let declarations = this.context.declarations in
       let (begun, is_begun, r1) =
         bind_found (B.begin_storage c stack_limit this.context this.plan t pointer ty top) _ found in
@@ -676,13 +717,14 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                 is_owed now pointer home command (ptr the_pointer) changed is_home written writes in
               let rights = WasmBackend.Proof.Frame.rights_in this hp in
               let does_c =
-                from_some {P = WasmBackend.Proof.Commands.Does h wasm (the_frame this) this.fits rights helps command t}
-                  (command_code (code_frame (the_frame this)) t command) is_command
-                  (command_runs h wasm (the_frame this) this.fits rights helps t command) in
+                from_some {P = DoesIn h wasm (the_frame this) this.fits rights helps promoted command t}
+                  (command_code (code_frame_in promoted (the_frame this)) t command) is_command
+                  (commands_run_in h wasm (the_frame this) this.fits rights helps promoted promoted_valid t command) in
               let did =
                 does_c st.bytes st.well_formed.has_bytes owed.can_run s
-                  (shows_within {this = this} {hp = record { memory = before; touched = st.seen }}
-                    {later = hp} fewer st.shows)
+                  (views_within {this = this} {promoted = promoted} {hp = record { memory = before; touched = st.seen }}
+                    {later = hp} fewer (view_in promoted st.shows))
+                  (held_kept_in promoted refl refl (held_in promoted st.shows))
                   st.room vs in
               elim (did.leads.goes (inner_code then rest) fuel) [
                 | inl ran_out ↦
@@ -696,7 +738,15 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                       well_formed = owed.well_formed;
                       frame = owed.gives;
                       seen = st.seen;
-                      shows = reshow h wasm (the_frame this) this.fits rights helps did.shows;
+                      shows = shows_in promoted {s = did.state}
+                        (record {
+                          pointer = did.view.pointer;
+                          small = did.view.small;
+                          readable = did.view.readable;
+                          writable = did.view.writable;
+                          has_bytes = did.view.has_bytes;
+                        })
+                        (held_kept_in promoted refl refl did.held);
                       room = did.room;
                     } in
                     subst (λ o. ThenIn inner labels (now_of m1 here.trace) (Den.run_body this.context (local_types this.f) body changed) vs rest o)

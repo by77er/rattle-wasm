@@ -472,7 +472,7 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       run_statement _ (call to name arguments) top _ _ =
           around frame.promoted temporary
             (call_statement to name arguments top)
-      run_statement result (with_storage pointer ty body) top depth exits = guarded frame.promoted do
+      run_statement result (with_storage pointer ty body) top depth exits = do
         begun ← begin_storage pointer ty top
         rest ← run_body result body begun.1 depth exits
         some (begun.0 then rest)
