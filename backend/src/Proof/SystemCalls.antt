@@ -42,7 +42,31 @@ from native.Bool use eqb, leb
 from std.Path use fun_ext
 from RattleFunction.Proofs.Blocks use PointsInto
 from RattleDenotation.Platform use Buffer
-from WasmBackend.Proof.Host use fits_in, written_in
+from WasmBackend.Proof.Host use HasBytesOf, HostContract, fits_in, written_in
+from RattleDenotation.Context use has_type
+from RattleDenotation.Intrinsics use intrinsic_action
+from RattleDenotation.Denotation use finish_with, normally, run_action, write
+use RattleDenotation.Denotation as Den
+from RattleDenotation.Expressions use update
+use RattleDenotation.Expressions as Meaning
+use RattleLanguage.Syntax as Syn
+from RattleLanguage.Syntax use local_types
+from RattleTrees.Proofs.Tree use bind-pure, node-bind, pure-bind, root-node
+from RattleTrees.Tree use pure, ◌>>=◌
+from RattleLanguage.Target use Target
+from Wasm.Interpreter use Reply
+from Wasm.Step use Store, answered, is_reply
+from WasmBackend.Bodies use all_passed, host_type, host_types, keep, calls_system
+from WasmBackend.Proof.Control use returns
+from WasmBackend.Proof.Moves use At, along, arrives, faulting, if_found, if_passes, no_action, reached, regrouped, unless_fault
+from WasmBackend.Proof.HostCalls use HostExit, host_returns_sized, leads_host
+from WasmBackend.Proof.Reaches use Trace, call_misuses, exits_program
+from WasmBackend.Proof.Returning use shown_of
+from WasmBackend.Proof.Convention use Shown
+from WasmBackend.Proof.Frame use is_readable_in
+from Wasm.Memory use page_size
+from RattleMiniProof.Objects.Typing use is_of_type, size_of_value
+from WasmBackend.Proof.Homes use home_facts
 from WasmCompiler.Correct use then-then
 use Wasm.Syntax as W
 from Wasm.Syntax use FunctionType, function_in, host, ◌then◌, ◌⨾◌
@@ -920,3 +944,127 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
       hands_back (replies {junk = junk} {received = received} is row started goes filled fit allowed it) gives e
   after_reply {junk = junk} {received = received} is row started goes filled fit allowed (strays it gives) =
       strays (replies {junk = junk} {received = received} is row started goes filled fit allowed it) gives
+
+-- ## The system call
+
+mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation)
+    (scope : Scope this) (touched : List History.Access) (t : ℕ) (helps : Helps h wasm)
+    (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) (stack_limit : ℕ)
+    (is_x86 : platform.target ≡ x86_64)
+    (same_calls : platform.system_calls ≡ this.setting.program.system_calls)
+    (contract : HostContract h this.setting)
+    (imports : wasm.imports ≡ host_types)
+    (max_pages : wasm.max_pages ≡ 65536) where
+  abbrev target : Target
+  target = platform.target
+
+  abbrev sf : CodeFrame
+  sf = code_frame (the_frame this)
+
+  abbrev Then_ : (labels : ℕ → ℕ) → Now → Computation → Stack → Code → Outcome → Type 0
+  Then_ = After h wasm platform answers (Stands this scope touched t) Gives limit
+
+  abbrev Statement_of : Syn.Local → Syn.Rvalue → Locals → Computation
+  Statement_of to rvalue locals =
+      Den.run_statement this.context (local_types this.f) (Syn.assign to rvalue) locals
+
+  abbrev k_of : Locals → Syn.Local → Value → Computation
+  k_of locals to v = finish_with this.context (local_types this.f) locals to v >>= λ flow. pure flow
+
+  -- Where MIR's moves end: `P` of its memory, and `to` given `value`. (As `Maps.EndGoal`.)
+  abbrev EndGoal : (Memory → Type 0) → Locals → Syn.Local → Value → Memory → Computation → Type 0
+  EndGoal P locals to value m' t' =
+      P m' × (changed : Locals) × (t' ≡ pure (normally changed))
+      × (ty : Syn.Ty) × (get_elem? (local_types this.f) to ≡ some ty)
+      × (has_type this.context value ty ≡ true) × (update locals to value ≡ changed)
+
+  ending : {P : Memory → Type 0} (m : Memory) (locals : Locals) (to : Syn.Local) (value : Value)
+      → P m
+      → At target (EndGoal P locals to value) m (k_of locals to value)
+  ending m locals to value holds = unless_fault target _ λ flow found.
+      let (changed, written, same) =
+        bind_found (write this.context (local_types this.f) locals to value) _ found in
+      let (ty, listed, kept) = bind_found (get_elem? (local_types this.f) to) _ written in
+      let (typed, same2) = only_if_found (has_type this.context value ty) (update locals to value) kept in
+      arrives (holds, changed, ap pure (sym (some-injective _ _ same)), ty, listed, typed, same2)
+
+  -- The code ends where MIR's moves do. (As `Maps.landing`.)
+  landing : {m' : Memory} {trace' : Trace} {changed : Locals} {s s' : State} {vs : Stack}
+      {tree : Computation} (labels : ℕ → ℕ) (rest : Code) (fuel : ℕ) (within : fuel ≤ limit) (code : Code)
+      → tree ≡ pure (normally changed)
+      → Leads h wasm s vs code s' vs
+      → Stands this scope touched t m' changed s'
+      → Then_ labels (now_of m' trace') tree vs rest (run h wasm fuel s vs (code then rest))
+  landing {m'} {trace'} {changed} {s} {s'} {vs} labels rest fuel within code same_t leads st' =
+      subst (λ tr. Then_ labels (now_of m' trace') tr vs rest (run h wasm fuel s vs (code then rest)))
+        (sym same_t)
+        (elim (leads.goes rest fuel) [
+          | inl ran_out ↦ spent ran_out
+          | inr (more, more_le, is) ↦
+              goes_on {fuel = more}
+                (returns h wasm platform answers (Stands this scope touched t) Gives limit
+                  (normally changed))
+                st' (omega only (more_le, within)) is
+        ])
+
+  mod _ {before : Memory} {locals : Locals} {s : State} (st : Stands this scope touched t before locals s) where
+    abbrev shown : Shown this.setting this.image this.places before st.bytes s.store
+    shown = shown_of {this = this} {memory = before} {touched = st.seen} st.shows
+
+    -- The host has MIR's bytes.
+    has_bytes_of : HasBytesOf before s.store.memory
+    has_bytes_of id block a n p got has is =
+        let real = (st.frame.is_laid_out.exposed_are_real id block got).1 (grind_qf only has) in
+        let has_b : has_byte a block ≡ true = grind_qf only (real, has) in
+        let encodes = st.frame.is_laid_out.in_frame.agree id block a got has_b in
+        let encodes' : Encodes (Described this) before (byte n p) (st.bytes a) =
+          subst (λ c. Encodes (Described this) before c (st.bytes a)) is encodes in
+        shown.has_bytes a (grind_qf only (any_at (has_byte a) before id block got has_b)) ∙ encodes'.0
+
+    -- What the host gives back, once MIR has written the reply.
+    reply_exit : (filled : List Buffer) (received : List (List ℕ)) (middle : Memory) (result : ℤ)
+        (store' : Store)
+        → fill_alone x86_64 filled received before ≡ done middle
+        → store'.memory.pages ≡ s.store.memory.pages
+        → ((a : ℕ) → store'.memory.bytes a ≡ written_in s.store.memory.bytes filled received a)
+        → fits IntTy.i64 result ≡ true
+        → HostExit this before st.bytes middle store' (modulo result (2 ^ 64)) (int IntTy.i64 result)
+    reply_exit filled received middle result store' fill_is pages bytes_is fit =
+        let start : Filled this before st.bytes before st.bytes = record {
+          becomes = record {
+            same_addresses = λ id block got _. (block, got, refl, refl);
+            same_stack_blocks = λ _. refl;
+            same_private_bytes = λ _ _ _. refl;
+          };
+          same_has = λ _. refl;
+          well_formed = st.well_formed;
+          agree = st.frame.is_laid_out.in_frame.agree;
+          exposed_are_real = st.frame.is_laid_out.exposed_are_real;
+          locals_ready = st.frame.is_laid_out.locals_ready;
+        } in
+        let after = fills this before st.bytes filled received start fill_is in
+        let readable_same : (a : ℕ) → is_readable_in this.setting middle a ≡ is_readable_in this.setting before a =
+          λ a. grind_qf only (after.same_has a) in
+        let below : (a : ℕ) → a < s.store.memory.pages * page_size → a < store'.memory.pages * page_size =
+          λ a it. rw pages it in
+        let kept : (a : ℕ) → s.store.memory.bytes a ≡ st.bytes a
+              → store'.memory.bytes a ≡ written_in st.bytes filled received a =
+          λ a same. bytes_is a ∙ written_same _ _ filled received a same in
+        record {
+          bytes' = written_in st.bytes filled received;
+          becomes = after.becomes;
+          well_formed = after.well_formed;
+          agree = after.agree;
+          shown = record {
+            small = rw pages shown.small;
+            readable = λ a r. below a (shown.readable a (sym (readable_same a) ∙ r));
+            has_bytes = λ a r. kept a (shown.has_bytes a (sym (readable_same a) ∙ r));
+            locals_shown = λ a it.
+                let (low, same) = shown.locals_shown a it in (below a low, kept a same);
+          };
+          exposed_are_real = after.exposed_are_real;
+          locals_ready = after.locals_ready;
+          small = modulo-lt (2 ^ 64) omega result;
+          holds = (holds_int this.setting.program.declarations this.is_for_x86 (Described this) middle
+            IntTy.i64 result (modulo result (2 ^ 64))).1 (fit, refl);
+        }
