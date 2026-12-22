@@ -3,7 +3,7 @@
 -- contract says (`Host.HostContract`): what MIR's request may get, and the bytes that its reply
 -- writes, which are the bytes that MIR's reply writes.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌/◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌/◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Machine use bit
 from Rattle.x64_refinement.specs.Convention use Holds, type_of, word_bytes
 from Rattle.x64_refinement.specs.Internal.Frame use a_bool, an_int
@@ -24,7 +24,11 @@ from RattleMiniProof.Objects.Typing use encoding_of
 use WasmBackend.Bodies as B
 from WasmBackend.Proof.Host use word_of
 from std.Bool use Bool, cond, false, true
-from std.List use List, [], ◌++◌, ◌∷◌
+from std.List use List, [], map, reverse_aux, ◌++◌, ◌∷◌
+from native.List use length, length-append, length-map, length-replicate, length-take, replicate, take
+from RattleLanguage.Options use traverse
+from RattleMini.Statements.Calls use a_number
+from WasmBackend.Proof.Host use call_arguments
 from native.Nat use mod-le
 from RattleDenotation.Context use concrete
 from RattleDenotation.Expressions use Locals, read
@@ -262,3 +266,103 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (helps : Helps h wasm) (sta
       (narrowed modulus word, kept, narrowed_small modulus word small,
         subst (λ c. Leads h wasm s vs c s (i64_of (narrowed modulus word) ∷ vs)) (some-injective _ _ same)
           (leads_then h wasm pushed (widens own modulus s word vs is_modulus)))
+
+  -- The words of a system call's operands, pushed in order.
+  pub pushes_call_words : {scope : Scope this} {touched : List History.Access} {t : ℕ} {memory : Memory}
+      {locals : Locals} {s : State}
+      (st : Stands this scope touched t memory locals s) (operands : List Operand) (codes : List Code)
+      (values : List Value)
+      → traverse (B.call_word cf stack_limit this.context this.plan t) operands ≡ some codes
+      → traverse (read this.context locals) operands ≡ some values
+      → (vs : Stack)
+      → (words : List ℕ) × (traverse word_of values ≡ some words) × (length words ≡ length operands)
+        × Leads h wasm s vs (B.all_codes codes) s (reverse_aux (map i64_of words) vs)
+  unfolding B.all_codes
+  pushes_call_words st [] codes values found are_read vs =
+      let same_codes : [] ≡ codes = some-injective _ _ found in
+      let same_values : [] ≡ values = some-injective _ _ are_read in
+      ([], rw (← same_values) refl, refl, rw (← same_codes) (leads_done h wasm))
+  pushes_call_words {t = t} {locals = locals} {s = s} st (a ∷ rest) codes values found are_read vs =
+      let (code, is_code, more) = bind_found (B.call_word cf stack_limit this.context this.plan t a) _ found in
+      let (others, are_others, same_codes) = bind_found (traverse (B.call_word cf stack_limit this.context this.plan t) rest) _ more in
+      let (v, is_v, more_values) = bind_found (read this.context locals a) _ are_read in
+      let (vs', are_vs', same_values) = bind_found (traverse (read this.context locals) rest) _ more_values in
+      let (word, kept, _, pushed) = pushes_call_word st a code v is_code is_v vs in
+      let (words, are_words, count, pushed_rest) =
+        pushes_call_words st rest others vs' are_others are_vs' (i64_of word ∷ vs) in
+      (word ∷ words,
+        rw (← some-injective _ _ same_values, kept, are_words) refl,
+        ap suc count,
+        rw (← some-injective _ _ same_codes) (leads_then h wasm pushed pushed_rest))
+
+  -- Zeros, pushed in order.
+  pub pushes_zeros : (s : State) (count : ℕ) (vs : Stack)
+      → Leads h wasm s vs (B.all_passed cf stack_limit (replicate count (a_number 0))) s
+          (reverse_aux (replicate count (i64_of 0)) vs)
+  unfolding B.all_passed replicate compute
+  pushes_zeros s zero vs = leads_done h wasm
+  pushes_zeros s (suc count) vs =
+      leads_then h wasm (leads_straight h wasm (B.passed_code cf stack_limit (a_number 0)) refl)
+        (pushes_zeros s count (i64_of 0 ∷ vs))
+
+-- ---- The stack at the call
+
+rev_app : (xs acc vs : Stack) → reverse_aux xs (acc ++ vs) ≡ reverse_aux xs acc ++ vs
+rev_app [] acc vs = refl
+rev_app (x ∷ xs) acc vs = rev_app xs (x ∷ acc) vs
+
+rev_join : (xs ys acc : Stack) → reverse_aux (xs ++ ys) acc ≡ reverse_aux ys (reverse_aux xs acc)
+rev_join [] ys acc = refl
+rev_join (x ∷ xs) ys acc = rev_join xs ys (x ∷ acc)
+
+rev_length : (xs acc : Stack) → length (reverse_aux xs acc) ≡ length xs + length acc
+rev_length [] acc = omega
+rev_length (x ∷ xs) acc = rev_length xs (x ∷ acc) ∙ omega
+
+map_join : (xs ys : List ℕ) → map i64_of (xs ++ ys) ≡ map i64_of xs ++ map i64_of ys
+map_join [] ys = refl
+map_join (x ∷ xs) ys = ap (λ l. i64_of x ∷ l) (map_join xs ys)
+
+map_zeros : (n : ℕ) → map i64_of (replicate {A = ℕ} n 0) ≡ replicate n (i64_of 0)
+unfolding replicate
+map_zeros zero = refl
+map_zeros (suc n) = ap (λ l. i64_of 0 ∷ l) (map_zeros n)
+
+take_zeros : (n m : ℕ) → n ≤ m → take {A = ℕ} n (replicate m 0) ≡ replicate n 0
+unfolding replicate
+take_zeros zero _ _ = refl
+take_zeros (suc n) zero never = absurd (omega only never)
+take_zeros (suc n) (suc m) less = ap (λ l. 0 ∷ l) (take_zeros n m (omega only less))
+
+padded : (n m : ℕ) (words : List ℕ) → length words ≤ n → n ≤ length words + m
+    → take n (words ++ replicate m 0) ≡ words ++ replicate (n - length words) 0
+padded n m [] _ fits =
+    let same : n ≡ n - length {A = ℕ} [] = omega in
+    subst (λ k. take n (replicate m 0) ≡ replicate k 0) same (take_zeros n m (omega only fits))
+padded zero _ (_ ∷ _) never _ = absurd (omega only never)
+padded (suc n) m (w ∷ words) short fits =
+    let same : n - length words ≡ suc n - length (w ∷ words) = omega in
+    subst (λ k. take (suc n) ((w ∷ words) ++ replicate m 0) ≡ (w ∷ words) ++ replicate k 0) same
+      (ap (λ l. w ∷ l) (padded n m words (omega only short) (omega only fits)))
+
+-- After the number, the words and the zeros, the stack has the host's arguments on top.
+pub at_call : (number : ℕ) (words : List ℕ) (vs : Stack)
+    → length words ≤ 6
+    → reverse_aux (replicate (6 - length words) (i64_of 0))
+        (reverse_aux (map i64_of words) (i64_of (number % 2 ^ 64) ∷ vs))
+      ≡ call_arguments number words ++ vs
+at_call number words vs short =
+    let nn = i64_of (number % 2 ^ 64) in
+    sym (rev_join (map i64_of words) (replicate (6 - length words) (i64_of 0)) (nn ∷ vs))
+    ∙ ap (λ l. reverse_aux l (nn ∷ vs))
+        (ap (λ l. map i64_of words ++ l) (sym (map_zeros (6 - length words)))
+          ∙ sym (map_join words (replicate (6 - length words) 0))
+          ∙ ap (map i64_of) (sym (padded 6 6 words short (omega only short))))
+    ∙ rev_app (map i64_of (take 6 (words ++ replicate 6 0))) [ nn ] vs
+
+pub arguments_count : (number : ℕ) (words : List ℕ) → length (call_arguments number words) ≡ 7
+arguments_count number words =
+    rev_length (map i64_of (take 6 (words ++ replicate 6 0))) [ i64_of (number % 2 ^ 64) ]
+    ∙ ap (λ n. n + 1) (length-map (take 6 (words ++ replicate 6 0)) i64_of
+        ∙ length-take 6 (words ++ replicate 6 0) ∙ ap (min 6) (length-append words (replicate 6 0)))
+    ∙ omega only (length-replicate {A = ℕ} 6 0)
