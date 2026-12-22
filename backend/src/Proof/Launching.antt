@@ -27,6 +27,7 @@ from RattleLanguage.Value use BlockId, uninit
 from RattleMiniProof.Data.Chunks use byte_at
 from WasmBackend.Proof.Convention use Shown
 from WasmBackend.Proof.Exposed use ExposedAreReal
+from WasmBackend.Proof.Areas use InArea
 from RattleMemory.Result use done
 from RattleMini.Chunks use Datum, total
 from RattleMini.Item use Item, descriptor_item, static_item, table_item
@@ -626,8 +627,10 @@ mod _ (source : Source) (statics : List StaticId) (tree : Tree)
           (subst (λ n. Encodes (Described source statics tree) memory (full.0.bytes i) n) (sym byte_is)
             encodes)
 
-    pub shown : Shown setting_here image (places_in tree) memory store_bytes (initial m)
-    shown =
+    -- The thread locals' areas are in the data segment (`Held.locals_in_segment`).
+    pub shown : ((a : ℕ) → InArea source.declarations image (places_in tree) a → a < image + length bytes)
+        → Shown setting_here image (places_in tree) memory store_bytes (initial m)
+    shown in_segment =
         let image_value : image ≡ 1114112 = refl in
         let pages = initial_pages m ∙ has_pages in
         record {
@@ -642,6 +645,7 @@ mod _ (source : Source) (statics : List StaticId) (tree : Tree)
                   λ not_private. grind_qf only (readable, not_private)) in
               omega only (at, pages, image_value);
           has_bytes = λ _ _. refl;
+          locals_shown = λ a it. (omega only (in_segment a it, pages, image_value), refl);
         }
 
     pub no_own : (id : BlockId) → own_part setting_here memory id ≡ none

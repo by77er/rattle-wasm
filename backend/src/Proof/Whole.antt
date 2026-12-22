@@ -36,6 +36,7 @@ from WasmBackend.Program use
     stack_bottom, stack_size
 from WasmBackend.Proof.Convention use Described, Entry, Shown, lent_by
 from WasmBackend.Proof.Exposed use ExposedAreReal
+from WasmBackend.Proof.Areas use Ready
 from WasmBackend.Proof.Reaches use End, Now, aborted, faulted, now_of, returned, stopped
 from WasmBackend.Proof.Linking use at_index, module_helps, one_tree, placed, places_fit
 from WasmBackend.Proof.Indirect use tabled_here
@@ -113,6 +114,8 @@ pub record Launch (setting : Setting) (places : Places) (m : Module) : Type 0 wh
   pub shown : Shown setting image places memory (initial m).memory.bytes (initial m)
   pub no_own : (id : BlockId) → own_part setting memory id ≡ none
   pub exposed_are_real : ExposedAreReal memory
+  -- No thread local has a copy yet, and their areas hold zeros (`Held.locals_ready`).
+  pub locals_ready : Ready setting image places memory (initial m).memory.bytes
 
 -- ---- The theorem
 
@@ -176,6 +179,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     agree = launch.agree;
     shown = launch.shown;
     exposed_are_real = launch.exposed_are_real;
+    locals_ready = launch.locals_ready;
   }
 
   -- ---- What `Functions` takes, from the link step
@@ -246,13 +250,13 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     abbrev pub RestHere : WasmBackend.Proof.Frame.Activation → ℕ → ℕ → Concrete → Type 1
     RestHere =
         F.Rest h m helps stops x86_64 setting image places 0 stack_bottom low_limit (omega only)
-          (omega only) stack_low (omega only) static_address has_tables fits_here is_for_x86 refl []
+          (omega only) refl stack_low (omega only) static_address has_tables fits_here is_for_x86 refl []
 
     -- What a function's frame still assumes (`Specials.Assumed`).
     abbrev pub AssumedHere : WasmBackend.Proof.Frame.Activation → ℕ → ℕ → Concrete → Type 1
     AssumedHere =
         S.Assumed h m helps stops x86_64 setting image places 0 stack_bottom low_limit (omega only)
-          (omega only) stack_low (omega only) static_address has_tables fits_here is_for_x86 refl []
+          (omega only) refl stack_low (omega only) static_address has_tables fits_here is_for_x86 refl []
 
     pub rest_here : ((this : WasmBackend.Proof.Frame.Activation) (t depth : ℕ) (result : Concrete)
           → AssumedHere this t depth result)
@@ -260,7 +264,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
         → RestHere this t depth result
     rest_here assumed this t depth result =
         S.rest_from h m helps stops x86_64 setting image places 0 stack_bottom low_limit (omega only)
-          (omega only) stack_low (omega only) static_address has_tables fits_here is_for_x86 refl []
+          (omega only) refl stack_low (omega only) static_address has_tables fits_here is_for_x86 refl []
           this t depth result (assumed this t depth result)
 
     mod _ (rest : (this : WasmBackend.Proof.Frame.Activation) (t depth : ℕ) (result : Concrete)
@@ -269,18 +273,18 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
       abbrev answered : (depth : ℕ)
           → Answered h m (F.platform_of x86_64 setting) (enter setting.program) setting image places
               (F.IsFor h m helps stops x86_64 setting image places 0 stack_bottom low_limit
-                (omega only) (omega only) stack_low (omega only) static_address has_tables fits_here
+                (omega only) (omega only) refl stack_low (omega only) static_address has_tables fits_here
                 is_for_x86 refl [])
               depth
       answered =
           F.all_answered h m helps stops x86_64 setting image places 0 stack_bottom low_limit
-            (omega only) (omega only) stack_low (omega only) static_address has_tables fits_here
+            (omega only) (omega only) refl stack_low (omega only) static_address has_tables fits_here
             is_for_x86 refl [] rest placed_here entries_here
 
       abbrev pub IsForHere : ℕ → W.Function → Invocation → Type 0
       IsForHere =
           F.IsFor h m helps stops x86_64 setting image places 0 stack_bottom low_limit
-            (omega only) (omega only) stack_low (omega only) static_address has_tables fits_here
+            (omega only) (omega only) refl stack_low (omega only) static_address has_tables fits_here
             is_for_x86 refl []
 
       abbrev pub main_code : W.Function
@@ -321,7 +325,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
       unfolding perform after_call replicate
       calls_main fuel =
           rw (main_here, F.code_type h m helps stops x86_64 setting image places 0 stack_bottom low_limit
-              (omega only) (omega only) stack_low (omega only) static_address has_tables fits_here
+              (omega only) (omega only) refl stack_low (omega only) static_address has_tables fits_here
               is_for_x86 refl [] rest placed_here entries_here main) refl
 
       is_for : IsForHere first_own main_code main_call

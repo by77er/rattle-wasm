@@ -118,7 +118,8 @@ elim_some none _ _ never = absurd (cc only never)
 mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (target : Target)
     (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ)
     (stack_limit : ℕ) (low_limit : setting.stack.start ≤ stack_limit) (small_limit : stack_limit < 2 ^ 32)
-    (small_thread : thread < 2 ^ 64) (stack_low : RattleLanguage.Bytes.end_of setting.stack < 2 ^ 32)
+    (small_thread : thread < 2 ^ 64) (no_thread : thread ≡ 0)
+    (stack_low : RattleLanguage.Bytes.end_of setting.stack < 2 ^ 32)
     (image_not_null : 0 < image) (static_address : (id : RattleLanguage.Syntax.StaticId) (address : ℕ) → RattleMiniProof.Host.IsAt image places (RattleMini.Item.static_item id) address → setting.image.static_address id ≡ address)
     (has_tables : WasmBackend.Proof.Image.HasTables setting.program.declarations setting.image image places)
     (places_fit : (item : RattleMini.Item.Item) (offset : ℕ) → places item ≡ some offset
@@ -132,12 +133,12 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
   abbrev answers : ℕ → WasmBackend.Proof.Reaches.Answers
   answers =
       F.answers h wasm helps stops target setting image places thread stack_limit low_limit small_limit
-        small_thread stack_low image_not_null static_address has_tables places_fit is_for_x86 target_is touched
+        small_thread no_thread stack_low image_not_null static_address has_tables places_fit is_for_x86 target_is touched
 
   abbrev pub Rest : Activation → ℕ → ℕ → Concrete → Type 1
   Rest =
       F.Rest h wasm helps stops target setting image places thread stack_limit low_limit small_limit
-        small_thread stack_low image_not_null static_address has_tables places_fit is_for_x86 target_is touched
+        small_thread no_thread stack_low image_not_null static_address has_tables places_fit is_for_x86 target_is touched
 
   -- The code for `to = rvalue` does what MIR's assignment does.
   abbrev pub Assigns : (this : Activation) (t depth : ℕ) (result : Concrete) (scope : Scope this)
@@ -208,11 +209,11 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
         assumed.atomics scope labels to name operands command code is_command coded
     specials scope labels to (binary bop ty a b) code found =
         follows_binary h wasm helps stops target setting image places thread stack_limit low_limit small_limit
-          small_thread stack_low image_not_null static_address has_tables places_fit is_for_x86 target_is
+          small_thread no_thread stack_low image_not_null static_address has_tables places_fit is_for_x86 target_is
           touched this t depth result scope labels to bop ty a b code found
     specials scope labels to (rounding_cast mode old new a) code found =
         follows_rounding_cast h wasm helps stops target setting image places thread stack_limit low_limit
-          small_limit small_thread stack_low image_not_null static_address has_tables places_fit is_for_x86
+          small_limit small_thread no_thread stack_low image_not_null static_address has_tables places_fit is_for_x86
           target_is touched this t depth result scope labels to mode old new a code found
     specials _ _ _ _ _ never = absurd (cc only never)
 
