@@ -345,7 +345,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
   pub returns_ok : result ≡ this.result_type → (a : Operand)
       → Proves h wasm target answers this touched t G limit stack_limit result (return a)
   unfolding run_statement
-  returns_ok same_result a scope top depth exits labels code matches found rest fuel before locals s vs st within =
+  returns_ok same_result a scope top depth exits labels code matches _ found rest fuel before locals s vs st within =
       by_read (Mir.read this.context locals a) refl
     where
       by_read : (o : Option Value) → Mir.read this.context locals a ≡ o
