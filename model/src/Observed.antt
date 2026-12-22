@@ -67,6 +67,11 @@ pub initial_pages : (m : Module) → (initial m).memory.pages ≡ m.pages
 unfolding initial
 initial_pages _ = refl
 
+-- A module starts with no calls of the host.
+pub initial_history : (m : Module) → (initial m).history ≡ []
+unfolding initial
+initial_history _ = refl
+
 -- A host for tests. It answers with numbers made from how often it was asked and from what it was
 -- given, and writes a byte. The test does the same in JavaScript.
 sum : List ℕ → ℕ

@@ -43,6 +43,7 @@ from WasmBackend.Bodies use keep
 from WasmBackend.Words use command_code, number_code
 from WasmBackend.Proof.Assigning use IsDoneBy, Poised, WritesHome, is_owed, same_rights, scene_at, stays_well_formed
 from WasmBackend.Proof.Commands use room_kept, set_temporary, writes_stored
+from WasmBackend.Proof.HostHistory use heard_after
 from WasmBackend.Proof.Control use After, Follows, goes_on, returns, spent
 from WasmBackend.Proof.Frame use
     Activation, Described, HasValue, Scope, Stands, encoding_in, rights_in, scene_of, the_frame
@@ -279,12 +280,12 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           (number_code word then keep cf stack_limit t home)
   unfolding Wasm.Interpreter.compute
   keeps_follows labels tree to home value word is_home holds small moves rest fuel here locals s vs st
-        within =
+        heard within =
       let before = here.memory in
       subst (λ tr. Then labels here tr vs rest (run h wasm fuel s vs ((number_code word then keep cf stack_limit t home) then rest)))
         (bind-pure (tree locals))
         (reached h wasm platform answers (Stands this scope touched t) Gives limit (moves locals before)
-          λ m' t' goal trace'.
+          λ m' t' goal trace' same_calls.
             let (same_m, changed, same_t, ty, listed, typed, same_u) = goal in
             let (s', kept, st') =
               keeps_value st to home is_home ty listed value typed (word % 2 ^ 64) (holds before) small vs in
@@ -299,6 +300,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                         (returns h wasm platform answers (Stands this scope touched t) Gives limit
                           (normally changed))
                         (subst (λ it. Stands this scope touched t before it s') same_u st')
+                        (heard_after {trace = here.trace} {trace' = trace'} {s = s} {s' = s'} leads.keeps same_calls heard)
                         (omega only (more_le, within))
                         is
                 ])))

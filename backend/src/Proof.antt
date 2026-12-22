@@ -1,5 +1,6 @@
 -- The backend's proof.
 
+pub mod Kept
 pub mod Runs
 pub mod Arithmetic
 pub mod WordCode
@@ -7,6 +8,7 @@ pub mod Commands
 pub mod Alone
 pub mod Reaches
 pub mod Host
+pub mod HostHistory
 pub mod Control
 pub mod Exposed
 pub mod Areas

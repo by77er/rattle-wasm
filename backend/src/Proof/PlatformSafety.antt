@@ -13,8 +13,9 @@
 -- (Apache-2.0, Anthropic PBC) does (`wasm_is_safe`, after `IsSafe`): the status of an exit is
 -- `main`'s byte, or the exit call's first argument modulo 256.
 --
--- The trace here is MIR's: that the host's history (`PlatformTrace.Seen`) shows it is not proved
--- yet. A run that is out of fuel says nothing yet (termination, and every prefix of a run, are open).
+-- Where `main` returns, the host's history shows MIR's requests and replies (`HostHistory.Seen`):
+-- the host has seen what the claim speaks of. Where the run traps, that is not stated yet. A run that
+-- is out of fuel says nothing yet (termination, and every prefix of a run, are open).
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌<◌, ◌^◌
 from RattleBehavior.Behavior use Status, exited, has_aborted, has_exited, has_returned, status_for
@@ -44,6 +45,7 @@ from WasmBackend.Proof.Entering use Stops
 from WasmBackend.Proof.Host use HostContract
 from WasmBackend.Proof.PlatformSolo use MachineEnds, solo_ends_on
 from WasmBackend.Proof.PlatformTrace use exit_code
+from WasmBackend.Proof.HostHistory use Seen
 from WasmBackend.Proof.Reaches use End, Now
 use WasmBackend.Proof.Reaches as R
 from WasmBackend.Proof.Answering use answers_at
@@ -139,6 +141,10 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
   abbrev pub main : Invocation
   main = main_call source.main
 
+  -- The platform that MIR's program runs on.
+  abbrev pub platform : R.Platform
+  platform = record { target = x86_64; system_calls = program.system_calls }
+
   -- The module's first state.
   abbrev pub first : WS.State
   first = record { store = initial m; locals = [] }
@@ -180,6 +186,8 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     exits : {value : Value} {trace : List Event} {word fuel : ℕ} {s : WS.State}
         → MayEnd program main (returned value) trace
         → ByteOf value word
+        -- The host has seen MIR's requests and replies, and nothing else of them.
+        → Seen platform s.store.history (calls_in trace)
         → EndsAs (run h m fuel s (i64_of word ∷ exit_name ∷ []) W.exiting)
 
   -- MIR's call of `main`, as `Whole` has it.
@@ -212,13 +220,13 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
         (subst (λ v. HoldsIn setting image (places_in (T.tree source layout m is_module h stops is_for_x86))
             later.memory v (word_bytes word)) is_code holds)
 
-  ends_as : (depth : ℕ) {o : I.Outcome} → W.ProgramEnds h m (Mir depth) Gives o → EndsAs o
+  ends_as : (depth : ℕ) {o : I.Outcome} → W.ProgramEnds h m platform (Mir depth) Gives o → EndsAs o
   ends_as _ W.ProgramEnds.runs_out = runs_out
   ends_as depth (W.ProgramEnds.may_fault it) = let (trace, ends) = solo depth it in faults trace ends
   ends_as depth (W.ProgramEnds.traps it) = aborts (solo depth it)
   ends_as depth (W.ProgramEnds.calls_exit it) = calls_exit (solo depth it)
-  ends_as depth (W.ProgramEnds.exits {later = later} it gives _) =
-      exits (solo depth it) (byte_of {later = later} gives)
+  ends_as depth (W.ProgramEnds.exits {later = later} it gives heard _) =
+      exits (solo depth it) (byte_of {later = later} gives) heard
 
   -- Every run of the entry ends as the machine may, or runs out of fuel.
   pub wasm_ends : HostContract h setting → (fuel : ℕ) → EndsAs (runs fuel)
@@ -240,6 +248,8 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
         → code < 256
         → word % 256 ≡ code
         → MayEnd program main (returned (int u8 (pos code))) trace
+        -- The host, asked to exit, has seen MIR's requests and replies, and nothing else of them.
+        → Seen platform s.store.history (calls_in trace)
         → WasmShows (run h m fuel s (i64_of word ∷ exit_name ∷ []) W.exiting) (exited code) (calls_in trace)
 
   -- What it shows is what the machine's run shows (`Behavior.Shows`).
@@ -249,7 +259,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
   shows_mir (aborts {kind} {trace} ends) = (aborted kind, trace, ends, has_aborted)
   shows_mir (calls_exit {earlier} {thread} {last} has_code ends) =
       (stopped, earlier ++ [ requested thread last ], ends, has_exited earlier thread last has_code)
-  shows_mir (exits {code} {trace} _ _ ends) = (returned (int u8 (pos code)), trace, ends, has_returned)
+  shows_mir (exits {code} {trace} _ _ ends _) = (returned (int u8 (pos code)), trace, ends, has_returned)
 
   mod _ {κ μ} {claim : Claim {κ, μ}} (correct : IsCorrect program source.main claim) where
     -- A run that ends shows a status and a trace as the machine's run does; none faults.
@@ -266,11 +276,11 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
             ap (λ l. earlier ++ [ l ]) exit.is_it ∙ same in
           (exited (code % 256), calls_in earlier,
             calls_exit exit.arguments (subst (MayEnd program main stopped) (sym is_trace) ends)))
-    is_safe (exits {value} {trace} ends byte) =
+    is_safe (exits {value} {trace} ends byte heard) =
         inr (∥∥₁_map (correct.ends_well (returned value) trace ends) λ (code, small, is_value, _).
           (exited code, calls_in trace,
             exits small (byte code small (sym is_value))
-              (subst (λ v. MayEnd program main (returned v) trace) (sym is_value) ends)))
+              (subst (λ v. MayEnd program main (returned v) trace) (sym is_value) ends) heard))
 
     -- Every run of the entry.
     pub wasm_is_safe : HostContract h setting → (fuel : ℕ)

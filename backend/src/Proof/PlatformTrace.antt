@@ -3,79 +3,24 @@
 -- A claim (`RattleGuarantees.Guarantee.Claim`, Apache-2.0, Anthropic PBC) speaks of the requests and
 -- replies of the system calls (`RattleDenotation.Platform.Event`) and of how the program ends
 -- (`RattleBehavior.Behavior.Status`). The host of a module sees its calls of the module's imports
--- (`Wasm.Step.Event`). Here:
--- - `IsCallOf`: one call of the host's, `calls_system`, is the system call that MIR made, answered
---   with an exchange: the request that MIR makes from the call's bytes (as `Host.HostContract` has
---   it), and the reply that the host gave.
--- - `Seen`: the host's history, its latest call first, shows these requests and replies, the oldest
---   first. Its other calls (mappings) show nothing: a claim sees only requests and replies
---   (`calls_in`).
+-- (`Wasm.Step.Event`); `HostHistory.Seen` relates the two. Here:
 -- - `exit_code`: `main` gives back its `u8` as a word whose low byte is the value, and the host
 --   exits with that byte (`portable/host.mjs`: `status & 255`), as Rattle's runtime does with
 --   `main`'s value (`RattleBehavior.Behavior.Shows.has_returned`).
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌<◌, ◌^◌
-from Prim.Native.String use String
 from Rattle.x64_refinement.specs.Convention use Holds, word_bytes
-from RattleDenotation.Platform use Event, Exchange, OpenCall, SystemCall, replied, requested
 from RattleFunction.Agreement use Encodes
-from RattleFunction.Processor use Setting
-from RattleIntegers.Integer use modulo, pos, ℤ
+from RattleIntegers.Integer use modulo, pos
 from RattleLanguage.Layout.Scalars use int_layout
-from RattleLanguage.Options use traverse
 from RattleLanguage.Syntax use u8
-from RattleLanguage.Target use Endianness, big_endian, little_endian, x86_64
+from RattleLanguage.Target use Endianness, big_endian, little_endian
 from RattleLanguage.Types use Declarations
 from RattleLanguage.Value use Provenance, Value, int, no_provenance
 from RattleMemory.Memory use Memory
-from RattleMemory.Result use done
-use Wasm.Step as WS
-from Wasm.Syntax use i64_of
-from WasmBackend.Bodies use call_number, calls_system, host_index
-from WasmBackend.Proof.Alone use exchange_of, start_call_alone
-from WasmBackend.Proof.Host use HasBytesOf, call_arguments, word_of, written_in
-from native.List use take
-from std.List use List, [], ◌++◌, ◌∷◌
+from std.List use List, [], ◌∷◌
 from std.Option use some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
-
--- ---- The calls
-
--- The host's record of a system call that MIR made: by its number and six words, from bytes that MIR's
--- memory has, answered with `exchange`.
-pub record IsCallOf (setting : Setting) (event : WS.Event) (exchange : Exchange) : Type 0 where
-  pub memory : Memory
-  pub name : String
-  pub number : ℕ
-  pub operands : List Value
-  pub words : List ℕ
-  pub row : SystemCall
-  pub opened : OpenCall
-  pub received : List (List ℕ)
-  pub result : ℤ
-  pub listed : setting.program.system_calls name ≡ some row
-  pub numbered : call_number name ≡ some number
-  pub has_words : traverse word_of (take 6 operands) ≡ some words
-  pub has_bytes : HasBytesOf memory event.sent
-  pub opens : start_call_alone x86_64 (some row) name operands event.sent.bytes memory ≡ done opened
-  pub function : event.function ≡ host_index calls_system
-  pub arguments : event.arguments ≡ call_arguments number words
-  pub results : event.results ≡ [ i64_of (modulo result (2 ^ 64)) ]
-  pub writes : (a : ℕ) → event.received.bytes a ≡ written_in event.sent.bytes opened.filled received a
-  pub is_exchange : exchange ≡ exchange_of opened received result
-
--- The history, the latest call first, shows the trace's requests and replies, the oldest first.
--- `main` runs in thread 0.
-pub data Seen (setting : Setting) : List WS.Event → List Event → Type 0 where
-  nothing : Seen setting [] []
-  maps : {event : WS.Event} {history : List WS.Event} {trace : List Event}
-      → ¬ (event.function ≡ host_index calls_system)
-      → Seen setting history trace
-      → Seen setting (event ∷ history) trace
-  calls : {event : WS.Event} {history : List WS.Event} {trace : List Event} {exchange : Exchange}
-      → IsCallOf setting event exchange
-      → Seen setting history trace
-      → Seen setting (event ∷ history) (trace ++ [ requested 0 exchange.request, replied 0 exchange ])
 
 -- ---- The exit status
 

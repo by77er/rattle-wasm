@@ -24,7 +24,7 @@ from RattleMini.Source use Source
 from RattleMini.Statements.Calls use is_word
 from Wasm.Interpreter use
     Spent, Trapped, Host, Outcome, after_call, finished, out_of_fuel, perform, returning, run, trapping
-from Wasm.Observed use initial
+from Wasm.Observed use initial, initial_history
 from Wasm.Step use Stack, State, Store, entered, split
 from Wasm.Numbers use zero_of
 from WasmCompiler.Straight use straight
@@ -37,7 +37,9 @@ from WasmBackend.Program use
 from WasmBackend.Proof.Convention use Described, Entry, HoldsIn, Shown, lent_by
 from WasmBackend.Proof.Exposed use ExposedAreReal
 from WasmBackend.Proof.Areas use Ready
-from WasmBackend.Proof.Reaches use End, Now, aborted, faulted, now_of, returned, stopped
+from WasmBackend.Proof.Reaches use End, Now, Platform, aborted, faulted, now_of, returned, stopped
+from WasmBackend.Proof.HostHistory use Seen
+from RattleDenotation.Platform use calls_in
 from WasmBackend.Proof.Linking use at_index, module_helps, module_hosts, one_tree, placed, places_fit
 from WasmBackend.Proof.Host use HostContract
 from WasmBackend.Proof.Indirect use tabled_here
@@ -88,21 +90,23 @@ main_words = i64_of first_frame ∷ i64_of image ∷ map i64_of (take 6 ([] ++ r
 
 -- `Mir later end`: MIR's call of `main` may end so. `Gives later value word`: `word` is the word that
 -- `main` gives back for `value`.
-pub data ProgramEnds (h : Host) (m : Module) (Mir : Now → End Value → Type 0)
+pub data ProgramEnds (h : Host) (m : Module) (platform : Platform) (Mir : Now → End Value → Type 0)
     (Gives : Now → Value → ℕ → Type 0) : Outcome → Type 0
     where
-  runs_out : {t : Store} → ProgramEnds h m Mir Gives (out_of_fuel t)
-  may_fault : {o : Outcome} {later : Now} → Mir later faulted → ProgramEnds h m Mir Gives o
+  runs_out : {t : Store} → ProgramEnds h m platform Mir Gives (out_of_fuel t)
+  may_fault : {o : Outcome} {later : Now} → Mir later faulted → ProgramEnds h m platform Mir Gives o
   traps : {later : Now} {kind : RattleLanguage.Syntax.AbortKind} {t : Store} → Mir later (aborted kind)
-      → ProgramEnds h m Mir Gives (trapping t)
+      → ProgramEnds h m platform Mir Gives (trapping t)
   -- MIR's program exits through a system call (`RattleMachine.Machine.stopped`): the host gives no
   -- reply, so the run traps. The call's status is in the trace of MIR's run.
-  calls_exit : {later : Now} {t : Store} → Mir later stopped → ProgramEnds h m Mir Gives (trapping t)
+  calls_exit : {later : Now} {t : Store} → Mir later stopped → ProgramEnds h m platform Mir Gives (trapping t)
   exits : {later : Now} {value : Value} {word fuel : ℕ} {s : State}
       → Mir later (returned value)
       → Gives later value word
+      -- The host has seen MIR's calls.
+      → Seen platform s.store.history (calls_in later.trace)
       → word < 2 ^ 64
-      → ProgramEnds h m Mir Gives
+      → ProgramEnds h m platform Mir Gives
           (run h m fuel s (i64_of word ∷ i64_of (exit_number % 2 ^ 64) ∷ []) exiting)
 
 -- ---- MIR's first memory
@@ -321,16 +325,16 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
 
       -- However `main` ends, the entry ends as the program may.
       after_main : {depth fuel : ℕ} {o : Outcome}
-          → Ends setting image places (Mir depth) main_entry o
-          → ProgramEnds h m (Mir depth) Gives
+          → Ends (F.platform_of x86_64 setting) setting image places (Mir depth) main_entry o
+          → ProgramEnds h m (F.platform_of x86_64 setting) (Mir depth) Gives
               (WasmBackend.Proof.Runs.after_it h m fuel exiting (after_call 1 first [ exit_name ] o))
       unfolding after_call
       after_main Ends.runs_out = ProgramEnds.runs_out
       after_main (Ends.may_fault it) = ProgramEnds.may_fault it
       after_main (Ends.traps it) = ProgramEnds.traps it
       after_main (Ends.halts it) = ProgramEnds.calls_exit it
-      after_main (Ends.gives it exit) =
-          ProgramEnds.exits it (from_word (is_word result) exit.has_result) exit.small
+      after_main (Ends.gives it exit heard) =
+          ProgramEnds.exits it (from_word (is_word result) exit.has_result) heard exit.small
 
       -- The call of `main`, one step in.
       calls_main : (fuel : ℕ)
@@ -349,23 +353,25 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
 
       -- The theorem: the module's entry, from its first state, ends as MIR's call of `main` may.
       pub program_ends : (fuel : ℕ)
-          → ProgramEnds h m (Mir fuel) Gives (run h m fuel first [] entry.body)
+          → ProgramEnds h m (F.platform_of x86_64 setting) (Mir fuel) Gives (run h m fuel first [] entry.body)
       unfolding run Wasm.Interpreter.compute
       program_ends fuel =
           elim (straight h m (W.call first_own ⨾ exiting) first pushed pushes fuel first [] refl) [
-            | inl spent ↦ subst (ProgramEnds h m (Mir fuel) Gives) (sym spent.1) ProgramEnds.runs_out
+            | inl spent ↦ subst (ProgramEnds h m (F.platform_of x86_64 setting) (Mir fuel) Gives) (sym spent.1) ProgramEnds.runs_out
             | inr (more, within, is) ↦
-                subst (ProgramEnds h m (Mir fuel) Gives) (sym is) (calling more within)
+                subst (ProgramEnds h m (F.platform_of x86_64 setting) (Mir fuel) Gives) (sym is) (calling more within)
           ]
         where
           calling : (more : ℕ) → more ≤ fuel
-              → ProgramEnds h m (Mir fuel) Gives (run h m more first pushed (W.call first_own ⨾ exiting))
+              → ProgramEnds h m (F.platform_of x86_64 setting) (Mir fuel) Gives (run h m more first pushed (W.call first_own ⨾ exiting))
           calling zero _ = ProgramEnds.runs_out
           calling (suc zero) _ = ProgramEnds.runs_out
           calling (suc (suc more)) within =
               let ends =
                 answered fuel first_own main_code main_call launch.memory [] (initial m) main_words more
-                  is_for main_entry (omega only within) in
+                  is_for main_entry
+                  (subst (λ history. Seen (F.platform_of x86_64 setting) history []) (sym (initial_history m)) Seen.nothing)
+                  (omega only within) in
               rw (WasmBackend.Proof.Runs.begins h m (suc more) first pushed (W.call first_own) exiting,
                   calls_main more)
                 (after_main {depth = fuel} {fuel = suc more} ends)

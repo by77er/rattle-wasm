@@ -91,7 +91,7 @@ mod _ (h : Host) (m : Module) where
   pub returns_by : {s s' : State} {body : Code} {count : ℕ} {results : Stack}
       → Leads h m s [] body s' results → Returns h m s body count s'.store results
   unfolding after_call
-  returns_by {s} {s'} {body} {count} {results} it = record { goes = by_fuel }
+  returns_by {s} {s'} {body} {count} {results} it = record { goes = by_fuel; keeps = it.keeps }
     where
       by_fuel : (fuel : ℕ)
           → Spent (run h m fuel s [] body) ⊎ Ending h m count (run h m fuel s [] body) s'.store results

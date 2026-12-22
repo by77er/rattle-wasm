@@ -26,6 +26,7 @@ from WasmBackend.Proof.Reaches use
     Answers, End, Now, Platform, Reaches, aborted, aborts, aborts-bind, chooses, ends, faulted, faults, faults-bind, reaches-bind,
     returned, runs_out, shortage, stopped, stops-bind
 from WasmCompiler.Compile use under
+from WasmBackend.Proof.HostHistory use Heard
 from WasmCompiler.Correct use then-done, then-then
 from native.Bool use eqb
 from native.List use get_elem?
@@ -55,17 +56,20 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
     goes_on : {after : Now} {locals : Locals} {s : State} {fuel : ℕ}
         → Reaches platform answers before t after (returned (normally locals))
         → Fits after.memory locals s
+        → Heard platform after s
         → fuel ≤ limit
         → o ≡ run h m fuel s vs rest
         → After labels before t vs rest o
     leaves : {after : Now} {depth : ℕ} {locals : Locals} {s : State} {inner : Stack}
         → Reaches platform answers before t after (returned (exiting depth locals))
         → Fits after.memory locals s
+        → Heard platform after s
         → o ≡ branching (labels depth) s inner
         → After labels before t vs rest o
     hands_back : {after : Now} {v : Value} {s : State} {inner : Stack}
         → Reaches platform answers before t after (returned (Flow.returning v))
         → Gives after.memory v s inner
+        → Heard platform after s
         → o ≡ Outcome.returning s inner
         → After labels before t vs rest o
     -- MIR returns a value that it will not hand back: it faults once the function ends, so the
@@ -84,11 +88,11 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
   prefixed {f = f} first (may_fault it) = may_fault (reaches-bind f first it)
   prefixed {f = f} first (stops it is) = stops (reaches-bind f first it) is
   prefixed {f = f} first (halts it is) = halts (reaches-bind f first it) is
-  prefixed {f = f} first (goes_on {fuel = fuel} it fits within is) =
-      goes_on {fuel = fuel} (reaches-bind f first it) fits within is
-  prefixed {f = f} first (leaves {depth = depth} it fits is) =
-      leaves {depth = depth} (reaches-bind f first it) fits is
-  prefixed {f = f} first (hands_back it gives is) = hands_back (reaches-bind f first it) gives is
+  prefixed {f = f} first (goes_on {fuel = fuel} it fits heard within is) =
+      goes_on {fuel = fuel} (reaches-bind f first it) fits heard within is
+  prefixed {f = f} first (leaves {depth = depth} it fits heard is) =
+      leaves {depth = depth} (reaches-bind f first it) fits heard is
+  prefixed {f = f} first (hands_back it gives heard is) = hands_back (reaches-bind f first it) gives heard is
   prefixed {f = f} first (strays it gives) = strays (reaches-bind f first it) gives
 
   once : {A : Type 0} {before after : Now} {t : Tree (Op ⊕ Call) A} {end : End A}
@@ -101,6 +105,7 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
   Follows labels tree code =
       (rest : Code) (fuel : ℕ) (before : Now) (locals : Locals) (s : State) (vs : Stack)
       → Fits before.memory locals s
+      → Heard platform before s
       → fuel ≤ limit
       → After labels before (tree locals) vs rest (run h m fuel s vs (code then rest))
 
@@ -112,9 +117,9 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
       → Follows labels first a
       → Follows labels second b
       → Follows labels (λ locals. first locals >>= and_then second) (a then b)
-  sequence {labels} {first} {second} {a} {b} first_ok second_ok rest fuel before locals s vs fits within =
+  sequence {labels} {first} {second} {a} {b} first_ok second_ok rest fuel before locals s vs fits heard within =
       subst (λ code. After labels before (first locals >>= and_then second) vs rest (run h m fuel s vs code))
-        (sym (then-then a b rest)) (continue (first_ok (b then rest) fuel before locals s vs fits within))
+        (sym (then-then a b rest)) (continue (first_ok (b then rest) fuel before locals s vs fits heard within))
     where
       continue : {o : Outcome}
           → After labels before (first locals) vs (b then rest) o
@@ -123,18 +128,18 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
       continue (may_fault it) = may_fault (faults-bind (and_then second) it)
       continue (stops it is) = stops (aborts-bind (and_then second) it) is
       continue (halts it is) = halts (stops-bind (and_then second) it) is
-      continue (goes_on {after = after} {locals = locals'} {s = s'} {fuel = fuel'} it fits' within' is) =
+      continue (goes_on {after = after} {locals = locals'} {s = s'} {fuel = fuel'} it fits' heard' within' is) =
           subst (After labels before (first locals >>= and_then second) vs rest) (sym is)
-            (prefixed it (second_ok rest fuel' after locals' s' vs fits' within'))
-      continue (leaves {depth = depth} it fits' is) =
-          leaves {depth = depth} (reaches-bind (and_then second) it (returns _)) fits' is
-      continue (hands_back it gives is) =
-          hands_back (reaches-bind (and_then second) it (returns _)) gives is
+            (prefixed it (second_ok rest fuel' after locals' s' vs fits' heard' within'))
+      continue (leaves {depth = depth} it fits' heard' is) =
+          leaves {depth = depth} (reaches-bind (and_then second) it (returns _)) fits' heard' is
+      continue (hands_back it gives heard' is) =
+          hands_back (reaches-bind (and_then second) it (returns _)) gives heard' is
       continue (strays it gives) = strays (reaches-bind (and_then second) it (returns _)) gives
 
   -- Nothing to do.
   pub nothing_ok : {labels : ℕ → ℕ} → Follows labels (λ locals. pure (normally locals)) done
-  nothing_ok rest fuel before locals s vs fits within = goes_on {fuel = fuel} (returns _) fits within refl
+  nothing_ok rest fuel before locals s vs fits heard within = goes_on {fuel = fuel} (returns _) fits heard within refl
 
   -- ---- Labels
 
@@ -231,18 +236,18 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
     leaves_block fuel _ (may_fault it) = may_fault (faults-bind _ it)
     leaves_block fuel _ (stops it is) = stops (aborts-bind _ it) (is.0, ap (outside fuel vs rest) is.1)
     leaves_block fuel _ (halts it is) = halts (stops-bind _ it) (is.0, ap (outside fuel vs rest) is.1)
-    leaves_block fuel within (goes_on {s = s'} {fuel = fuel'} it fits _ is) = elim (nothing_left fuel' s' []) [
+    leaves_block fuel within (goes_on {s = s'} {fuel = fuel'} it fits heard _ is) = elim (nothing_left fuel' s' []) [
       | inl ended ↦ spent (ended.0, ap (outside fuel vs rest) (is ∙ ended.1))
       | inr ended ↦
-          goes_on {fuel = fuel} (reaches-bind _ it (returns _)) fits within
+          goes_on {fuel = fuel} (reaches-bind _ it (returns _)) fits heard within
             (ap (outside fuel vs rest) (is ∙ ended))
     ]
-    leaves_block fuel within (leaves {depth = zero} it fits is) =
-        goes_on {fuel = fuel} (reaches-bind _ it (returns _)) fits within (ap (outside fuel vs rest) is)
-    leaves_block fuel _ (leaves {depth = suc depth} it fits is) =
-        leaves {depth = depth} (reaches-bind _ it (returns _)) fits (ap (outside fuel vs rest) is)
-    leaves_block fuel _ (hands_back it gives is) =
-        hands_back (reaches-bind _ it (returns _)) gives (ap (outside fuel vs rest) is)
+    leaves_block fuel within (leaves {depth = zero} it fits heard is) =
+        goes_on {fuel = fuel} (reaches-bind _ it (returns _)) fits heard within (ap (outside fuel vs rest) is)
+    leaves_block fuel _ (leaves {depth = suc depth} it fits heard is) =
+        leaves {depth = depth} (reaches-bind _ it (returns _)) fits heard (ap (outside fuel vs rest) is)
+    leaves_block fuel _ (hands_back it gives heard is) =
+        hands_back (reaches-bind _ it (returns _)) gives heard (ap (outside fuel vs rest) is)
     leaves_block fuel _ (strays it gives) = strays (reaches-bind _ it (returns _)) gives
 
     -- A branch of an `if`: its end is a label, which MIR doesn't count.
@@ -254,13 +259,13 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
     leaves_if fuel _ (may_fault it) = may_fault it
     leaves_if fuel _ (stops it is) = stops it (is.0, ap (outside fuel vs rest) is.1)
     leaves_if fuel _ (halts it is) = halts it (is.0, ap (outside fuel vs rest) is.1)
-    leaves_if fuel within (goes_on {s = s'} {fuel = fuel'} it fits _ is) = elim (nothing_left fuel' s' []) [
+    leaves_if fuel within (goes_on {s = s'} {fuel = fuel'} it fits heard _ is) = elim (nothing_left fuel' s' []) [
       | inl ended ↦ spent (ended.0, ap (outside fuel vs rest) (is ∙ ended.1))
-      | inr ended ↦ goes_on {fuel = fuel} it fits within (ap (outside fuel vs rest) (is ∙ ended))
+      | inr ended ↦ goes_on {fuel = fuel} it fits heard within (ap (outside fuel vs rest) (is ∙ ended))
     ]
-    leaves_if fuel _ (leaves {depth = depth} it fits is) =
-        leaves {depth = depth} it fits (ap (outside fuel vs rest) is)
-    leaves_if fuel _ (hands_back it gives is) = hands_back it gives (ap (outside fuel vs rest) is)
+    leaves_if fuel _ (leaves {depth = depth} it fits heard is) =
+        leaves {depth = depth} it fits heard (ap (outside fuel vs rest) is)
+    leaves_if fuel _ (hands_back it gives heard is) = hands_back it gives heard (ap (outside fuel vs rest) is)
     leaves_if fuel _ (strays it gives) = strays it gives
 
   only_then : (code : Code) (tree : Tree (Op ⊕ Call) Flow) (labels : ℕ → ℕ) (before : Now) (fuel : ℕ) (s : State)
@@ -275,16 +280,16 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
       → Follows labels (λ locals. tree locals >>= λ flow. pure (after_block flow))
           (W.block W.plain code ⨾ done)
   unfolding run perform
-  block_ok body_ok rest zero before locals s vs fits within = spent (_, refl)
-  block_ok body_ok rest (suc zero) before locals s vs fits within = spent (_, refl)
-  block_ok {labels} {tree} {code} body_ok rest (suc (suc fuel)) before locals s vs fits within =
+  block_ok body_ok rest zero before locals s vs fits heard within = spent (_, refl)
+  block_ok body_ok rest (suc zero) before locals s vs fits heard within = spent (_, refl)
+  block_ok {labels} {tree} {code} body_ok rest (suc (suc fuel)) before locals s vs fits heard within =
       subst (After labels before (tree locals >>= λ flow. pure (after_block flow)) vs rest)
         (sym (
           starts (suc fuel) s vs (W.block W.plain code) rest
           ∙ ap (after_it (suc fuel) vs rest) (blocks_perform fuel s vs code)))
         (leaves_block labels vs rest (suc fuel) (omega only within)
           (only_then code (tree locals) (under labels) before fuel s
-            (body_ok done fuel before locals s [] fits (omega only within))))
+            (body_ok done fuel before locals s [] fits heard (omega only within))))
 
   if_performs : (fuel : ℕ) (s : State) (vs : Stack) (c : ℕ) (a b : Code)
       → perform h m (suc (suc fuel)) s (i32_of c ∷ vs) (W.if W.plain a b)
@@ -322,10 +327,11 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
       → Follows (λ depth. suc (labels depth)) tree (cond (eqb c 0) b a)
       → (rest : Code) (fuel : ℕ) (before : Now) (locals : Locals) (s : State) (vs : Stack)
       → Fits before.memory locals s
+      → Heard platform before s
       → fuel ≤ limit
       → After labels before (tree locals) vs rest (run h m fuel s (i32_of c ∷ vs) (W.if W.plain a b ⨾ rest))
-  choose_ok {labels} {tree} c a b body_ok rest fuel before locals s vs fits within =
-      choose_here {labels = labels} c a b (λ fuel' within'. body_ok done fuel' before locals s [] fits within')
+  choose_ok {labels} {tree} c a b body_ok rest fuel before locals s vs fits heard within =
+      choose_here {labels = labels} c a b (λ fuel' within'. body_ok done fuel' before locals s [] fits heard within')
         rest fuel vs within
 
   -- ---- Loops
@@ -348,6 +354,7 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
     Loops : (fuel : ℕ) → Type 0
     Loops fuel = (before : Now) (locals : Locals) (s : State)
         → Fits before.memory locals s
+        → Heard platform before s
         → fuel ≤ limit
         → After labels before (iterate (round tree) locals) vs rest
             (after_it left vs rest (perform h m fuel s vs (around code)))
@@ -360,13 +367,14 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
         → {before after : Now} {locals locals' : Locals} {s' : State} {o : Outcome}
         → Reaches platform answers before (round tree locals) after (returned (inl locals'))
         → Fits after.memory locals' s'
+        → Heard platform after s'
         → o ≡ after_it left vs rest (perform h m fuel s' vs (around code))
         → After labels before (iterate (round tree) locals) vs rest o
     unfolding Loops
-    goes_round fuel within later {before} {after} {locals} {locals'} {s'} {o} it fits is =
+    goes_round fuel within later {before} {after} {locals} {locals'} {s'} {o} it fits heard is =
         subst (λ t. After labels before t vs rest o) (sym (iterate_unfold (round tree) locals))
           (prefixed it
-            (steps (subst (After labels after (iterate (round tree) locals') vs rest) (sym is) (later after locals' s' fits within))))
+            (steps (subst (After labels after (iterate (round tree) locals') vs rest) (sym is) (later after locals' s' fits heard within))))
       where
         steps : {o : Outcome}
             → After labels after (iterate (round tree) locals') vs rest o
@@ -375,9 +383,9 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
         steps (may_fault it) = may_fault (once it)
         steps (stops it is) = stops (once it) is
         steps (halts it is) = halts (once it) is
-        steps (goes_on {fuel = fuel} it fits within' is) = goes_on {fuel = fuel} (once it) fits within' is
-        steps (leaves {depth = depth} it fits is) = leaves {depth = depth} (once it) fits is
-        steps (hands_back it gives is) = hands_back (once it) gives is
+        steps (goes_on {fuel = fuel} it fits heard within' is) = goes_on {fuel = fuel} (once it) fits heard within' is
+        steps (leaves {depth = depth} it fits heard is) = leaves {depth = depth} (once it) fits heard is
+        steps (hands_back it gives heard is) = hands_back (once it) gives heard is
         steps (strays it gives) = strays (once it) gives
 
     unrolled : {before after : Now} {locals : Locals} {end : End Flow}
@@ -388,11 +396,11 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
 
     loops : (fuel : ℕ) → Loops fuel
     unfolding Loops perform after_label
-    loops zero _ _ _ _ _ = spent (_, refl)
-    loops (suc fuel) before locals s fits within =
+    loops zero _ _ _ _ _ _ = spent (_, refl)
+    loops (suc fuel) before locals s fits heard within =
         subst (After labels before (iterate (round tree) locals) vs rest)
           (sym (ap (after_it left vs rest) (loops_perform fuel s vs (code then W.br 0 ⨾ done))))
-          (once_round (loops fuel) (body_ok (W.br 0 ⨾ done) fuel before locals s [] fits (omega only within)))
+          (once_round (loops fuel) (body_ok (W.br 0 ⨾ done) fuel before locals s [] fits heard (omega only within)))
       where
         once_round : Loops fuel
             → {o : Outcome}
@@ -404,20 +412,20 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
             stops (unrolled (aborts-bind _ (aborts-bind _ it))) (is.0, ap (seen fuel) is.1)
         once_round later (halts it is) =
             halts (unrolled (stops-bind _ (stops-bind _ it))) (is.0, ap (seen fuel) is.1)
-        once_round later (goes_on {s = s'} {fuel = fuel'} it fits' _ is) = elim (back fuel' s' []) [
+        once_round later (goes_on {s = s'} {fuel = fuel'} it fits' heard' _ is) = elim (back fuel' s' []) [
           | inl ended ↦ spent (ended.0, ap (seen fuel) (is ∙ ended.1))
           | inr ended ↦
-              goes_round fuel (omega only within) later (reaches-bind _ it (returns _)) fits'
+              goes_round fuel (omega only within) later (reaches-bind _ it (returns _)) fits' heard'
                 (ap (seen fuel) (is ∙ ended))
         ]
-        once_round later (leaves {depth = zero} it fits' is) =
-            goes_round fuel (omega only within) later (reaches-bind _ it (returns _)) fits' (ap (seen fuel) is)
-        once_round later (leaves {depth = suc depth} it fits' is) =
+        once_round later (leaves {depth = zero} it fits' heard' is) =
+            goes_round fuel (omega only within) later (reaches-bind _ it (returns _)) fits' heard' (ap (seen fuel) is)
+        once_round later (leaves {depth = suc depth} it fits' heard' is) =
             leaves {depth = depth}
               (unrolled (reaches-bind _ (reaches-bind _ it (returns _)) (returns _)))
-              fits' (ap (seen fuel) is)
-        once_round later (hands_back it gives is) =
-            hands_back (unrolled (reaches-bind _ (reaches-bind _ it (returns _)) (returns _))) gives
+              fits' heard' (ap (seen fuel) is)
+        once_round later (hands_back it gives heard' is) =
+            hands_back (unrolled (reaches-bind _ (reaches-bind _ it (returns _)) (returns _))) gives heard'
               (ap (seen fuel) is)
         once_round later (strays it gives) =
             strays (unrolled (reaches-bind _ (reaches-bind _ it (returns _)) (returns _))) gives
@@ -427,18 +435,18 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
       → Follows (under labels) tree code
       → Follows labels (iterate (round tree)) (around code ⨾ done)
   unfolding run Loops
-  loop_ok body_ok rest zero before locals s vs fits _ = spent (_, refl)
-  loop_ok {labels} {tree} {code} body_ok rest (suc fuel) before locals s vs fits within =
+  loop_ok body_ok rest zero before locals s vs fits _ _ = spent (_, refl)
+  loop_ok {labels} {tree} {code} body_ok rest (suc fuel) before locals s vs fits heard within =
       subst (After labels before (iterate (round tree) locals) vs rest)
         (sym (starts fuel s vs (around code) rest))
-        (loops labels tree code body_ok vs rest fuel fuel before locals s fits (omega only within))
+        (loops labels tree code body_ok vs rest fuel fuel before locals s fits heard (omega only within))
 
   pub exit_ok : {labels : ℕ → ℕ} (depth : ℕ)
       → Follows labels (λ locals. pure (exiting depth locals)) (W.br (labels depth) ⨾ done)
   unfolding run perform compute
-  exit_ok _ _ zero _ _ _ _ _ _ = spent (_, refl)
-  exit_ok _ _ (suc zero) _ _ _ _ _ _ = spent (_, refl)
-  exit_ok depth _ (suc (suc _)) _ _ _ _ fits _ = leaves {depth = depth} (returns _) fits refl
+  exit_ok _ _ zero _ _ _ _ _ _ _ = spent (_, refl)
+  exit_ok _ _ (suc zero) _ _ _ _ _ _ _ = spent (_, refl)
+  exit_ok depth _ (suc (suc _)) _ _ _ _ fits heard _ = leaves {depth = depth} (returns _) fits heard refl
 
   -- ---- Code that stops the program
 
@@ -457,7 +465,7 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
   pub fault_ok : {labels : ℕ → ℕ} {tree : Locals → Tree (Op ⊕ Call) Flow} {code : Code}
       → ((before : Now) (locals : Locals) → (after : Now) × Reaches platform answers before (tree locals) after faulted)
       → Follows labels tree code
-  fault_ok faulting rest fuel before locals s vs fits _ =
+  fault_ok faulting rest fuel before locals s vs fits _ _ =
       let it = faulting before locals in may_fault {after = it.0} it.1
 
   pub unreachable_ok : {labels : ℕ → ℕ} {code : Code} → Follows labels (λ _. node fault) code
@@ -469,7 +477,7 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
       → ((before : Now) (locals : Locals)
           → (after : Now) × (kind : AbortKind) × Reaches platform answers before (tree locals) after (aborted kind))
       → Follows labels tree code
-  abort_ok traps aborting rest fuel before locals s vs fits _ =
+  abort_ok traps aborting rest fuel before locals s vs fits _ _ =
       let it = aborting before locals in
       elim (traps rest fuel s vs) [
         | inl ran_out ↦ spent ran_out

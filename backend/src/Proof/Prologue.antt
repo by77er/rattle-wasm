@@ -109,6 +109,8 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
         Stands (activation_of setting image places thread planned entry has_room)
           (outermost (activation_of setting image places thread planned entry has_room))
           touched t entry.start.memory (get_elem? (arguments_of i)) s
+    -- The prologue calls no import.
+    pub kept : s.store.history ≡ store.history
 
   abbrev Result : (rest : Code) (fuel : ℕ) (vs : Stack) → Code → Type 0
   Result rest fuel vs code =
@@ -218,6 +220,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
             shows = reshow h wasm (the_frame this) this.fits (rights_in this hp) helps did.shows;
             room = did.room;
           };
+          kept = qleads.keeps;
         },
         elim goes [
           | inl ran_out ↦ inl ran_out
