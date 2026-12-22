@@ -12,7 +12,7 @@ from RattleMiniProof.Machine.Meaning use written, AllIn, CanCompute, CanRun, Fra
 from RattleMiniProof.Machine.Scene use Fits, Scene
 from RattleMiniProof.Machine.Words use after_has_bytes, value_is_word
 from Wasm.Interpreter use Host, compute
-from Wasm.Memory use copied, filled, is_inside, page_size, size_of, write_number
+from Wasm.Memory use copied, filled, is_inside, page_size, read_number, size_of, write_number
 from Wasm.Step use Stack, State, with_memory
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, done, i32_of, i64_of, ◌then◌, ◌⨾◌
@@ -22,6 +22,7 @@ from WasmBackend.Proof.Runs use
 from WasmBackend.Proof.WordCode use
     Helps, Runs, Shows, after_both, after_some, code_frame, counts, if_some_map, sizes, word_runs
 from WasmBackend.Words use frame_pointer, as_address, number_code, address_code, one, unless_none, command_code, temporaries, width_of, word_code, ◌>>◌
+from WasmBackend.Words use loads_of, pieces, small_copy, stores_of
 from WasmCompiler.Correct use IfSome, both
 from WasmCompiler.Straight use execute
 from WasmBackend.Proof.Runs use leads_as
@@ -29,7 +30,7 @@ from native.Bool use eqb, leb, leb-eq-true_iff, ltb
 from native.List use get_elem?, length, length-set, set
 from native.Nat use
     add-mul-div_left, add-mul-mod_self_left, div-div-eq-div-mul, div-eq_of_lt, div-one, mod-eq_of_lt,
-    add-mod_right, mod-add-div, mul-le-mul_left, mul_assoc, mul_comm, one-le-pow, pow-add, pow-suc
+    add-mod_right, mod-add-div, mul-le-mul_left, mul_assoc, mul_comm, one-le-pow, pow-add, pow-suc, pow-succ'
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
@@ -147,6 +148,120 @@ unfolding stored
 same_stored zero _ _ _ _ _ same = same
 same_stored (suc count) to word old new a same =
     ap (cond (eqb a to) (word % 256)) (same_stored count (to + 1) (word / 256) old new a same)
+
+-- ---- Small copies, as loads and stores
+
+-- How many bytes the pieces cover.
+abbrev span : List W.Width → ℕ
+span [] = 0
+span (w ∷ ws) = size_of w + span ws
+
+-- The pieces cover the copy.
+pieces_span : (fuel left : ℕ) → left ≤ fuel → span (pieces fuel left) ≡ left
+unfolding pieces
+pieces_span zero left nothing = omega only nothing
+pieces_span (suc fuel) left enough =
+    by_test (leb 8 left)
+      (λ eight. let le : 8 ≤ left = grind_qf only eight in
+        rw eight (omega only (pieces_span fuel (left - 8) (omega only (enough, le)), le)))
+      λ no8. by_test (leb 4 left)
+        (λ four. let le : 4 ≤ left = grind_qf only four in
+          rw (no8, four) (omega only (pieces_span fuel (left - 4) (omega only (enough, le)), le)))
+        λ no4. by_test (leb 2 left)
+          (λ two. let le : 2 ≤ left = grind_qf only two in
+            rw (no8, no4, two) (omega only (pieces_span fuel (left - 2) (omega only (enough, le)), le)))
+          λ no2. by_test (leb 1 left)
+            (λ one_left. let le : 1 ≤ left = grind_qf only one_left in
+              rw (no8, no4, no2, one_left) (omega only (pieces_span fuel (left - 1) (omega only (enough, le)), le)))
+            λ no1. let nothing : left ≡ 0 = grind_qf only no1 in
+              rw (no8, no4, no2, no1) (omega only nothing)
+
+-- The `k`th byte of a number read from bytes is the `k`th of those bytes.
+read_digit : (bytes : ℕ → ℕ) (at count k : ℕ)
+    → ((address : ℕ) → at ≤ address → address < at + count → bytes address < 256) → k < count
+    → read_number bytes at count / 256 ^ k % 256 ≡ bytes (at + k)
+read_digit _ _ zero _ _ never = absurd (omega only never)
+read_digit bytes at (suc count) zero are _ =
+    let first : bytes at < 256 = are at (omega only) (omega only) in
+    let here : at ≡ at + 0 = omega only in
+    omega only first ∙ ap bytes here
+read_digit bytes at (suc count) (suc k) are below =
+    let first : bytes at < 256 = are at (omega only) (omega only) in
+    let r : ℕ = read_number bytes (at + 1) count in
+    let rest : r / 256 ^ k % 256 ≡ bytes (at + 1 + k) =
+      read_digit bytes (at + 1) count k (λ address low high. are address (omega only low) (omega only high))
+        (omega only below) in
+    let down : (bytes at + 256 * r) / 256 ≡ r = omega only first in
+    let split : (bytes at + 256 * r) / 256 ^ suc k ≡ r / 256 ^ k =
+      ap (λ d. (bytes at + 256 * r) / d) (pow-succ' 256 k)
+      ∙ sym (div-div-eq-div-mul (bytes at + 256 * r) 256 (256 ^ k))
+      ∙ ap (λ n. n / 256 ^ k) down in
+    let place : at + 1 + k ≡ at + suc k = omega only in
+    ap (λ n. n % 256) split ∙ rest ∙ ap bytes place
+
+-- The state once the pieces from `at` on are stored, the last first, each with the bytes that its
+-- load read from `old`.
+put_state : (old : ℕ → ℕ) (vt vf at : ℕ) → List W.Width → State → State
+put_state _ _ _ _ [] s = s
+put_state old vt vf at (w ∷ ws) s =
+    with_memory (put_state old vt vf (at + size_of w) ws s)
+      (record (put_state old vt vf (at + size_of w) ws s).store.memory {
+        bytes = write_number (put_state old vt vf (at + size_of w) ws s).store.memory.bytes (vt + at)
+          (size_of w) (read_number old (vf + at) (size_of w));
+      })
+
+pages_put : (old : ℕ → ℕ) (vt vf at : ℕ) (ws : List W.Width) (s : State)
+    → (put_state old vt vf at ws s).store.memory.pages ≡ s.store.memory.pages
+unfolding put_state
+pages_put _ _ _ _ [] _ = refl
+pages_put old vt vf at (w ∷ ws) s = pages_put old vt vf (at + size_of w) ws s
+
+locals_put : (old : ℕ → ℕ) (vt vf at : ℕ) (ws : List W.Width) (s : State)
+    → (put_state old vt vf at ws s).locals ≡ s.locals
+unfolding put_state
+locals_put _ _ _ _ [] _ = refl
+locals_put old vt vf at (w ∷ ws) s = locals_put old vt vf (at + size_of w) ws s
+
+-- The stores copy: each byte that they cover is the one as far into the source, as it was before
+-- them; the rest are as they were.
+puts_copied : (old : ℕ → ℕ) (vt vf at : ℕ) (ws : List W.Width) (s : State)
+    → ((address : ℕ) → vf + at ≤ address → address < vf + at + span ws → old address < 256)
+    → (a : ℕ)
+    → (put_state old vt vf at ws s).store.memory.bytes a
+      ≡ cond (leb (vt + at) a && ltb a (vt + at + span ws)) (old (vf + (a - vt))) (s.store.memory.bytes a)
+unfolding put_state
+puts_copied old vt vf at [] s _ a =
+    let empty : (leb (vt + at) a && ltb a (vt + at + 0)) ≡ false = grind_qf only in
+    rw empty refl
+puts_copied old vt vf at (w ∷ ws) s are a =
+    let rest = puts_copied old vt vf (at + size_of w) ws s
+      (λ address low high. are address (omega only low) (omega only high)) a in
+    by_test (leb (vt + at) a && ltb a (vt + at + size_of w))
+      (λ here.
+        let low : vt + at ≤ a = grind_qf only here in
+        let high : a < vt + at + size_of w = grind_qf only here in
+        let wide : (leb (vt + at) a && ltb a (vt + at + (size_of w + span ws))) ≡ true = grind_qf only (low, high) in
+        let digit : read_number old (vf + at) (size_of w) / 256 ^ (a - (vt + at)) % 256
+            ≡ old (vf + at + (a - (vt + at))) =
+          read_digit old (vf + at) (size_of w) (a - (vt + at))
+            (λ address l h. are address l (omega only h)) (omega only (low, high)) in
+        let place : vf + at + (a - (vt + at)) ≡ vf + (a - vt) = omega only low in
+        rw (here, wide) (digit ∙ ap old place))
+      λ elsewhere.
+        by_test (leb (vt + (at + size_of w)) a && ltb a (vt + (at + size_of w) + span ws))
+          (λ later.
+            let wide : (leb (vt + at) a && ltb a (vt + at + (size_of w + span ws))) ≡ true = grind_qf only later in
+            rw (elsewhere, wide) (rest ∙ rw later refl))
+          λ before.
+            let wide : (leb (vt + at) a && ltb a (vt + at + (size_of w + span ws))) ≡ false =
+              grind_qf only (elsewhere, before) in
+            rw (elsewhere, wide) (rest ∙ rw before refl)
+
+-- What the loads leave on the stack: for each piece, its destination and the bytes it read.
+pushed : (old : ℕ → ℕ) (vt vf at : ℕ) → List W.Width → Stack → Stack
+pushed _ _ _ _ [] vs = vs
+pushed old vt vf at (w ∷ ws) vs =
+    pushed old vt vf (at + size_of w) ws (i64_of (read_number old (vf + at) (size_of w)) ∷ i32_of vt ∷ vs)
 
 -- ---- Locals
 
@@ -521,6 +636,44 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
           (exits_before h m {a = W.br_if 1 ⨾ done} (exits_br_if h m 1 taken)),
         it)
 
+  -- ---- Small copies
+
+  -- The loads keep the state, and leave each piece's destination and bytes on the stack.
+  loads_run : (t vt vf count : ℕ) (s : State)
+      → get_elem? s.locals t ≡ some (i64_of vt) → get_elem? s.locals (t + 1) ≡ some (i64_of vf)
+      → vt % 2 ^ 32 ≡ vt → vf % 2 ^ 32 ≡ vf
+      → vf + count ≤ s.store.memory.pages * page_size
+      → (at : ℕ) (ws : List W.Width) → at + span ws ≤ count → (vs : Stack)
+      → Leads h m s vs (loads_of t at ws) s (pushed s.store.memory.bytes vt vf at ws vs)
+  unfolding loads_of compute pushed
+  loads_run _ _ _ _ _ _ _ _ _ _ _ [] _ vs = leads_done h m
+  loads_run t vt vf count s get_to get_from wrap_to wrap_from fits at (w ∷ ws) enough vs =
+      let inside : is_inside s.store.memory (vf + at) (size_of w) ≡ true =
+        (leb-eq-true_iff (vf + at + size_of w) (s.store.memory.pages * page_size)).1 (omega only (fits, enough)) in
+      leads_then h m
+        {a = W.local_get t ⨾ as_address then W.local_get (t + 1) ⨾ as_address then one (W.load W.i64 w W.unsigned at)}
+        (leads_straight h m _ (rw (get_to, wrap_to, get_from, wrap_from, inside) refl))
+        (loads_run t vt vf count s get_to get_from wrap_to wrap_from fits (at + size_of w) ws (omega only enough)
+          (i64_of (read_number s.store.memory.bytes (vf + at) (size_of w)) ∷ i32_of vt ∷ vs))
+
+  -- The stores, the last piece first, each with what its load left.
+  stores_run : (vt vf count : ℕ) (old : ℕ → ℕ) (s : State)
+      → vt + count ≤ s.store.memory.pages * page_size
+      → (at : ℕ) (ws : List W.Width) → at + span ws ≤ count → (vs : Stack)
+      → Leads h m s (pushed old vt vf at ws vs) (stores_of at ws) (put_state old vt vf at ws s) vs
+  unfolding stores_of compute pushed put_state
+  stores_run _ _ _ _ _ _ _ [] _ vs = leads_done h m
+  stores_run vt vf count old s fits at (w ∷ ws) enough vs =
+      let pages : (put_state old vt vf (at + size_of w) ws s).store.memory.pages ≡ s.store.memory.pages =
+        pages_put old vt vf (at + size_of w) ws s in
+      let inside : is_inside (put_state old vt vf (at + size_of w) ws s).store.memory (vt + at) (size_of w) ≡ true =
+        (leb-eq-true_iff (vt + at + size_of w) ((put_state old vt vf (at + size_of w) ws s).store.memory.pages * page_size)).1
+          (omega only (fits, enough, pages)) in
+      leads_then h m {a = stores_of (at + size_of w) ws}
+        (stores_run vt vf count old s fits (at + size_of w) ws (omega only enough)
+          (i64_of (read_number old (vf + at) (size_of w)) ∷ i32_of vt ∷ vs))
+        (leads_straight h m _ (rw inside refl))
+
   -- ---- Commands
 
   pub command_runs : (t : ℕ) (c : Command) → IfSome (command_code cframe t c) (Does c t)
@@ -699,8 +852,85 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
         room = room;
       }
   command_runs t (copy (suc size) to from) =
-      copies (address_code cframe to) (address_code cframe from) refl refl (addresses_run to) (addresses_run from)
+      by_test (leb (suc size) small_copy)
+        (λ small. rw small (small_copies (word_code cframe to) (word_code cframe from) refl refl))
+        λ large. rw large
+          (copies (address_code cframe to) (address_code cframe from) refl refl (addresses_run to) (addresses_run from))
     where
+      small_copies : (o_to o_from : Option Code) → word_code cframe to ≡ o_to → word_code cframe from ≡ o_from
+          → IfSome (o_to >> some (one (W.local_set t)) >> o_from >> some (one (W.local_set (t + 1)))
+              >> some (loads_of t 0 (pieces (suc size) (suc size)) then stores_of 0 (pieces (suc size) (suc size))))
+            (Does (copy (suc size) to from) t)
+      small_copies (some x) (some y) is_to is_from = λ bytes are can s shows room vs.
+        let push_to : Pushes to x = subst (λ o. IfSome o (Pushes to)) is_to (words_run to) in
+        let push_from : Pushes from y = subst (λ o. IfSome o (Pushes from)) is_from (words_run from) in
+        let vt : ℕ = value frame bytes to in
+        let vf : ℕ = value frame bytes from in
+        let count : ℕ = suc size in
+        let ws : List W.Width = pieces count count in
+        let old : ℕ → ℕ = s.store.memory.bytes in
+        let covers : span ws ≡ count = pieces_span count count (omega only) in
+        let s1 : State = record s { locals = set s.locals t (i64_of vt) } in
+        let s2 : State = record s1 { locals = set s1.locals (t + 1) (i64_of vf) } in
+        let shows1 : Shows (scene_of bytes are) s1 = set_temporary s t t _ room (omega only) (omega only) shows in
+        let room1 : Room t s1 = room_kept s t t _ room in
+        let shows2 : Shows (scene_of bytes are) s2 = set_temporary s1 t (t + 1) _ room1 (omega only) (omega only) shows1 in
+        let room2 : Room t s2 = room_kept s1 t (t + 1) _ room1 in
+        let fits1 : t + 3 ≤ length s1.locals = room1.fits in
+        let get_to : get_elem? s2.locals t ≡ some (i64_of vt) =
+          get_set_other s1.locals (t + 1) t _ (λ same. omega only same)
+          ∙ get_set_same s.locals t _ (omega only room.fits) in
+        let get_from : get_elem? s2.locals (t + 1) ≡ some (i64_of vf) =
+          get_set_same s1.locals (t + 1) _ (omega only fits1) in
+        let wrap_to : vt % 2 ^ 32 ≡ vt = unwrapped s shows vt count (omega only) can.2 in
+        let wrap_from : vf % 2 ^ 32 ≡ vf = unwrapped_read s shows vf count (omega only) can.3 in
+        let last_to : vt + count - 1 < s.store.memory.pages * page_size =
+          shows.writable _ (can.2 (vt + count - 1) (omega only) (omega only)) in
+        let last_from : vf + count - 1 < s.store.memory.pages * page_size =
+          shows.readable _ (can.3 (vf + count - 1) (omega only) (omega only)) in
+        let loads : Leads h m s2 vs (loads_of t 0 ws) s2 (pushed old vt vf 0 ws vs) =
+          loads_run t vt vf count s2 get_to get_from wrap_to wrap_from (omega only last_from) 0 ws
+            (omega only covers) vs in
+        let stores : Leads h m s2 (pushed old vt vf 0 ws vs) (stores_of 0 ws) (put_state old vt vf 0 ws s2) vs =
+          stores_run vt vf count old s2 (omega only last_to) 0 ws (omega only covers) vs in
+        let final : State = put_state old vt vf 0 ws s2 in
+        let pages : final.store.memory.pages ≡ s.store.memory.pages = pages_put old vt vf 0 ws s2 in
+        let locals : final.locals ≡ s2.locals = locals_put old vt vf 0 ws s2 in
+        let sources : (address : ℕ) → vf + 0 ≤ address → address < vf + 0 + span ws → old address < 256 =
+          λ address low high.
+            subst (λ v. v < 256) (sym (shows.has_bytes address (can.3 address (omega only low) (omega only (high, covers)))))
+              (are address) in
+        record {
+          state = final;
+          leads = leads_then h m {a = x} (push_to bytes are s shows can.0 vs)
+            (leads_then h m {a = W.local_set t ⨾ done} (leads_straight h m _ (sets_local s t _ vs (omega only room.fits)))
+              (leads_then h m {a = y} (push_from bytes are s1 shows1 can.1 vs)
+                (leads_then h m {a = W.local_set (t + 1) ⨾ done}
+                  (leads_straight h m _ (sets_local s1 (t + 1) _ vs (omega only fits1)))
+                  (leads_then h m loads stores))));
+          shows = record {
+            pointer = rw locals shows2.pointer;
+            small = rw pages shows.small;
+            readable = λ address may. rw pages (shows.readable address may);
+            writable = λ address may. rw pages (shows.writable address may);
+            has_bytes = λ address readable.
+              puts_copied old vt vf 0 ws s2 sources address
+              ∙ by_test (leb vt address && ltb address (vt + count))
+                  (λ inside.
+                    let low : vt ≤ address = grind_qf only inside in
+                    let high : address < vt + count = grind_qf only inside in
+                    let starts : (leb (vt + 0) address && ltb address (vt + 0 + span ws)) ≡ true =
+                      grind_qf only (low, high, covers) in
+                    rw (starts, inside) (shows.has_bytes (vf + (address - vt)) (can.3 _ (omega only) (omega only (low, high)))))
+                  λ outside.
+                    let elsewhere : (leb (vt + 0) address && ltb address (vt + 0 + span ws)) ≡ false =
+                      grind_qf only (outside, covers) in
+                    rw (elsewhere, outside) (shows.has_bytes address readable);
+          };
+          room = record { apart = room.apart; fits = rw locals room2.fits };
+        }
+      small_copies none _ _ _ = tt
+      small_copies (some _) none _ _ = tt
       copies : (o_to o_from : Option Code) → address_code cframe to ≡ o_to → address_code cframe from ≡ o_from
           → IfSome (address_code cframe to) (Addresses to) → IfSome (address_code cframe from) (Addresses from)
           → IfSome (o_to >> o_from >> some (W.const (i32_of (suc size % 2 ^ 32)) ⨾ W.memory_copy ⨾ done))

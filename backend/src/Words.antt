@@ -19,7 +19,10 @@ from RattleMini.Words use
 use Wasm.Syntax as W
 from WasmBackend.Helpers use compare_bytes_function, long_division_function, multiply_high_function
 from Wasm.Syntax use Code, FunctionType, Instr, done, i32_of, i64_of, int, ◌then◌, ◌⨾◌
-from std.List use [], ◌∷◌
+from Wasm.Memory use size_of
+from native.Bool use leb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 
 -- What stays the same while a function runs: where items are, and the thread's block.
@@ -100,6 +103,34 @@ infixr 15 ◌>>◌
 abbrev pub temporaries : ℕ
 temporaries = 3
 
+-- Engines make `memory.copy` a call into the runtime, so a copy of at most this many bytes goes as
+-- loads and stores instead.
+abbrev pub small_copy : ℕ
+small_copy = 64
+
+-- The pieces of a small copy of `left` bytes: 8 bytes while there are 8, then 4, 2, 1.
+unfoldable pub pieces : (fuel left : ℕ) → List W.Width
+pieces zero _ = []
+pieces (suc fuel) left =
+    cond (leb 8 left) (W.bits64 ∷ pieces fuel (left - 8))
+      (cond (leb 4 left) (W.bits32 ∷ pieces fuel (left - 4))
+        (cond (leb 2 left) (W.bits16 ∷ pieces fuel (left - 2))
+          (cond (leb 1 left) (W.bits8 ∷ pieces fuel (left - 1)) [])))
+
+-- With the destination in the temporary `t` and the source in `t + 1`: for each piece from `at` on,
+-- its destination and then its bytes, on the stack. Every load comes before any store, so the source
+-- and the destination may overlap.
+unfoldable pub loads_of : (t at : ℕ) → List W.Width → Code
+loads_of _ _ [] = done
+loads_of t at (w ∷ ws) =
+    (W.local_get t ⨾ as_address then W.local_get (t + 1) ⨾ as_address then one (W.load W.i64 w W.unsigned at))
+    then loads_of t (at + size_of w) ws
+
+-- Then the stores, the last piece first.
+unfoldable pub stores_of : (at : ℕ) → List W.Width → Code
+stores_of _ [] = done
+stores_of at (w ∷ ws) = stores_of (at + size_of w) ws then one (W.store W.i64 w at)
+
 -- With the count on the stack, and the two other operands in the temporaries `t` and `t + 1`: the
 -- bulk instruction, unless the count is 0.
 abbrev pub unless_none : (t : ℕ) → Instr → Code
@@ -165,9 +196,12 @@ mod _ (frame : Frame) where
   -- No bytes touch no memory, wherever the addresses point, but WebAssembly's bulk instructions
   -- trap on an address outside the memory even then. So none of them runs with a count of 0.
   command_code _ (copy zero _ _) = some done
-  command_code _ (copy (suc size) to from) =
-      address_code to >> address_code from
-      >> some (W.const (i32_of (suc size % 2 ^ 32)) ⨾ W.memory_copy ⨾ done)
+  command_code t (copy (suc size) to from) =
+      cond (leb (suc size) small_copy)
+        (word_code to >> some (one (W.local_set t)) >> word_code from >> some (one (W.local_set (t + 1)))
+          >> some (loads_of t 0 (pieces (suc size) (suc size)) then stores_of 0 (pieces (suc size) (suc size))))
+        (address_code to >> address_code from
+          >> some (W.const (i32_of (suc size % 2 ^ 32)) ⨾ W.memory_copy ⨾ done))
   command_code t (move_bytes to from count) =
       word_code to >> some (one (W.local_set t)) >> word_code from >> some (one (W.local_set (t + 1)))
       >> word_code count >> some (unless_none t W.memory_copy)
