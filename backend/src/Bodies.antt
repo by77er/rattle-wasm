@@ -187,6 +187,32 @@ float_change W.f32 W.f64 = one (W.change W.promote)
 float_change W.f64 W.f32 = one (W.change W.demote)
 float_change _ _ = done
 
+-- The modulus that widens a system call's operand of this type with zeros, if it needs one; `none`
+-- for a type that a system call is not passed.
+abbrev pub call_modulus : Concrete → Option (Option ℕ)
+call_modulus (scalar Ty.bool) = some (some (2 ^ 8))
+call_modulus (scalar (Ty.int IntTy.u8)) = some (some (2 ^ 8))
+call_modulus (scalar (Ty.int IntTy.i8)) = some (some (2 ^ 8))
+call_modulus (scalar (Ty.int IntTy.u16)) = some (some (2 ^ 16))
+call_modulus (scalar (Ty.int IntTy.i16)) = some (some (2 ^ 16))
+call_modulus (scalar (Ty.int IntTy.u32)) = some (some (2 ^ 32))
+call_modulus (scalar (Ty.int IntTy.i32)) = some (some (2 ^ 32))
+call_modulus (scalar (Ty.int IntTy.u64)) = some none
+call_modulus (scalar (Ty.int IntTy.i64)) = some none
+call_modulus (scalar Ty.usize) = some none
+call_modulus (scalar Ty.isize) = some none
+call_modulus (scalar Ty.raw_pointer) = some none
+call_modulus (scalar Ty.non_null) = some none
+call_modulus _ = none
+
+abbrev pub widened : Option ℕ → Code
+widened none = done
+widened (some modulus) = number_code modulus then one (W.binary W.i64 (W.rem W.unsigned))
+
+unfoldable pub all_codes : List Code → Code
+all_codes [] = done
+all_codes (first ∷ rest) = first then all_codes rest
+
 mod _ (frame : Frame) (stack_limit : ℕ) where
   -- ---- Words that a call passes
 
@@ -252,6 +278,20 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
     host_call h operands result = do
       passed ← traverse (as_word context plan) operands
       some (all_passed passed then W.call (host_index h) ⨾ keep temporary result)
+
+    -- A system call's words, as Rattle's x86-64 backend passes them: a value of fewer than eight
+    -- bytes is extended with zeros (its lowering's `builder.rt`, `Word`), and a pointer or a 64-bit
+    -- integer goes as it is. Other operands are not compiled.
+    abbrev pub operand_type : Operand → Option Concrete
+    operand_type (Operand.copy local) = bind (plan.home local) λ home. some home.type
+    operand_type (Operand.constant ty _) = concrete context ty
+
+    unfoldable pub call_word : Operand → Option Code
+    call_word a = do
+      passed ← as_word context plan a
+      own ← operand_type a
+      modulus ← call_modulus own
+      some (passed_code passed then widened modulus)
 
     -- `result` is the function's result type.
     unfoldable pub return_code : (result : Concrete) → Operand → Option Code
@@ -376,9 +416,9 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
     special to (intrinsic (system_call name) operands) =
         bind (plan.home to) λ home. do
           number ← call_number name
-          passed ← traverse (as_word context plan) (take 6 operands)
+          passed ← traverse call_word (take 6 operands)
           some (number_code number
-              then all_passed passed then all_passed (replicate (6 - length passed) (a_number 0))
+              then all_codes passed then all_passed (replicate (6 - length passed) (a_number 0))
               then W.call (host_index calls_system) ⨾ keep temporary home)
     -- There is one thread. A wait may end at once, as MIR lets it; a wake finds no one; and a new
     -- thread can't start.
