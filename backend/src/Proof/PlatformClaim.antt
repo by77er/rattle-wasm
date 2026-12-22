@@ -2,11 +2,12 @@
 -- keeps the contract.
 --
 -- After Rattle's x86-64 chain (`Rattle.linux.specs.Claim.KeepsClaim` and `Rattle.linux.specs.Lemmas.
--- Claim.executable_meets_claim`, Apache-2.0, Anthropic PBC; `same_parts`, `among_calls` and
--- `as_shown` are adapted from the latter): a run of the entry that ends shows a status and a trace
--- (`PlatformSafety.WasmShows`), and what it shows keeps the claim (`KeepsClaim`): it hasn't
--- crashed, it panics only if the claim may, `always` holds of its requests and replies, `ensures`
--- holds of them with the exit status, and it asks only for what `main`'s limit allows.
+-- Claim.executable_meets_claim`, Apache-2.0, Anthropic PBC; `among_calls` and `as_shown` are
+-- adapted from the latter, and so is `PlatformSafety.same_parts`): a run of the entry that ends
+-- shows a status and a trace (`PlatformSafety.WasmShows`), and what it shows keeps the claim
+-- (`KeepsClaim`): it hasn't crashed, it panics only if the claim may, `always` holds of its
+-- requests and replies, `ensures` holds of them with the exit status, and it asks only for what
+-- `main`'s limit allows.
 --
 -- `module_meets_claim` takes `IsVerified` (`RattleGuarantees.Verified`) for x86-64, as the backend
 -- lays out its types, with Linux's system calls and loader: the program that the crates link to is
@@ -53,6 +54,8 @@ from WasmBackend.Program use Layout, module_of
 from WasmBackend.Proof.Host use HostContract
 from WasmBackend.Proof.PlatformSolo use one_step, steps_then
 use WasmBackend.Proof.PlatformSafety as S
+from WasmBackend.Proof.PlatformSafety use same_parts
+from WasmBackend.Proof.Alone use main_thread
 from std.Bool use Bool, false, true
 from std.HLevel use ⊥_prop
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -83,15 +86,6 @@ pub record KeepsClaim {κ μ} (table : String → Option SystemCall) (claim : Cl
   pub limit : ShowsOnly table claim.limit status shown
 
 -- ---- Traces
-
-same_parts : (a b : List Event) (x y : Event) → a ++ [ x ] ≡ b ++ [ y ] → (a ≡ b) × (x ≡ y)
-same_parts [] [] _ _ same = (refl, grind_qf)
-same_parts [] [ _ ] _ _ never = absurd grind_qf
-same_parts [] (_ ∷ _) _ _ never = absurd grind_qf
-same_parts [ _ ] [] _ _ never = absurd grind_qf
-same_parts (_ ∷ _) [] _ _ never = absurd grind_qf
-same_parts (_ ∷ a) (_ ∷ b) x y same =
-    let rest = same_parts a b x y grind_qf in (grind_qf rest.0, rest.1)
 
 among_calls : (table : String → Option SystemCall) (Allowed : Builtin → Type 0) (trace : List Event)
     → RequestsOnly table Allowed trace
@@ -176,8 +170,8 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
   -- What a run shows is a trace that MIR may have.
   shown_trace : {o : I.Outcome} {status : Status} {shown : List Event} → WasmShows o status shown
       → (trace : List Event) × MayHaveTrace program main trace × (calls_in trace ≡ shown)
-  shown_trace (S.WasmShows.aborts {trace = trace} ends) = (trace, ended_with program main ends, refl)
-  shown_trace (S.WasmShows.calls_exit {earlier = earlier} _ ends) = (earlier, before_stop program main ends, refl)
+  shown_trace (S.WasmShows.aborts {trace = trace} ends _) = (trace, ended_with program main ends, refl)
+  shown_trace (S.WasmShows.calls_exit {earlier = earlier} _ ends _ _) = (earlier, before_stop program main ends, refl)
   shown_trace (S.WasmShows.exits {trace = trace} _ _ ends _) = (trace, ended_with program main ends, refl)
 
   mod _ {κ μ} {claim : Claim {κ, μ}} (correct : IsCorrect program source.main claim) where
@@ -185,15 +179,15 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     ends_well : {o : I.Outcome} {status : Status} {shown : List Event} → WasmShows o status shown
         → ∥ ((status ≡ panicked → claim.may_panic ≡ true)
             × ((code : ℕ) → status ≡ exited code → claim.ensures code shown)) ∥₁
-    ends_well (S.WasmShows.aborts {kind} {trace} ends) =
+    ends_well (S.WasmShows.aborts {kind} {trace} ends _) =
         ∥∥₁_map (correct.ends_well (aborted kind) trace ends) λ it.
           (λ panics.
             (subst (λ k. MayEndAs claim (aborted k) trace) (only_user kind panics) it).lower,
             λ code exits. absurd (never_exits kind code exits))
-    ends_well (S.WasmShows.calls_exit {earlier} {thread} {last} {code} has_code ends) =
-        ∥∥₁_map (correct.ends_well stopped (earlier ++ [ requested thread last ]) ends)
+    ends_well (S.WasmShows.calls_exit {earlier} {last} {code} has_code ends _ _) =
+        ∥∥₁_map (correct.ends_well stopped (earlier ++ [ requested main_thread last ]) ends)
           λ (earlier', last', status, same, exit, ensures).
-            let (same_earlier, same_last) = same_parts earlier' earlier last' (requested thread last) same in
+            let (same_earlier, same_last) = same_parts earlier' earlier last' (requested main_thread last) same in
             let same_status : status % 256 ≡ code % 256 =
               grind_qf only (exit.is_it ∙ same_last, has_code, exit.arguments) in
             (λ never. absurd (cc only never),
@@ -211,17 +205,17 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
 
     has_not_crashed : {o : I.Outcome} {status : Status} {shown : List Event} → WasmShows o status shown
         → ¬ (status ≡ crashed)
-    has_not_crashed (S.WasmShows.aborts {kind} _) = never_crashes kind
-    has_not_crashed (S.WasmShows.calls_exit _ _) = λ never. cc only never
+    has_not_crashed (S.WasmShows.aborts {kind} _ _) = never_crashes kind
+    has_not_crashed (S.WasmShows.calls_exit _ _ _ _) = λ never. cc only never
     has_not_crashed (S.WasmShows.exits _ _ _ _) = λ never. cc only never
 
     -- A panic is a user's abort.
     panic_is : {o : I.Outcome} {status : Status} {shown : List Event} → WasmShows o status shown
         → status ≡ panicked
         → (trace : List Event) × MayEnd program main (aborted user_abort) trace
-    panic_is (S.WasmShows.aborts {kind} {trace} ends) panics =
+    panic_is (S.WasmShows.aborts {kind} {trace} ends _) panics =
         (trace, subst (λ k. MayEnd program main (aborted k) trace) (only_user kind panics) ends)
-    panic_is (S.WasmShows.calls_exit _ _) never = absurd (cc only never)
+    panic_is (S.WasmShows.calls_exit _ _ _ _) never = absurd (cc only never)
     panic_is (S.WasmShows.exits _ _ _ _) never = absurd (cc only never)
 
     shows_only : (limit : Option (Builtin → Type 0))

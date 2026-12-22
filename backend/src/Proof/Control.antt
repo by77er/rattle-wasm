@@ -19,14 +19,15 @@ from RattleTrees.Proofs.Tree use again, iterate_unfold, root-node
 from RattleTrees.Tree use Tree, iterate, node, pure, step, ◌>>=◌
 from Wasm.Interpreter use
     Host, Outcome, Spent, Trapped, after_label, branching, compute, finished, out_of_fuel, perform, run, stuck, trapping
-from Wasm.Step use Stack, State, split
+from Wasm.Step use Stack, State, Store, split
+from RattleDenotation.Platform use calls_in
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Instr, Module, done, i32_of, ◌then◌, ◌⨾◌
 from WasmBackend.Proof.Reaches use
     Answers, End, Now, Platform, Reaches, aborted, aborts, aborts-bind, chooses, ends, faulted, faults, faults-bind, reaches-bind,
     returned, runs_out, shortage, stopped, stops-bind
 from WasmCompiler.Compile use under
-from WasmBackend.Proof.HostHistory use Heard
+from WasmBackend.Proof.HostHistory use Exited, Heard, Seen
 from WasmCompiler.Correct use then-done, then-then
 from native.Bool use eqb
 from native.List use get_elem?
@@ -44,14 +45,17 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
       (rest : Code) (o : Outcome) : Type 0 where
     spent : Spent o → After labels before t vs rest o
     may_fault : {after : Now} → Reaches platform answers before t after faulted → After labels before t vs rest o
-    stops : {after : Now} {kind : AbortKind}
+    -- MIR aborts: the code traps, and the host has seen MIR's calls.
+    stops : {after : Now} {kind : AbortKind} {store : Store}
         → Reaches platform answers before t after (aborted kind)
-        → Trapped o
+        → Seen platform store.history (calls_in after.trace)
+        → o ≡ trapping store
         → After labels before t vs rest o
-    -- A system call exited: the host gave no reply, so the code traps.
-    halts : {after : Now}
+    -- A system call exited: the host, asked for it, gave no reply, so the code traps.
+    halts : {after : Now} {store : Store}
         → Reaches platform answers before t after stopped
-        → Trapped o
+        → Exited h platform after.trace store
+        → o ≡ trapping store
         → After labels before t vs rest o
     goes_on : {after : Now} {locals : Locals} {s : State} {fuel : ℕ}
         → Reaches platform answers before t after (returned (normally locals))
@@ -86,8 +90,8 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
       → After labels before (t >>= f) vs rest o
   prefixed _ (spent is) = spent is
   prefixed {f = f} first (may_fault it) = may_fault (reaches-bind f first it)
-  prefixed {f = f} first (stops it is) = stops (reaches-bind f first it) is
-  prefixed {f = f} first (halts it is) = halts (reaches-bind f first it) is
+  prefixed {f = f} first (stops it heard is) = stops (reaches-bind f first it) heard is
+  prefixed {f = f} first (halts it heard is) = halts (reaches-bind f first it) heard is
   prefixed {f = f} first (goes_on {fuel = fuel} it fits heard within is) =
       goes_on {fuel = fuel} (reaches-bind f first it) fits heard within is
   prefixed {f = f} first (leaves {depth = depth} it fits heard is) =
@@ -126,8 +130,8 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
           → After labels before (first locals >>= and_then second) vs rest o
       continue (spent is) = spent is
       continue (may_fault it) = may_fault (faults-bind (and_then second) it)
-      continue (stops it is) = stops (aborts-bind (and_then second) it) is
-      continue (halts it is) = halts (stops-bind (and_then second) it) is
+      continue (stops it heard is) = stops (aborts-bind (and_then second) it) heard is
+      continue (halts it heard is) = halts (stops-bind (and_then second) it) heard is
       continue (goes_on {after = after} {locals = locals'} {s = s'} {fuel = fuel'} it fits' heard' within' is) =
           subst (After labels before (first locals >>= and_then second) vs rest) (sym is)
             (prefixed it (second_ok rest fuel' after locals' s' vs fits' heard' within'))
@@ -234,8 +238,8 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
     unfolding after_label
     leaves_block fuel _ (spent is) = spent (is.0, ap (outside fuel vs rest) is.1)
     leaves_block fuel _ (may_fault it) = may_fault (faults-bind _ it)
-    leaves_block fuel _ (stops it is) = stops (aborts-bind _ it) (is.0, ap (outside fuel vs rest) is.1)
-    leaves_block fuel _ (halts it is) = halts (stops-bind _ it) (is.0, ap (outside fuel vs rest) is.1)
+    leaves_block fuel _ (stops it heard is) = stops (aborts-bind _ it) heard (ap (outside fuel vs rest) is)
+    leaves_block fuel _ (halts it heard is) = halts (stops-bind _ it) heard (ap (outside fuel vs rest) is)
     leaves_block fuel within (goes_on {s = s'} {fuel = fuel'} it fits heard _ is) = elim (nothing_left fuel' s' []) [
       | inl ended ↦ spent (ended.0, ap (outside fuel vs rest) (is ∙ ended.1))
       | inr ended ↦
@@ -257,8 +261,8 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
     unfolding after_label
     leaves_if fuel _ (spent is) = spent (is.0, ap (outside fuel vs rest) is.1)
     leaves_if fuel _ (may_fault it) = may_fault it
-    leaves_if fuel _ (stops it is) = stops it (is.0, ap (outside fuel vs rest) is.1)
-    leaves_if fuel _ (halts it is) = halts it (is.0, ap (outside fuel vs rest) is.1)
+    leaves_if fuel _ (stops it heard is) = stops it heard (ap (outside fuel vs rest) is)
+    leaves_if fuel _ (halts it heard is) = halts it heard (ap (outside fuel vs rest) is)
     leaves_if fuel within (goes_on {s = s'} {fuel = fuel'} it fits heard _ is) = elim (nothing_left fuel' s' []) [
       | inl ended ↦ spent (ended.0, ap (outside fuel vs rest) (is ∙ ended.1))
       | inr ended ↦ goes_on {fuel = fuel} it fits heard within (ap (outside fuel vs rest) (is ∙ ended))
@@ -381,8 +385,8 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
             → After labels after (again (round tree) (inl locals')) vs rest o
         steps (spent is) = spent is
         steps (may_fault it) = may_fault (once it)
-        steps (stops it is) = stops (once it) is
-        steps (halts it is) = halts (once it) is
+        steps (stops it heard is) = stops (once it) heard is
+        steps (halts it heard is) = halts (once it) heard is
         steps (goes_on {fuel = fuel} it fits heard within' is) = goes_on {fuel = fuel} (once it) fits heard within' is
         steps (leaves {depth = depth} it fits heard is) = leaves {depth = depth} (once it) fits heard is
         steps (hands_back it gives heard is) = hands_back (once it) gives heard is
@@ -408,10 +412,10 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
             → After labels before (iterate (round tree) locals) vs rest (seen fuel o)
         once_round later (spent is) = spent (is.0, ap (seen fuel) is.1)
         once_round later (may_fault it) = may_fault (unrolled (faults-bind _ (faults-bind _ it)))
-        once_round later (stops it is) =
-            stops (unrolled (aborts-bind _ (aborts-bind _ it))) (is.0, ap (seen fuel) is.1)
-        once_round later (halts it is) =
-            halts (unrolled (stops-bind _ (stops-bind _ it))) (is.0, ap (seen fuel) is.1)
+        once_round later (stops it heard is) =
+            stops (unrolled (aborts-bind _ (aborts-bind _ it))) heard (ap (seen fuel) is)
+        once_round later (halts it heard is) =
+            halts (unrolled (stops-bind _ (stops-bind _ it))) heard (ap (seen fuel) is)
         once_round later (goes_on {s = s'} {fuel = fuel'} it fits' heard' _ is) = elim (back fuel' s' []) [
           | inl ended ↦ spent (ended.0, ap (seen fuel) (is ∙ ended.1))
           | inr ended ↦
@@ -453,13 +457,13 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
   -- The code traps, unless the fuel runs out first.
   abbrev pub Traps : Code → Type 0
   Traps code = (rest : Code) (fuel : ℕ) (s : State) (vs : Stack)
-      → Spent (run h m fuel s vs (code then rest)) ⊎ Trapped (run h m fuel s vs (code then rest))
+      → Spent (run h m fuel s vs (code then rest)) ⊎ (run h m fuel s vs (code then rest) ≡ trapping s.store)
 
   pub unreachable_traps : Traps (W.unreachable ⨾ done)
   unfolding run perform compute
   unreachable_traps rest zero s vs = inl (_, refl)
   unreachable_traps rest (suc zero) s vs = inl (_, refl)
-  unreachable_traps rest (suc (suc fuel)) s vs = inr (_, refl)
+  unreachable_traps rest (suc (suc fuel)) s vs = inr refl
 
   -- Whatever the code does, where MIR's tree faults.
   pub fault_ok : {labels : ℕ → ℕ} {tree : Locals → Tree (Op ⊕ Call) Flow} {code : Code}
@@ -475,19 +479,19 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
   pub abort_ok : {labels : ℕ → ℕ} {tree : Locals → Tree (Op ⊕ Call) Flow} {code : Code}
       → Traps code
       → ((before : Now) (locals : Locals)
-          → (after : Now) × (kind : AbortKind) × Reaches platform answers before (tree locals) after (aborted kind))
+          → (kind : AbortKind) × Reaches platform answers before (tree locals) before (aborted kind))
       → Follows labels tree code
-  abort_ok traps aborting rest fuel before locals s vs fits _ _ =
+  abort_ok traps aborting rest fuel before locals s vs fits heard _ =
       let it = aborting before locals in
       elim (traps rest fuel s vs) [
         | inl ran_out ↦ spent ran_out
-        | inr trapped ↦ stops {after = it.0} {kind = it.1} it.2 trapped
+        | inr trapped ↦ stops {after = before} {kind = it.0} it.1 heard trapped
       ]
 
   pub aborting_ok : {labels : ℕ → ℕ} {code : Code} (kind : AbortKind)
       → Traps code → Follows labels (λ _. aborting kind) code
   aborting_ok {labels} {code} kind traps =
-      abort_ok {labels = labels} {code = code} traps λ before _. (before, kind, aborts (root-node _))
+      abort_ok {labels = labels} {code = code} traps λ before _. (kind, aborts (root-node _))
 
   -- A reservation that may fail, where the code traps.
   pub reserve_ok : {labels : ℕ → ℕ} {code : Code} {room : Room} {kind : AbortKind}
@@ -497,7 +501,7 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
       → Follows labels (λ locals. reserving true room (inner locals) >>= next) code
   reserve_ok {labels} {code} {room} {kind} {inner} {next} short traps =
       abort_ok {labels = labels} {code = code} traps
-        λ before locals. (before, kind, aborts-bind next (runs_out (root-node _) short))
+        λ before locals. (kind, aborts-bind next (runs_out (root-node _) short))
 
 -- ---- The labels that `Bodies` gives MIR's exits
 

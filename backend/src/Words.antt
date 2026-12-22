@@ -22,6 +22,7 @@ from RattleMini.Words use
 use Wasm.Syntax as W
 from WasmBackend.Helpers use compare_bytes_function, long_division_function, multiply_high_function
 from Wasm.Syntax use Code, FunctionType, Instr, done, i32_of, i64_of, int, ◌then◌, ◌⨾◌
+from Wasm.Memory use size_of
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 
@@ -111,6 +112,49 @@ infixr 15 ◌>>◌
 -- How many locals of its own a command's code needs, each a word.
 abbrev pub temporaries : ℕ
 temporaries = 3
+
+-- Engines make `memory.copy` a call into the runtime, so a copy of at most this many bytes goes as
+-- loads and stores instead.
+abbrev pub small_copy : ℕ
+small_copy = 64
+
+-- The pieces of a small copy of `left` bytes: 8 bytes while there are 8, then 4, 2, 1.
+unfoldable pub pieces : (fuel left : ℕ) → List W.Width
+pieces zero _ = []
+pieces (suc fuel) left =
+    cond (leb 8 left) (W.bits64 ∷ pieces fuel (left - 8))
+      (cond (leb 4 left) (W.bits32 ∷ pieces fuel (left - 4))
+        (cond (leb 2 left) (W.bits16 ∷ pieces fuel (left - 2))
+          (cond (leb 1 left) (W.bits8 ∷ pieces fuel (left - 1)) [])))
+
+-- With the destination in the temporary `t` and the source in `t + 1`: for each piece from `at` on,
+-- its destination and then its bytes, on the stack. Every load comes before any store, so the source
+-- and the destination may overlap.
+unfoldable pub loads_of : (t at : ℕ) → List W.Width → Code
+loads_of _ _ [] = done
+loads_of t at (w ∷ ws) =
+    (W.local_get t ⨾ as_address then W.local_get (t + 1) ⨾ as_address then one (W.load W.i64 w W.unsigned at))
+    then loads_of t (at + size_of w) ws
+
+-- Then the stores, the last piece first.
+unfoldable pub stores_of : (at : ℕ) → List W.Width → Code
+stores_of _ [] = done
+stores_of at (w ∷ ws) = stores_of (at + size_of w) ws then one (W.store W.i64 w at)
+
+-- Through the temporaries `t` and `t + 1`, the loads, then the stores.
+abbrev pub through_temporaries : (t : ℕ) (word_to word_from : Option Code) → List W.Width → Option Code
+through_temporaries t word_to word_from ws =
+    word_to >> some (one (W.local_set t)) >> word_from >> some (one (W.local_set (t + 1)))
+    >> some (loads_of t 0 ws then stores_of 0 ws)
+
+-- A small copy, from the code for its two addresses and for its two words. One piece needs only the
+-- addresses; more go through the temporaries.
+abbrev pub small_copy_code : (t : ℕ) (at_to at_from word_to word_from : Option Code) → List W.Width
+    → Option Code
+small_copy_code _ at_to at_from _ _ (w ∷ []) =
+    at_to >> at_from >> some (W.load W.i64 w W.unsigned 0 ⨾ W.store W.i64 w 0 ⨾ done)
+small_copy_code t _ _ word_to word_from [] = through_temporaries t word_to word_from []
+small_copy_code t _ _ word_to word_from (w ∷ v ∷ ws) = through_temporaries t word_to word_from (w ∷ v ∷ ws)
 
 -- With the count on the stack, and the two other operands in the temporaries `t` and `t + 1`: the
 -- bulk instruction, unless the count is 0.
@@ -281,9 +325,12 @@ mod _ (frame : Frame) where
   -- trap on an address outside the memory even then. So none of them runs with a count of 0.
   command_code _ (copy zero _ _) = some done
   -- With promoted homes, a copy of a word's width is a load and a store.
-  command_code _ (copy (suc size) to from) = unless_promoted frame.promoted
-      (address_code to >> address_code from
-        >> some (W.const (i32_of (suc size % 2 ^ 32)) ⨾ W.memory_copy ⨾ done))
+  command_code t (copy (suc size) to from) = unless_promoted frame.promoted
+      (cond (leb (suc size) small_copy)
+        (small_copy_code t (address_code to) (address_code from) (word_code to) (word_code from)
+          (pieces (suc size) (suc size)))
+        (address_code to >> address_code from
+          >> some (W.const (i32_of (suc size % 2 ^ 32)) ⨾ W.memory_copy ⨾ done)))
       (elim (width_for (suc size)) [
         | some w ↦ store_code w (address_code to) (word_code (load w from)) (access frame.promoted to w)
         | none ↦ none

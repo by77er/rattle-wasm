@@ -13,9 +13,11 @@
 -- (Apache-2.0, Anthropic PBC) does (`wasm_is_safe`, after `IsSafe`): the status of an exit is
 -- `main`'s byte, or the exit call's first argument modulo 256.
 --
--- Where `main` returns, the host's history shows MIR's requests and replies (`HostHistory.Seen`):
--- the host has seen what the claim speaks of. Where the run traps, that is not stated yet. A run that
--- is out of fuel says nothing yet (termination, and every prefix of a run, are open).
+-- However the run ends, the host's history shows MIR's requests and replies (`HostHistory.Seen`):
+-- the host has seen what the claim speaks of. Where MIR exits through a system call, it has seen
+-- the calls before it, and was asked for it (`HostHistory.AskedExit`): by the words of the request
+-- that MIR makes, whose argument is the status. A run that is out of fuel says nothing yet
+-- (termination, and every prefix of a run, are open).
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌<◌, ◌^◌
 from RattleBehavior.Behavior use Status, exited, has_aborted, has_exited, has_returned, status_for
@@ -44,7 +46,8 @@ from Rattle.x64_refinement.specs.Convention use word_bytes
 from WasmBackend.Proof.Host use HostContract
 from WasmBackend.Proof.PlatformSolo use MachineEnds, solo_ends_on
 from WasmBackend.Proof.PlatformTrace use exit_code
-from WasmBackend.Proof.HostHistory use Seen
+from WasmBackend.Proof.HostHistory use AskedExit, Seen
+from WasmBackend.Proof.Alone use main_thread
 from WasmBackend.Proof.Reaches use End, Now
 use WasmBackend.Proof.Reaches as R
 from WasmBackend.Proof.Answering use answers_at
@@ -127,6 +130,23 @@ asks_exit h m imports fuel word s =
           is ∙ begins h m (suc more) s (asked_with word) (Syn.call (host_index calls_system)) (Syn.drop ⨾ done)
           ∙ ap (after_it h m (suc more) (Syn.drop ⨾ done)) (asks_now h m imports more word s))
 
+-- ---- Traces
+
+-- After `Rattle.linux.specs.Lemmas.Claim.executable_meets_claim` (Apache-2.0, Anthropic PBC).
+pub same_parts : (a b : List Event) (x y : Event) → a ++ [ x ] ≡ b ++ [ y ] → (a ≡ b) × (x ≡ y)
+same_parts [] [] _ _ same = (refl, grind_qf)
+same_parts [] [ _ ] _ _ never = absurd grind_qf
+same_parts [] (_ ∷ _) _ _ never = absurd grind_qf
+same_parts [ _ ] [] _ _ never = absurd grind_qf
+same_parts (_ ∷ _) [] _ _ never = absurd grind_qf
+same_parts (_ ∷ a) (_ ∷ b) x y same =
+    let rest = same_parts a b x y grind_qf in (grind_qf rest.0, rest.1)
+
+-- A request's system request, or `other`.
+abbrev request_of : Event → SystemRequest → SystemRequest
+request_of (requested _ r) _ = r
+request_of _ other = other
+
 mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of source layout ≡ some m)
     (h : Host) (is_for_x86 : source.declarations.target ≡ x86_64)
     where
@@ -177,9 +197,14 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     faults : {o : I.Outcome} (trace : List Event) → MayEnd program main faulted trace → EndsAs o
     -- A trap, or a call of the host's that ends the program (`Host.HostContract.stops`).
     aborts : {kind : AbortKind} {trace : List Event} {t : WS.Store}
-        → MayEnd program main (aborted kind) trace → EndsAs (trapping t)
-    -- A system call that exits: the host gives no reply.
-    calls_exit : {trace : List Event} {t : WS.Store} → MayEnd program main stopped trace
+        → MayEnd program main (aborted kind) trace
+        → Seen platform t.history (calls_in trace)
+        → EndsAs (trapping t)
+    -- A system call that exits: the host, asked for it, gives no reply.
+    calls_exit : {earlier : List Event} {request : SystemRequest} {t : WS.Store}
+        → MayEnd program main stopped (earlier ++ [ requested main_thread request ])
+        → Seen platform t.history (calls_in earlier)
+        → AskedExit h platform t request
         → EndsAs (trapping t)
     -- `main` returns: the entry asks the host to exit (`Whole.exiting`) with `main`'s word.
     exits : {value : Value} {trace : List Event} {word fuel : ℕ} {s : WS.State}
@@ -224,8 +249,9 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
       → W.ProgramEnds h m platform (Mir depth) (Gives contract) o → EndsAs o
   ends_as _ _ W.ProgramEnds.runs_out = runs_out
   ends_as _ depth (W.ProgramEnds.may_fault it) = let (trace, ends) = solo depth it in faults trace ends
-  ends_as _ depth (W.ProgramEnds.traps it) = aborts (solo depth it)
-  ends_as _ depth (W.ProgramEnds.calls_exit it) = calls_exit (solo depth it)
+  ends_as _ depth (W.ProgramEnds.traps it heard) = aborts (solo depth it) heard
+  ends_as _ depth (W.ProgramEnds.calls_exit it ex) =
+      calls_exit (subst (MayEnd program main stopped) ex.is_trace (solo depth it)) ex.heard ex.asked
   ends_as contract depth (W.ProgramEnds.exits {later = later} it gives heard _) =
       exits (solo depth it) (byte_of contract {later = later} gives) heard
 
@@ -240,10 +266,15 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
   -- (to the exit, for an exit through a system call), as `RattleBehavior.Behavior.Shows` has them.
   pub data WasmShows : I.Outcome → Status → List Event → Type 0 where
     aborts : {kind : AbortKind} {trace : List Event} {t : WS.Store} → MayEnd program main (aborted kind) trace
+        -- The host has seen MIR's requests and replies.
+        → Seen platform t.history (calls_in trace)
         → WasmShows (trapping t) (status_for kind) (calls_in trace)
-    calls_exit : {t : WS.Store} {earlier : List Event} {thread : ℕ} {last : SystemRequest} {code : ℕ}
+    calls_exit : {t : WS.Store} {earlier : List Event} {last : SystemRequest} {code : ℕ}
         → last.arguments ≡ [ code ]
-        → MayEnd program main stopped (earlier ++ [ requested thread last ])
+        → MayEnd program main stopped (earlier ++ [ requested main_thread last ])
+        -- The host has seen MIR's requests and replies before the exit, and was asked for it.
+        → Seen platform t.history (calls_in earlier)
+        → AskedExit h platform t last
         → WasmShows (trapping t) (exited (code % 256)) (calls_in earlier)
     exits : {code : ℕ} {trace : List Event} {word fuel : ℕ} {s : WS.State}
         → code < 256
@@ -257,9 +288,9 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
   pub shows_mir : {o : I.Outcome} {status : Status} {shown : List Event} → WasmShows o status shown
       → (outcome : Outcome) × (trace : List Event) × MayEnd program main outcome trace
         × B.Shows (halted outcome trace) status shown
-  shows_mir (aborts {kind} {trace} ends) = (aborted kind, trace, ends, has_aborted)
-  shows_mir (calls_exit {earlier} {thread} {last} has_code ends) =
-      (stopped, earlier ++ [ requested thread last ], ends, has_exited earlier thread last has_code)
+  shows_mir (aborts {kind} {trace} ends _) = (aborted kind, trace, ends, has_aborted)
+  shows_mir (calls_exit {earlier} {last} has_code ends _ _) =
+      (stopped, earlier ++ [ requested main_thread last ], ends, has_exited earlier main_thread last has_code)
   shows_mir (exits {code} {trace} _ _ ends _) = (returned (int u8 (pos code)), trace, ends, has_returned)
 
   mod _ {κ μ} {claim : Claim {κ, μ}} (correct : IsCorrect program source.main claim) where
@@ -270,13 +301,15 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     is_safe (runs_out {t}) = inl (t, refl)
     is_safe (faults trace ends) =
         absurd (∥∥₁_elim (correct.ends_well faulted trace ends) ⊥_prop λ never. never.lower)
-    is_safe (aborts {kind} {trace} ends) = inr ∣ (status_for kind, calls_in trace, aborts ends) ∣₁
-    is_safe (calls_exit {trace} ends) =
-        inr (∥∥₁_map (correct.ends_well stopped trace ends) λ (earlier, last, code, same, exit, _).
-          let is_trace : earlier ++ [ requested exit.thread exit.request ] ≡ trace =
-            ap (λ l. earlier ++ [ l ]) exit.is_it ∙ same in
-          (exited (code % 256), calls_in earlier,
-            calls_exit exit.arguments (subst (MayEnd program main stopped) (sym is_trace) ends)))
+    is_safe (aborts {kind} {trace} ends heard) = inr ∣ (status_for kind, calls_in trace, aborts ends heard) ∣₁
+    is_safe (calls_exit {earlier} {request} ends heard asked) =
+        inr (∥∥₁_map (correct.ends_well stopped (earlier ++ [ requested main_thread request ]) ends)
+          λ (earlier', last, code, same, exit, _).
+            let parts = same_parts earlier' earlier last (requested main_thread request) same in
+            let is_request : exit.request ≡ request =
+              ap (λ e. request_of e request) (exit.is_it ∙ parts.1) in
+            (exited (code % 256), calls_in earlier,
+              calls_exit (subst (λ r. r.arguments ≡ [ code ]) is_request exit.arguments) ends heard asked))
     is_safe (exits {value} {trace} ends byte heard) =
         inr (∥∥₁_map (correct.ends_well (returned value) trace ends) λ (code, small, is_value, _).
           (exited code, calls_in trace,

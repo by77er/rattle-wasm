@@ -50,6 +50,29 @@ Module size (bytes):
 | mandel | 359,844 | 245,102 | 222,580 | 214,036 | 36,574 |
 | trees | 593,684 | 362,354 | 318,325 | 283,867 | 36,552 |
 
+## After change 1: small copies as loads and stores
+
+Branch `proof/copies` (Words `small_copy_code`, proved in `Proof/Commands.antt`): a copy of at most
+64 bytes is pieces of 8, 4, 2 and 1 bytes; one piece (1, 2, 4 or 8 bytes) is one `load` and one
+`store` from the two addresses, more go through two temporaries with every load before any store
+(MIR's `copy` may overlap). Larger copies keep `memory.copy`. Median of 5 runs through `heavy mid 2`
+(load 3.6–5.5), with main's shortest LEB128 merged in. "Before" in Wasmtime is the old modules
+re-timed in the same session (Node: median of 3).
+
+| | before, Wasmtime | **after, Wasmtime** | gain | before, Node | **after, Node** | gain | after / Rust (Wasmtime) | after / Rust (Node) | `memory.copy`s, before → after | bytes, before → after |
+|---|---|---|---|---|---|---|---|---|---|---|
+| collatz | 3.749 | **2.619** | 1.43× | 6.883 | **3.408** | 2.0× | 3.8× | 2.7× | 1,760 → 22 | 358,340 → 252,904 |
+| fib | 2.493 | **2.589** | – | 4.482 | **2.650** | 1.7× | 4.9× | 8.0× | 1,747 → 22 | 356,606 → 251,982 |
+| sieve | 24.85 | **16.19** | 1.53× | 113.1 | **20.12** | 5.6× | 37× | 21× | 3,298 → 31 | 628,153 → 391,629 |
+| sort | 14.56 | **10.19** | 1.43× | 65.78 | **12.35** | 5.3× | 17× | 19× | 3,342 → 31 | 635,120 → 395,101 |
+| mandel | 5.173 | **3.577** | 1.45× | 13.99 | **9.736** | 1.44× | 7.1× | 14× | 1,766 → 22 | 359,844 → 253,920 |
+| trees | 6.174 | **3.885** | 1.59× | 16.51 | **5.171** | 3.2× | 9.1× | 12× | 3,038 → 28 | 593,684 → 372,984 |
+
+Node is now 1.0–2.7× Wasmtime on our modules instead of 1.7–5×: most of V8's excess was the bulk
+copies. `fib` gains nothing in Wasmtime (its copies are few and Cranelift's `memory.copy` of 8 bytes
+was already cheap there); the rest is cause 2. The sizes after include main's shortest LEB128.
+The remaining `memory.copy`s are `move_bytes` and copies over 64 bytes. Raw: `bench/times/copies.tsv`.
+
 ## What the code looks like
 
 `fib`'s body is 292 WebAssembly instructions in ours (`out/variants/fib.wat`, function 148) against
