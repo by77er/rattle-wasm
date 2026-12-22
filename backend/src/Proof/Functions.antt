@@ -262,7 +262,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
   platform = platform_of target setting
 
   abbrev pub cf : CodeFrame
-  cf = record { places = places; image = image; thread = thread }
+  cf = record { places = places; image = image; thread = thread; promoted = [] }
 
   abbrev pub enter_of : Invocation → Tree (Op ⊕ Call) RattleLanguage.Value.Value
   enter_of = enter setting.program

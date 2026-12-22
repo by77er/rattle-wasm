@@ -88,7 +88,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
     (entry : Entry setting image places i memory store params)
     (typed : have_types planned.context (arguments_of i) planned.f.parameters ≡ true) where
   abbrev pub cf : CodeFrame
-  cf = record { places = places; image = image; thread = thread }
+  cf = record { places = places; image = image; thread = thread; promoted = [] }
 
   abbrev pub count : ℕ
   count = length planned.f.parameters

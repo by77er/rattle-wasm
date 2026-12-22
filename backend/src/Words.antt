@@ -19,14 +19,23 @@ from RattleMini.Words use
 use Wasm.Syntax as W
 from WasmBackend.Helpers use compare_bytes_function, long_division_function, multiply_high_function
 from Wasm.Syntax use Code, FunctionType, Instr, done, i32_of, i64_of, int, ◌then◌, ◌⨾◌
-from std.List use [], ◌∷◌
+from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 
--- What stays the same while a function runs: where items are, and the thread's block.
+-- A home that lives in a WebAssembly local instead of the frame: the `width` bytes `depth` below the
+-- frame pointer are local `index`, which holds them as one number.
+pub record Promoted : Type 0 where
+  pub depth : ℕ
+  pub index : ℕ
+  pub width : Width
+
+-- What stays the same while a function runs: where items are, the thread's block, and the homes
+-- that are locals.
 pub record Frame : Type 0 where
   pub places : Places
   pub image : ℕ
   pub thread : ℕ
+  pub promoted : List Promoted
 
 abbrev pub frame_pointer : ℕ
 frame_pointer = 0

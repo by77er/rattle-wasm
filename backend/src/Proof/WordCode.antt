@@ -27,34 +27,72 @@ from WasmBackend.Proof.Arithmetic use
 from WasmBackend.Proof.Runs use Leads, leads_as, leads_done, leads_if, leads_straight, leads_then
 from WasmBackend.Helpers use compare_bytes_function, long_division_function, multiply_high_function
 from WasmBackend.Words use
-    Frame, binary_code, frame_pointer, gives, half_kind, number_code, one, unary_code, width_of, word_code, ◌>>◌
+    Frame, Promoted, binary_code, frame_pointer, gives, half_kind, number_code, one, unary_code, width_of, word_code, ◌>>◌
 from WasmCompiler.Correct use IfSome, both
 from WasmCompiler.Straight use execute
 from native.Bool use eqb, leb, leb-eq-true_iff, ltb
 from native.Bits use bit_and-two-pow-sub-one
 from native.List use get_elem?
 from native.Nat use mod-eq_of_lt
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- The bootstrap's frame, as the backend's code sees it: the frame pointer is in local 0.
 abbrev pub code_frame : Meaning.Frame → Frame
-code_frame f = record { places = f.places; image = f.image; thread = f.thread }
+code_frame f = record { places = f.places; image = f.image; thread = f.thread; promoted = [] }
+
+-- ---- Homes in locals
+
+-- Whether an address is outside every promoted home, for this frame pointer.
+abbrev pub outside : List Promoted → (pointer address : ℕ) → Bool
+outside [] _ _ = true
+outside (p ∷ rest) pointer address =
+    (ltb address (pointer - p.depth) || leb (pointer - p.depth + byte_count p.width) address)
+    && outside rest pointer address
+
+-- No byte of the part is in a promoted home: what each access that is not a promoted home's own
+-- must show before it goes to memory.
+abbrev pub Clear : List Promoted → (pointer start count : ℕ) → Type 0
+Clear promoted pointer start count =
+    (address : ℕ) → start ≤ address → address < start + count → outside promoted pointer address ≡ true
+
+pub clear_empty : (pointer start count : ℕ) → Clear [] pointer start count
+clear_empty _ _ _ _ _ _ = refl
 
 -- What a WebAssembly state shows of a scene: the frame pointer in local 0, and every byte that the
--- scene may read. Everything that it may read or write is inside the memory, and the memory is
--- under 4 GiB, so that no address or size of a part of it wraps round.
-pub record Shows (scene : Scene) (s : State) : Type 0 where
+-- scene may read, but those of the promoted homes. Everything that it may read or write is inside
+-- the memory, and the memory is under 4 GiB, so that no address or size of a part of it wraps round.
+pub record View (promoted : List Promoted) (scene : Scene) (s : State) : Type 0 where
   pub pointer : get_elem? s.locals frame_pointer ≡ some (i64_of scene.frame.pointer)
   pub small : s.store.memory.pages * page_size < 2 ^ 32
   pub readable : (address : ℕ) → scene.rights.may_read address ≡ true
       → address < s.store.memory.pages * page_size
   pub writable : (address : ℕ) → scene.rights.may_write address ≡ true
       → address < s.store.memory.pages * page_size
-  pub has_bytes : (address : ℕ) → scene.rights.may_read address ≡ true
+  pub has_bytes : (address : ℕ)
+      → (outside promoted scene.frame.pointer address && scene.rights.may_read address) ≡ true
       → s.store.memory.bytes address ≡ scene.bytes address
+
+-- With no promoted home, every byte that the scene may read.
+abbrev pub Shows : Scene → State → Type 0
+Shows scene s = View [] scene s
+
+-- Each promoted home's local holds the scene's bytes there, as one number.
+abbrev pub Held : List Promoted → Scene → State → Type 0
+Held [] _ _ = Unit {0}
+Held (p ∷ rest) scene s =
+    (get_elem? s.locals p.index
+      ≡ some (i64_of (read (byte_count p.width) (scene.frame.pointer - p.depth) scene.bytes)))
+    × Held rest scene s
+
+pub record ShowsIn (promoted : List Promoted) (scene : Scene) (s : State) : Type 0 where
+  pub view : View promoted scene s
+  pub held : Held promoted scene s
+
+pub shown_in : {scene : Scene} {s : State} → Shows scene s → ShowsIn [] scene s
+shown_in it = record { view = it; held = tt }
 
 -- ---- Joining code that may be missing
 
