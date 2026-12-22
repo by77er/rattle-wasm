@@ -7,7 +7,7 @@
 
 from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
 from Rattle.object.types use contents-Contents as Kinds
-from RattleLanguage.Options use bind, ◌>>=◌
+from RattleLanguage.Options use bind, only_if, ◌>>=◌
 from RattleLanguage.Syntax use StaticId
 from RattleLanguage.Value use Callee
 from RattleMini.Chunks use Chunk, Datum, literal, pointer, total, zeros
@@ -137,13 +137,14 @@ pub record Layout : Type 0 where
   pub statics : List StaticId
 
 -- Calls `main`, and exits with what it returns, as Rattle's runtime does. It is the module's last
--- function.
+-- function. `main`'s frame ends at the image, where a result that goes by address (one of no
+-- bytes) would be.
 abbrev pub entry : W.Function
 entry = record {
   type = W.plain;
   locals = [];
   body =
-    number_code (name_number "exit_group") then number_code first_frame then number_code first_frame
+    number_code (name_number "exit_group") then number_code first_frame then number_code image
     then number_code 0 then number_code 0 then number_code 0 then number_code 0 then number_code 0
     then number_code 0 then W.call first_own ⨾ number_code 0 then number_code 0 then number_code 0 then number_code 0
     then number_code 0 then W.call (host_index calls_system) ⨾ W.drop ⨾ done
@@ -166,6 +167,8 @@ mod _ (source : Source) where
   unfoldable pub module_of : Layout → Option Module
   module_of layout = do
     found ← laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf)
+    -- Every address and function number fits in 31 bits, as the word code takes them.
+    _ ← only_if (ltb (image + found.1 + length layout.callees + 8) (2 ^ 31)) tt
     let frame = frame_for found.0
     bytes ← data_bytes source layout.statics frame.places 0 layout.datums
     some (record {

@@ -27,7 +27,8 @@ from RattleMini.Operands use callee_code, callee_pointer, code_behind, item_addr
 from RattleMini.Words use Word, load
 from WasmBackend.Proof.Assigning use Poised, scene_at, view_of
 from WasmBackend.Proof.Homes use is_ordered
-from RattleMiniProof.Host use HasTables, HasWord, IsAt
+from RattleMiniProof.Host use HasWord, IsAt
+from WasmBackend.Proof.Image use HasTables
 from RattleMiniProof.Invariant use Heap
 from WasmBackend.Proof.Frame use Activation, Described, Scope, rights_in
 from RattleMiniProof.Machine.Meaning use CanCompute, value

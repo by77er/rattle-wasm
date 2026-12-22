@@ -84,7 +84,7 @@ pub record Activation : Type 1 where
   pub image_not_null : 0 < image
   -- Every datum's address, and the word after it, fit in the memory.
   -- The type tables that the image holds for MIR: descriptors, methods, layouts.
-  pub has_tables : RattleMiniProof.Host.HasTables setting.program.declarations setting.image image places
+  pub has_tables : WasmBackend.Proof.Image.HasTables setting.program.declarations setting.image image places
   -- Each static is where the image says.
   pub static_address : (id : RattleLanguage.Syntax.StaticId) (address : ℕ)
       → RattleMiniProof.Host.IsAt image places (RattleMini.Item.static_item id) address

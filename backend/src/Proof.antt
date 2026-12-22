@@ -36,6 +36,7 @@ pub mod Functions
 pub mod Direct
 pub mod Claims
 pub mod Aggregates
+pub mod Image
 pub mod Scalars
 pub mod Stack
 pub mod Storage
@@ -47,3 +48,4 @@ pub mod Accesses
 pub mod Callees
 pub mod Tables
 pub mod Linking
+pub mod Whole

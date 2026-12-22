@@ -186,7 +186,7 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ) where
     pub static_address : (id : RattleLanguage.Syntax.StaticId) (address : ℕ)
         → RattleMiniProof.Host.IsAt image places (RattleMini.Item.static_item id) address
         → setting.image.static_address id ≡ address
-    pub has_tables : RattleMiniProof.Host.HasTables setting.program.declarations setting.image image places
+    pub has_tables : WasmBackend.Proof.Image.HasTables setting.program.declarations setting.image image places
     pub places_fit : (item : Item) (offset : ℕ)
         → places item ≡ some offset
         → offset < 2 ^ 31 × image + offset + 8 < 2 ^ 32

@@ -92,7 +92,7 @@ from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡�
 
 -- ## Where the block goes (the bootstrap's)
 
-rounds_up : (n step : ℕ) → 0 < step → n ≤ round_up n step
+pub rounds_up : (n step : ℕ) → 0 < step → n ≤ round_up n step
 rounds_up n step is_positive =
     omega only
       (is_positive, div-add-mod' (n + (step - 1)) step, mod-lt (n + (step - 1)) is_positive)

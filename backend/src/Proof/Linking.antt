@@ -4,12 +4,13 @@
 -- puts the callees' code after the six imports and the three helpers. So the callee that the frame
 -- places at `index` has its code at `first_own + index`, which is what `Functions` takes as `placed`.
 
-from Prim.Native.Nat use max, suc, zero, ℕ, ◌+◌, ◌-◌
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
 from RattleMini.Chunks use total
 from RattleMini.Control use round_up
 from RattleFunction.Proofs.Blocks use by_test
-from RattleLanguage.Options use bind
-from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Options use bind, only_if
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from WasmBackend.Proof.Storage use rounds_up
 from RattleLanguage.Syntax use StaticId
 from RattleLanguage.Value use Callee
 from RattleMini.Item use Item, function_item
@@ -28,9 +29,9 @@ from std.List use ◌++◌
 from WasmBackend.Words use Frame
 from WasmBackend.Program use
     Layout, Tree, datum_of, find, frame_for, functions_of, insert, laid, leaf, module_of, node,
-    numbered, places_in, stack_bottom, data_bytes
+    numbered, places_in, stack_bottom, data_bytes, image
 from native.Bool use eqb, ltb
-from native.List use get_elem?
+from native.List use get_elem?, length
 from std.Bool use Bool, false, true, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -151,6 +152,8 @@ unfolding module_of find
 placed source layout m is_module =
     let (found, is_laid, r1) =
       bind_found (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf)) _ is_module in
+    let (_, _, r1) =
+      bind_found (only_if (ltb (image + found.1 + length layout.callees + 8) (2 ^ 31)) tt) _ r1 in
     let (bytes, _, r2) =
       bind_found (data_bytes source layout.statics (places_in found.0) 0 layout.datums) _ r1 in
     let is_m = some-injective _ _ r2 in
@@ -184,6 +187,128 @@ unfolding module_of
 module_helps h source layout m is_module =
     let (found, _, r1) =
       bind_found (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf)) _ is_module in
+    let (_, _, r1) =
+      bind_found (only_if (ltb (image + found.1 + length layout.callees + 8) (2 ^ 31)) tt) _ r1 in
     let (bytes, _, r2) =
       bind_found (data_bytes source layout.statics (places_in found.0) 0 layout.datums) _ r1 in
     subst (Helps h) (some-injective _ _ r2) (helps_of h _ refl refl refl)
+
+-- ---- Where the places are
+
+-- A place in a tree after numbering is a function's number, or was there before.
+pub numbered_bound : (start : ℕ) (callees : List Callee) (t : Tree) (k : ℕ) (i : Item) (q : ℕ)
+    → find (numbered start callees t) k i ≡ some q
+    → ((start ≤ q) × (q < start + length callees)) ⊎ (find t k i ≡ some q)
+unfolding numbered
+numbered_bound _ [] _ _ _ _ found = inr found
+numbered_bound start (first ∷ rest) t k i q found =
+    elim (numbered_bound (suc start) rest _ k i q found) [
+      | inl (low, high) ↦ inl (omega only low, omega only high)
+      | inr earlier ↦
+          elim (find_insert _ (function_item first) start t k i q earlier) [
+            | inl (_, at) ↦ inl (omega only at, omega only at)
+            | inr before ↦ inr before
+          ]
+    ]
+
+-- Laying out ends past where it starts.
+pub laid_grows : (source : Source) (statics : List StaticId) (offset : ℕ) (items : List Item)
+    (t t' : Tree) (end : ℕ)
+    → laid source statics offset items t ≡ some (t', end)
+    → offset ≤ end
+unfolding laid
+laid_grows _ _ offset [] t t' end is =
+    omega only (ap (λ (pair : Tree × ℕ). pair.1) (some-injective _ _ is))
+laid_grows source statics offset (item ∷ rest) t t' end is =
+    let (it, _, rest_is) = bind_found (datum_of source statics anywhere item) _ is in
+    let up = rounds_up offset (max it.align 1) (omega only) in
+    let later =
+      laid_grows source statics (round_up offset (max it.align 1) + total it.chunks) rest _ t' end
+        rest_is in
+    omega only (up, later)
+
+-- A place that laying out gives is before where it ends, or was there before.
+pub laid_bound : (source : Source) (statics : List StaticId) (offset : ℕ) (items : List Item)
+    (t t' : Tree) (end : ℕ)
+    → laid source statics offset items t ≡ some (t', end)
+    → (k : ℕ) (i : Item) (q : ℕ) → find t' k i ≡ some q
+    → (q ≤ end) ⊎ (find t k i ≡ some q)
+unfolding laid
+laid_bound _ _ _ [] t t' _ is k i q found =
+    let same : t ≡ t' = ap (λ (pair : Tree × ℕ). pair.0) (some-injective _ _ is) in
+    inr (subst (λ x. find x k i ≡ some q) (sym same) found)
+laid_bound source statics offset (item ∷ rest) t t' end is k i q found =
+    let (it, _, rest_is) = bind_found (datum_of source statics anywhere item) _ is in
+    let next = round_up offset (max it.align 1) + total it.chunks in
+    let later = laid_grows source statics next rest _ t' end rest_is in
+    elim (laid_bound source statics next rest _ t' end rest_is k i q found) [
+      | inl before_end ↦ inl before_end
+      | inr earlier ↦
+          elim (find_insert _ item _ t k i q earlier) [
+            | inl (_, at) ↦ inl (omega only (at, later))
+            | inr before ↦ inr before
+          ]
+    ]
+
+-- So every place the module's frame has fits, as `Functions` takes it.
+pub places_fit : (source : Source) (layout : Layout) (m : Module) → module_of source layout ≡ some m
+    → (tree : Tree) × (end : ℕ)
+      × (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf) ≡ some (tree, end))
+      × ((item : Item) (offset : ℕ) → places_in tree item ≡ some offset
+          → (offset < 2 ^ 31) × (image + offset + 8 < 2 ^ 32))
+unfolding module_of find
+places_fit source layout m is_module =
+    let (found, is_laid, r1) =
+      bind_found (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf)) _ is_module in
+    let (_, passes, _) =
+      bind_found (only_if (ltb (image + found.1 + length layout.callees + 8) (2 ^ 31)) tt) _ r1 in
+    let small : image + found.1 + length layout.callees + 8 < 2 ^ 31 =
+      grind_qf only (only_if_found _ tt passes).0 in
+    (found.0, found.1, is_laid, λ item offset at.
+      elim (laid_bound source layout.statics 0 layout.datums _ found.0 found.1 is_laid _ item offset at) [
+        | inl before_end ↦ (omega only (small, before_end), omega only (small, before_end))
+        | inr numbered_at ↦
+            elim (numbered_bound 0 layout.callees leaf _ item offset numbered_at) [
+              | inl (_, high) ↦ (omega only (small, high), omega only (small, high))
+              | inr never ↦ absurd (none-ne-some offset never)
+            ]
+      ])
+
+-- The `j`th callee's code is the module's function `first_own + j`: `main`'s, for `j` 0.
+pub at_index : (source : Source) (layout : Layout) (m : Module) → module_of source layout ≡ some m
+    → (tree : Tree) × (end : ℕ)
+      × (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf) ≡ some (tree, end))
+      × ((j : ℕ) (c : Callee) → get_elem? layout.callees j ≡ some c
+          → function_in m (first_own + j)
+            ≡ some (own (function_code (frame_for source tree) stack_bottom source.declarations
+                source.functions c)))
+unfolding module_of find
+at_index source layout m is_module =
+    let (found, is_laid, r1) =
+      bind_found (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf)) _ is_module in
+    let (_, _, r1) =
+      bind_found (only_if (ltb (image + found.1 + length layout.callees + 8) (2 ^ 31)) tt) _ r1 in
+    let (bytes, _, r2) =
+      bind_found (data_bytes source layout.statics (places_in found.0) 0 layout.datums) _ r1 in
+    let is_m = some-injective _ _ r2 in
+    (found.0, found.1, is_laid, λ j c is_j.
+      let nine : first_own + j ≡ suc (suc (suc (suc (suc (suc (suc (suc (suc j)))))))) =
+        omega only in
+      let three : suc (suc (suc (suc (suc (suc (suc (suc (suc j)))))))) - 6 ≡ suc (suc (suc j)) =
+        omega only in
+      subst
+        (λ mm. function_in mm (first_own + j)
+          ≡ some (own (function_code (frame_for source found.0) stack_bottom source.declarations
+              source.functions c)))
+        is_m
+        (rw (nine, three, after_helpers _ j, code_at source (frame_for source found.0) layout.callees j c is_j)
+          refl))
+
+-- Laying out gives one tree.
+pub one_tree : {source : Source} {layout : Layout} {tree tree' : Tree} {end end' : ℕ}
+    → laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf) ≡ some (tree, end)
+    → laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf) ≡ some (tree', end')
+    → (tree ≡ tree') × (end ≡ end')
+one_tree first second =
+    let same = some-injective _ _ (sym first ∙ second) in
+    (ap (λ (pair : Tree × ℕ). pair.0) same, ap (λ (pair : Tree × ℕ). pair.1) same)
