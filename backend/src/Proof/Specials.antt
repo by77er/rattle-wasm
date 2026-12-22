@@ -2,12 +2,13 @@
 --
 -- `Rest` asks for every rvalue that `B.special` compiles and for the statements `Simple.Apart`
 -- leaves out. The float operations (`FloatOps`), the fence, waits, wakes and spawns (`Atomics`), and
--- the vector and bulk statements (`Vectors`, `Bulk`) are proved; what is left is `Assumed`: the
--- atomic loads and stores, the host's page mapping and system calls, and thread locals.
+-- the vector and bulk statements (`Vectors`, `Bulk`) and thread locals (`Copies`) are proved; what is
+-- left is `Assumed`: the atomic loads and stores, and the host's page mapping and system calls.
 
 
 from WasmBackend.Proof.Storage use storage_ok
 from WasmBackend.Proof.Simple use Apart, simple_is_done
+from WasmBackend.Proof.Copies use evaluates_thread_local_pointer
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Operations use Call, Invocation, Op, for_frame, for_tables, reserve
 from RattleDenotation.Denotation use
@@ -150,9 +151,6 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
 
   -- What is still assumed, for a function's frame.
   pub record Assumed (this : Activation) (t depth : ℕ) (result : Concrete) : Type 1 where
-    -- A thread local's address (`Simple.Apart.thread_local`).
-    pub thread_local : (scope : Scope this) (id : RattleLanguage.Syntax.StaticId)
-        → Evaluates target this scope (thread_local_pointer id)
     -- An atomic load, store, swap, compare-exchange or fetch, as one thread does it.
     pub atomics : (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (name : Intrinsic)
         (operands : List Operand) (command : Command) (code : Code)
@@ -221,7 +219,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
     pub rest_from : Rest this t depth result
     rest_from = record {
       apart = λ scope. record {
-        thread_local = assumed.thread_local scope;
+        thread_local = evaluates_thread_local_pointer target this scope target_is;
         vectors = simple_vector target this scope;
         bulk = simple_bulk target this scope;
       };
