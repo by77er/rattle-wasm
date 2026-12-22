@@ -3,8 +3,7 @@
 --
 -- MIR's program is the source's, with the listed statics. Its first memory is what
 -- `initial_memory` gives, with each static where the data segment puts it (`starts`). What is
--- still assumed: the statements of parts 2 and 3 (`RestHere`) and the calls through a method, a
--- pointer or a table (`OthersHere`).
+-- still assumed: the statements of parts 2 and 3 (`RestHere`).
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleLanguage.Syntax use StaticId, Ty, u8
@@ -35,7 +34,7 @@ from WasmBackend.Proof.Launching use
     agree, exposed_real, first as mir_start, memory, no_own, setting_here, shown, well_formed
 from WasmBackend.Proof.Linking use
     Listed, both_true, main_first, item_from, listing, one_tree, places_fit, segment_of, static_from
-from WasmBackend.Proof.Whole use Launch, Mir, OthersHere, ProgramEnds, RestHere, program_ends
+from WasmBackend.Proof.Whole use Launch, Mir, ProgramEnds, RestHere, program_ends
 from Rattle.x64_refinement.specs.Convention use padded, type_size
 from RattleMini.Statements.Calls use is_word
 from native.List use get_elem?, length
@@ -178,22 +177,16 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
       RestHere source layout m is_module h stops setting refl refl is_for_x86 refl tree end is_laid
         launch main is_main result result_ok static_address tables
 
-  abbrev pub Others : Activation → ℕ → ℕ → Concrete → Type 0
-  Others =
-      OthersHere source layout m is_module h stops setting refl refl is_for_x86 refl tree end
-        is_laid launch main is_main result result_ok static_address tables
-
   -- For every fuel, the entry's run is out of fuel, or MIR's `main` may fault from its first
   -- memory, or it traps where MIR's `main` aborts, or MIR's `main` returns a byte and the entry
   -- asks the host for `exit_group` with it.
   pub program_runs :
       (rest : (this : Activation) (t depth : ℕ) (wanted : Concrete) → Rest this t depth wanted)
-      → (others : (this : Activation) (t depth : ℕ) (wanted : Concrete) → Others this t depth wanted)
       → (fuel : ℕ)
       → ProgramEnds h m
           (Mir source layout m is_module h stops setting refl refl is_for_x86 refl tree end is_laid
-            launch main is_main result result_ok static_address tables rest others fuel)
+            launch main is_main result result_ok static_address tables rest fuel)
           (run h m fuel (record { store = initial m; locals = [] }) [] entry.body)
-  program_runs rest others fuel =
+  program_runs rest fuel =
       program_ends source layout m is_module h stops setting refl refl is_for_x86 refl tree end
-        is_laid launch main is_main result result_ok static_address tables rest others fuel
+        is_laid launch main is_main result result_ok static_address tables rest fuel
