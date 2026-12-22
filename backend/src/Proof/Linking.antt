@@ -1,0 +1,189 @@
+-- The link step: where the module puts each function.
+--
+-- `Program.module_of` numbers the callees from 0 in a search tree, lays the data out after them, and
+-- puts the callees' code after the six imports and the three helpers. So the callee that the frame
+-- places at `index` has its code at `first_own + index`, which is what `Functions` takes as `placed`.
+
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌+◌, ◌-◌
+from RattleMini.Chunks use total
+from RattleMini.Control use round_up
+from RattleFunction.Proofs.Blocks use by_test
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use StaticId
+from RattleLanguage.Value use Callee
+from RattleMini.Item use Item, function_item
+from RattleMini.Linker.Directory use hash, same_item
+from RattleMini.Program use anywhere
+from RattleMini.Source use Source
+from RattleMiniProof.Link.Directory use same_item-eq
+use Wasm.Syntax as W
+from Wasm.Syntax use Module, function_in, own
+from WasmBackend.Bodies use first_own, function_code
+from WasmBackend.Helpers use helpers
+from WasmBackend.Proof.Helped use helps_of
+from WasmBackend.Proof.WordCode use Helps
+from Wasm.Interpreter use Host
+from std.List use ◌++◌
+from WasmBackend.Words use Frame
+from WasmBackend.Program use
+    Layout, Tree, datum_of, find, frame_for, functions_of, insert, laid, leaf, module_of, node,
+    numbered, places_in, stack_bottom, data_bytes
+from native.Bool use eqb, ltb
+from native.List use get_elem?
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub both_true : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both_true true true _ = (refl, refl)
+both_true true false never = absurd (cc only never)
+both_true false _ never = absurd (cc only never)
+
+-- ---- The search tree
+
+-- After an insert, a find gives the new place, or what it gave before.
+pub find_insert : (k : ℕ) (i : Item) (p : ℕ) (t : Tree) (k' : ℕ) (i' : Item) (q : ℕ)
+    → find (insert k i p t) k' i' ≡ some q
+    → ((i ≡ i') × (q ≡ p)) ⊎ (find t k' i' ≡ some q)
+unfolding find insert
+find_insert k i p leaf k' i' q found =
+    by_test (eqb k' k && same_item i i')
+      (λ yes.
+        let same = same_item-eq i i' (both_true _ _ yes).1 in
+        inl (same, some-injective _ _ (sym (rw yes at found))))
+      λ no. by_test (ltb k' k)
+        (λ lower. absurd (none-ne-some q (rw (no, lower) at found)))
+        λ higher. absurd (none-ne-some q (rw (no, higher) at found))
+find_insert k i p (node lower key it at higher) k' i' q found =
+    by_test (ltb k key)
+      (λ goes_lower.
+        let found' = rw goes_lower at found in
+        by_test (eqb k' key && same_item it i')
+          (λ here. inr (rw here (rw here at found')))
+          λ not_here. by_test (ltb k' key)
+            (λ looks_lower.
+              elim (find_insert k i p lower k' i' q (rw (not_here, looks_lower) at found')) [
+                | inl new ↦ inl new
+                | inr old ↦ inr (rw (not_here, looks_lower) old)
+              ])
+            λ looks_higher. inr (rw (not_here, looks_higher) (rw (not_here, looks_higher) at found')))
+      λ goes_higher.
+        let found' = rw goes_higher at found in
+        by_test (eqb k' key && same_item it i')
+          (λ here. inr (rw here (rw here at found')))
+          λ not_here. by_test (ltb k' key)
+            (λ looks_lower. inr (rw (not_here, looks_lower) (rw (not_here, looks_lower) at found')))
+            λ looks_higher.
+              elim (find_insert k i p higher k' i' q (rw (not_here, looks_higher) at found')) [
+                | inl new ↦ inl new
+                | inr old ↦ inr (rw (not_here, looks_higher) old)
+              ]
+
+abbrev callee_of : Callee → Item → Callee
+callee_of default (function_item c) = c
+callee_of default _ = default
+
+-- The callees are numbered in order.
+pub numbered_places : (start : ℕ) (callees : List Callee) (t : Tree) (c : Callee) (q : ℕ)
+    → find (numbered start callees t) (hash (function_item c)) (function_item c) ≡ some q
+    → ((j : ℕ) × (q ≡ start + j) × (get_elem? callees j ≡ some c))
+      ⊎ (find t (hash (function_item c)) (function_item c) ≡ some q)
+unfolding numbered
+numbered_places _ [] _ _ _ found = inr found
+numbered_places start (first ∷ rest) t c q found =
+    elim (numbered_places (suc start) rest _ c q found) [
+      | inl (j, at, is_j) ↦ inl (suc j, at ∙ omega only, is_j)
+      | inr earlier ↦
+          elim (find_insert _ (function_item first) start t _ (function_item c) q earlier) [
+            | inl (same, at) ↦
+                inl (0, at ∙ omega only, ap some (ap (callee_of first) same))
+            | inr before ↦ inr before
+          ]
+    ]
+
+-- Laying the data out adds no function: a function has no datum.
+pub laid_keeps : (source : Source) (statics : List StaticId) (offset : ℕ) (items : List Item)
+    (t t' : Tree) (end : ℕ)
+    → laid source statics offset items t ≡ some (t', end)
+    → (c : Callee) (q : ℕ) → find t' (hash (function_item c)) (function_item c) ≡ some q
+    → find t (hash (function_item c)) (function_item c) ≡ some q
+unfolding laid datum_of
+laid_keeps _ _ _ [] t t' _ is c q found =
+    let same : t ≡ t' = ap (λ (pair : Tree × ℕ). pair.0) (some-injective _ _ is) in
+    subst (λ x. find x (hash (function_item c)) (function_item c) ≡ some q) (sym same) found
+laid_keeps source statics offset (item ∷ rest) t t' end is c q found =
+    let (it, has_datum, rest_is) = bind_found (datum_of source statics anywhere item) _ is in
+    elim (find_insert _ item _ t _ (function_item c) q
+        (laid_keeps source statics (round_up offset (max it.align 1) + total it.chunks) rest _ t' end
+          rest_is c q found)) [
+      | inl (same, _) ↦ absurd (none-ne-some it (rw same at has_datum))
+      | inr before ↦ before
+    ]
+
+-- The callees' code, in order.
+pub code_at : (source : Source) (frame : Frame) (callees : List Callee) (j : ℕ) (c : Callee)
+    → get_elem? callees j ≡ some c
+    → get_elem? (functions_of source frame callees) j
+      ≡ some (function_code frame stack_bottom source.declarations source.functions c)
+unfolding functions_of
+code_at _ _ [] _ _ never = absurd (none-ne-some _ never)
+code_at _ _ (first ∷ _) zero _ is = ap (λ x. some (function_code _ stack_bottom _ _ x)) (some-injective _ _ is)
+code_at source frame (_ ∷ rest) (suc j) c is = code_at source frame rest j c is
+
+-- The three helpers come first.
+pub after_helpers : (fs : List W.Function) (j : ℕ)
+    → get_elem? (helpers ++ fs) (suc (suc (suc j))) ≡ get_elem? fs j
+after_helpers fs j = refl
+
+-- What the link step gives: the callee that the frame places at `index` has its code at
+-- `first_own + index`.
+pub placed : (source : Source) (layout : Layout) (m : Module) → module_of source layout ≡ some m
+    → (tree : Tree) × (end : ℕ)
+      × (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf) ≡ some (tree, end))
+      × ((c : Callee) (index : ℕ) → places_in tree (function_item c) ≡ some index
+          → function_in m (first_own + index)
+            ≡ some (own (function_code (frame_for source tree) stack_bottom source.declarations
+                source.functions c)))
+unfolding module_of find
+placed source layout m is_module =
+    let (found, is_laid, r1) =
+      bind_found (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf)) _ is_module in
+    let (bytes, _, r2) =
+      bind_found (data_bytes source layout.statics (places_in found.0) 0 layout.datums) _ r1 in
+    let is_m = some-injective _ _ r2 in
+    (found.0, found.1, is_laid, λ c index at.
+      let (j, is_index, is_j) = from_numbered c index
+        (laid_keeps source layout.statics 0 layout.datums _ found.0 found.1 is_laid c index at) in
+      let nine : first_own + index ≡ suc (suc (suc (suc (suc (suc (suc (suc (suc index)))))))) =
+        omega only in
+      let three : suc (suc (suc (suc (suc (suc (suc (suc (suc index)))))))) - 6 ≡ suc (suc (suc index)) =
+        omega only in
+      subst
+        (λ mm. function_in mm (first_own + index)
+          ≡ some (own (function_code (frame_for source found.0) stack_bottom source.declarations
+              source.functions c)))
+        is_m
+        (rw (nine, three, is_index, after_helpers _ j, code_at source (frame_for source found.0) layout.callees j c is_j)
+          refl))
+  where
+    from_numbered : (c : Callee) (index : ℕ)
+        → find (numbered 0 layout.callees leaf) (hash (function_item c)) (function_item c) ≡ some index
+        → (j : ℕ) × (index ≡ j) × (get_elem? layout.callees j ≡ some c)
+    from_numbered c index found = elim (numbered_places 0 layout.callees leaf c index found) [
+      | inl (j, at, is_j) ↦ (j, at ∙ omega only, is_j)
+      | inr never ↦ absurd (none-ne-some index never)
+    ]
+
+-- The helpers are at their places, so the module helps as the word proof asks.
+pub module_helps : (h : Host) (source : Source) (layout : Layout) (m : Module) → module_of source layout ≡ some m
+    → Helps h m
+unfolding module_of
+module_helps h source layout m is_module =
+    let (found, _, r1) =
+      bind_found (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf)) _ is_module in
+    let (bytes, _, r2) =
+      bind_found (data_bytes source layout.statics (places_in found.0) 0 layout.datums) _ r1 in
+    subst (Helps h) (some-injective _ _ r2) (helps_of h _ refl refl refl)

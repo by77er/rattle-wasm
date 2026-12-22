@@ -1,0 +1,151 @@
+-- What is proved of each rvalue: it yields its value in its home. Computed rvalues are proved here;
+-- the others, each in its own module, as the bootstrap does.
+--
+-- After the bootstrap's `RattleMiniProof.Simple.Claims` (Apache-2.0, Anthropic PBC).
+
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Action
+from RattleDenotation.Denotation use run_action, run_rvalue
+use RattleDenotation.Denotation as Den
+use RattleDenotation.Expressions as Mir
+from RattleDenotation.Expressions use Locals
+
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Intrinsic, Local, Operand, Rvalue, Statement, local_types
+use RattleLanguage.Syntax as Syn
+from RattleLanguage.Target use Target
+from RattleLanguage.Value use Value
+from RattleMini.Frames use Home
+from RattleMini.Numbers use Number
+from RattleMini.Objects use Object, set
+use RattleMini.Operands as Operands
+from RattleMini.Operands use reader
+from RattleMini.Simple use evaluate, run_intrinsic, simple
+from RattleMini.Statements.Scalars use computed
+from RattleMini.Words use Command
+from RattleMiniProof.Arithmetic use GivesValue
+from RattleMiniProof.Invariant use Heap
+from RattleMiniProof.Machine.Meaning use AllIn
+from RattleMiniProof.Objects.Claims use Writes
+from RattleMiniProof.Objects.Scalars use HasPublicProvenance, number_of, scalar_has_size, set_writes
+from RattleMiniProof.Scalars use scalar_size
+from RattleMiniProof.Simple.Computed use computed_gives
+
+from RattleTrees.Tree use ◌>>=◌
+from WasmBackend.Proof.Assigning use
+    IsDoneBy, Poised, WritesHome, Yields, assigns, can_write_home, home_is, object_of, scene_at, view_of
+from WasmBackend.Proof.Frame use Activation, Described, PublicIn, Scope, encoding_in, rights_in
+from WasmBackend.Proof.Homes use home_address, home_facts
+from WasmBackend.Proof.Moves use At, along, giving, no_action
+from WasmBackend.Proof.Reading use is_for_x86, local_found, reads
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The rvalues that the bootstrap proves each in a module of its own (`Simple.Scalars`, `Aggregates`,
+-- `Memory` and `Tables`), as `RattleMiniProof.Simple.evaluates` sorts them; the others are computed.
+abbrev pub IsComputed : Rvalue → Bool
+IsComputed (Syn.operand _) = false
+IsComputed (Syn.choose_bits _ _) = false
+IsComputed (Syn.size_of _) = false
+IsComputed (Syn.align_of _) = false
+IsComputed (Syn.const_value _) = false
+IsComputed (Syn.construct _ _ _) = false
+IsComputed (Syn.extract _ _ _) = false
+IsComputed (Syn.variant_of _) = false
+IsComputed (Syn.load _) = false
+IsComputed (Syn.address_of _) = false
+IsComputed (Syn.variant_at _) = false
+IsComputed (Syn.static_pointer _) = false
+IsComputed (Syn.thread_local_pointer _) = false
+IsComputed (Syn.size_from _) = false
+IsComputed (Syn.align_from _) = false
+IsComputed (Syn.is_same _ _) = false
+IsComputed (Syn.function_pointer _) = false
+IsComputed (Syn.table_pointer _) = false
+IsComputed (Syn.intrinsic (Syn.wide _ _) _) = false
+IsComputed (Syn.intrinsic (Intrinsic.select _) _) = false
+IsComputed (Syn.intrinsic (Syn.black_box _) _) = false
+IsComputed (Syn.intrinsic Syn.prefetch _) = false
+IsComputed (Syn.intrinsic Syn.spin_loop _) = false
+IsComputed (Syn.intrinsic (Syn.repeat _) _) = false
+IsComputed (Syn.intrinsic (Syn.transmute _ _) _) = false
+IsComputed (Syn.intrinsic Syn.expose_provenance _) = false
+IsComputed (Syn.intrinsic Syn.with_exposed_provenance _) = false
+IsComputed _ = true
+
+-- The simple statements other than assignments.
+abbrev pub IsAssignment : Statement → Bool
+IsAssignment (Syn.assign _ _) = true
+IsAssignment _ = false
+
+mod _ (target : Target) (this : Activation) (scope : Scope this) where
+  abbrev pub Evaluates : Rvalue → Type 1
+  Evaluates rvalue =
+      (local : Local) (home : Home) (command : Command)
+      → this.plan.home local ≡ some home
+      → evaluate this.context this.plan this.places local (object_of home) rvalue ≡ some command
+      → Yields target this scope (λ locals. run_action (Mir.evaluate this.context locals rvalue))
+          command home
+
+  pub sets_home :
+      {locals : Locals} {h : Heap} {bytes : ℕ → ℕ}
+      (now : Poised this scope locals h bytes) (local : Local) (home : Home) (result : Number)
+      (command : Command) (value : Value) (n : ℤ)
+      → this.plan.home local ≡ some home
+      → set (object_of home) result ≡ some command
+      → number_of value ≡ some n
+      → HasPublicProvenance (PublicIn this h.memory) value
+      → GivesValue (scene_at now) result value
+      → WritesHome now command home value
+  sets_home {h = h} {bytes = bytes} now local home result command value n is_home found is_number
+        is_public given is_of =
+      let on_x86 = is_for_x86 {this = this} in
+      let facts = home_facts this local home is_home in
+      let same : scalar_size value ≡ home.size = some-injective _ _ (
+        sym (
+          scalar_has_size this.context.declarations on_x86 (Described this) h.memory value home.type
+            n is_number is_of)
+        ∙ facts.has_size) in
+      subst
+        (λ size.
+          Writes this.context.declarations (encoding_in this h.memory) (scene_at now) command
+            (home_address this home) size value)
+        same
+        (set_writes this.context.declarations on_x86 (Described this) h.memory (scene_at now)
+          (object_of home) result command (home_address this home) value n found is_of is_number
+          is_public (home_is this h bytes now.well_formed.has_bytes home facts)
+          (subst⁻¹ (AllIn (rights_in this h).may_write (home_address this home)) same
+            (can_write_home now home facts))
+          given)
+
+  -- An rvalue that the backend computes as a number.
+  pub by_computing : (rvalue : Rvalue) (local : Local) (home : Home) (command : Command)
+      → this.plan.home local ≡ some home
+      → bind
+          (computed this.context (reader this.context this.plan this.places) rvalue)
+          (set (object_of home))
+        ≡ some command
+      → Yields target this scope
+          (λ locals. run_action (Mir.evaluate this.context locals rvalue))
+          command home
+  by_computing rvalue local home command is_home found Goal locals h bytes next now rest =
+      by_action (Mir.evaluate this.context locals rvalue) refl
+    where
+      by_action : (action : Option Action)
+          → Mir.evaluate this.context locals rvalue ≡ action
+          → At target Goal h.memory (run_action action >>= next)
+      by_action none _ = no_action target next
+      by_action (some action) is_action =
+          let (result, is_computed, is_set) = bind_found _ (set (object_of home)) found in
+          let it =
+            computed_gives this.context locals (PublicIn this h.memory) (scene_at now) _ rvalue
+              result action (is_for_x86 {this = this}) (reads (view_of now)) is_computed is_action in
+          along target (ap (λ a. run_action (some a) >>= next) it.is_value) (
+            giving target next it.value (
+              rest it.value now (
+                sets_home now local home result command it.value it.n is_home is_set it.is_number
+                  it.is_public it.gives)))

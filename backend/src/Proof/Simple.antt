@@ -46,114 +46,12 @@ from std.List use List
 from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
--- The rvalues that the bootstrap proves each in a module of its own (`Simple.Scalars`, `Aggregates`,
--- `Memory` and `Tables`), as `RattleMiniProof.Simple.evaluates` sorts them; the others are computed.
-abbrev pub IsComputed : Rvalue → Bool
-IsComputed (Syn.operand _) = false
-IsComputed (Syn.choose_bits _ _) = false
-IsComputed (Syn.size_of _) = false
-IsComputed (Syn.align_of _) = false
-IsComputed (Syn.const_value _) = false
-IsComputed (Syn.construct _ _ _) = false
-IsComputed (Syn.extract _ _ _) = false
-IsComputed (Syn.variant_of _) = false
-IsComputed (Syn.load _) = false
-IsComputed (Syn.address_of _) = false
-IsComputed (Syn.variant_at _) = false
-IsComputed (Syn.static_pointer _) = false
-IsComputed (Syn.thread_local_pointer _) = false
-IsComputed (Syn.size_from _) = false
-IsComputed (Syn.align_from _) = false
-IsComputed (Syn.is_same _ _) = false
-IsComputed (Syn.function_pointer _) = false
-IsComputed (Syn.table_pointer _) = false
-IsComputed (Syn.intrinsic (Syn.wide _ _) _) = false
-IsComputed (Syn.intrinsic (Intrinsic.select _) _) = false
-IsComputed (Syn.intrinsic (Syn.black_box _) _) = false
-IsComputed (Syn.intrinsic Syn.prefetch _) = false
-IsComputed (Syn.intrinsic Syn.spin_loop _) = false
-IsComputed (Syn.intrinsic (Syn.repeat _) _) = false
-IsComputed (Syn.intrinsic (Syn.transmute _ _) _) = false
-IsComputed (Syn.intrinsic Syn.expose_provenance _) = false
-IsComputed (Syn.intrinsic Syn.with_exposed_provenance _) = false
-IsComputed _ = true
-
--- The simple statements other than assignments.
-abbrev pub IsAssignment : Statement → Bool
-IsAssignment (Syn.assign _ _) = true
-IsAssignment _ = false
+from WasmBackend.Proof.Claims use Evaluates, IsAssignment, IsComputed, by_computing
 
 mod _ (target : Target) (this : Activation) (scope : Scope this) where
-  abbrev pub Evaluates : Rvalue → Type 1
-  Evaluates rvalue =
-      (local : Local) (home : Home) (command : Command)
-      → this.plan.home local ≡ some home
-      → evaluate this.context this.plan this.places local (object_of home) rvalue ≡ some command
-      → Yields target this scope (λ locals. run_action (Mir.evaluate this.context locals rvalue))
-          command home
-
-  pub sets_home :
-      {locals : Locals} {h : Heap} {bytes : ℕ → ℕ}
-      (now : Poised this scope locals h bytes) (local : Local) (home : Home) (result : Number)
-      (command : Command) (value : Value) (n : ℤ)
-      → this.plan.home local ≡ some home
-      → set (object_of home) result ≡ some command
-      → number_of value ≡ some n
-      → HasPublicProvenance (PublicIn this h.memory) value
-      → GivesValue (scene_at now) result value
-      → WritesHome now command home value
-  sets_home {h = h} {bytes = bytes} now local home result command value n is_home found is_number
-        is_public given is_of =
-      let on_x86 = is_for_x86 {this = this} in
-      let facts = home_facts this local home is_home in
-      let same : scalar_size value ≡ home.size = some-injective _ _ (
-        sym (
-          scalar_has_size this.context.declarations on_x86 (Described this) h.memory value home.type
-            n is_number is_of)
-        ∙ facts.has_size) in
-      subst
-        (λ size.
-          Writes this.context.declarations (encoding_in this h.memory) (scene_at now) command
-            (home_address this home) size value)
-        same
-        (set_writes this.context.declarations on_x86 (Described this) h.memory (scene_at now)
-          (object_of home) result command (home_address this home) value n found is_of is_number
-          is_public (home_is this h bytes now.well_formed.has_bytes home facts)
-          (subst⁻¹ (AllIn (rights_in this h).may_write (home_address this home)) same
-            (can_write_home now home facts))
-          given)
-
-  -- An rvalue that the backend computes as a number.
-  pub by_computing : (rvalue : Rvalue) (local : Local) (home : Home) (command : Command)
-      → this.plan.home local ≡ some home
-      → bind
-          (computed this.context (reader this.context this.plan this.places) rvalue)
-          (set (object_of home))
-        ≡ some command
-      → Yields target this scope
-          (λ locals. run_action (Mir.evaluate this.context locals rvalue))
-          command home
-  by_computing rvalue local home command is_home found Goal locals h bytes next now rest =
-      by_action (Mir.evaluate this.context locals rvalue) refl
-    where
-      by_action : (action : Option Action)
-          → Mir.evaluate this.context locals rvalue ≡ action
-          → At target Goal h.memory (run_action action >>= next)
-      by_action none _ = no_action target next
-      by_action (some action) is_action =
-          let (result, is_computed, is_set) = bind_found _ (set (object_of home)) found in
-          let it =
-            computed_gives this.context locals (PublicIn this h.memory) (scene_at now) _ rvalue
-              result action (is_for_x86 {this = this}) (reads (view_of now)) is_computed is_action in
-          along target (ap (λ a. run_action (some a) >>= next) it.is_value) (
-            giving target next it.value (
-              rest it.value now (
-                sets_home now local home result command it.value it.n is_home is_set it.is_number
-                  it.is_public it.gives)))
-
   -- What is proved apart, as the bootstrap does in the modules that the data piece ports.
   pub record Apart : Type 1 where
-    pub evaluated : (rvalue : Rvalue) → IsComputed rvalue ≡ false → Evaluates rvalue
+    pub evaluated : (rvalue : Rvalue) → IsComputed rvalue ≡ false → Evaluates target this scope rvalue
     pub others_done : (statement : Statement) (command : Command)
         → IsAssignment statement ≡ false
         → simple this.context this.plan this.places statement ≡ some command
@@ -161,7 +59,7 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) where
             (λ locals. Den.run_statement this.context (local_types this.f) statement locals) command
 
   evaluates_intrinsic : Apart → (name : Intrinsic) (operands : List Operand)
-      → Evaluates (Syn.intrinsic name operands)
+      → Evaluates target this scope (Syn.intrinsic name operands)
   unfolding evaluate run_intrinsic
   evaluates_intrinsic apart (Syn.wide op t) operands = apart.evaluated (Syn.intrinsic (Syn.wide op t) operands) refl
   evaluates_intrinsic apart (Intrinsic.select t) operands = apart.evaluated (Syn.intrinsic (Intrinsic.select t) operands) refl
@@ -172,9 +70,9 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) where
   evaluates_intrinsic apart (Syn.transmute a b) operands = apart.evaluated (Syn.intrinsic (Syn.transmute a b) operands) refl
   evaluates_intrinsic apart Syn.expose_provenance operands = apart.evaluated (Syn.intrinsic Syn.expose_provenance operands) refl
   evaluates_intrinsic apart Syn.with_exposed_provenance operands = apart.evaluated (Syn.intrinsic Syn.with_exposed_provenance operands) refl
-  evaluates_intrinsic _ name operands = by_computing (Syn.intrinsic name operands)
+  evaluates_intrinsic _ name operands = by_computing target this scope (Syn.intrinsic name operands)
 
-  pub evaluates : Apart → (rvalue : Rvalue) → Evaluates rvalue
+  pub evaluates : Apart → (rvalue : Rvalue) → Evaluates target this scope rvalue
   unfolding evaluate
   evaluates apart (Syn.operand a) = apart.evaluated (Syn.operand a) refl
   evaluates apart (Syn.choose_bits f a) = apart.evaluated (Syn.choose_bits f a) refl
@@ -195,7 +93,7 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) where
   evaluates apart (Syn.function_pointer n) = apart.evaluated (Syn.function_pointer n) refl
   evaluates apart (Syn.table_pointer t) = apart.evaluated (Syn.table_pointer t) refl
   evaluates apart (Syn.intrinsic name operands) = evaluates_intrinsic apart name operands
-  evaluates _ rvalue = by_computing rvalue
+  evaluates _ rvalue = by_computing target this scope rvalue
 
   -- Only a `fetch` is more than one action, and it compiles to no command.
   is_action : (rvalue : Rvalue) (local : Local) (to : Object) (command : Command)
