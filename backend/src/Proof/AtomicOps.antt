@@ -73,7 +73,8 @@ from RattleMini.Operands use local, read_word
 from RattleMini.Words use Command, Word
 from RattleMiniProof.Control.Atomics.Spelling use IsPlain, IsSmall
 from RattleFunction.Proofs.Blocks use by_test
-from RattleLanguage.Layout.Scalars use int_layout
+from RattleLanguage.Layout.Scalars use bool_layout, int_layout, pointer_layout
+from RattleLanguage.Proofs.Value use eq_of_eqb_IntTy
 from RattleLanguage.Target use word_bytes as word_size
 from native.Bool use eqb, leb, ltb
 from RattleMiniProof.Encodings.Digits use digits_of_load
@@ -89,6 +90,9 @@ from RattleMiniProof.Objects.Scalars use
     scalar_has_size
 from RattleMiniProof.Objects.Typing use is_of_encoded
 from RattleMiniProof.Scalars use bits_of, scalar_size
+from WasmBackend.Proof.Accesses use by_size, stored_rights
+from WasmBackend.Proof.Stores use caught_up
+from RattleMiniProof.Control.Atomics.Spelling use Spells
 from WasmBackend.Proof.Accesses use HasLoaded, has_loaded, is_hidden, mirs_are_low, mirs_are_readable
 from WasmBackend.Proof.Assigning use
     IsDoneBy, IsOwed, Poised, SameRights, WritesHome, finishes, object_of, same_rights, scene_at,
@@ -224,6 +228,7 @@ pub record Plain (context : Context) (ty : Ty) (own : IntTy) (layout : Layout) :
   pub is_own : as_integer type ≡ some own
   pub w : Width
   pub is_width : width_for (width own / 8) ≡ some w
+  pub encodes_small : (v : Value) (bytes : Bytes) → layout.encode 0 v ≡ some bytes → IsSmall v
   pub facts : IsPlain context.declarations type layout w
 
 -- As the bootstrap's `Spelling.has_width` and `decodes_int`.
@@ -251,6 +256,40 @@ decodes_int target ty _ bytes _ _ found =
       (some-injective _ _
         (bind_found (read_number target.endianness (width ty / 8) bytes) _ found).2)
       refl
+
+word_type : (ty : IntTy) (w : Width) → width_for (width ty / 8) ≡ some w
+    → is_word (scalar (Syn.int ty)) ≡ true
+word_type u128 _ never = absurd (cc only never)
+word_type i128 _ never = absurd (cc only never)
+word_type u8 _ _ = refl
+word_type u16 _ _ = refl
+word_type u32 _ _ = refl
+word_type u64 _ _ = refl
+word_type i8 _ _ = refl
+word_type i16 _ _ = refl
+word_type i32 _ _ = refl
+word_type i64 _ _ = refl
+
+-- What a layout of these types encodes is small.
+int_small : (target : Target) (ty : IntTy) (w : Width) (v : Value) (bytes : Bytes)
+    → width_for (width ty / 8) ≡ some w
+    → (int_layout target ty).encode 0 v ≡ some bytes
+    → IsSmall v
+int_small _ ty w (int own n) _ is_width encodes =
+    let same : own ≡ ty =
+      eq_of_eqb_IntTy own ty (grind_qf only (only_if_found _ _ encodes).0) in
+    subst⁻¹ (λ o. is_word (scalar (Syn.int o)) ≡ true) same (word_type ty w is_width)
+int_small _ _ _ _ _ _ never = absurd (cc only never)
+
+bool_small : (target : Target) (v : Value) (bytes : Bytes)
+    → (bool_layout target).encode 0 v ≡ some bytes → IsSmall v
+bool_small _ (bool _) _ _ = tt
+bool_small _ _ _ never = absurd (cc only never)
+
+pointer_small : (target : Target) (lowest : ℕ) (v : Value) (bytes : Bytes)
+    → (pointer_layout target lowest).encode 0 v ≡ some bytes → IsSmall v
+pointer_small _ _ (ptr _) _ _ = tt
+pointer_small _ _ _ _ never = absurd (cc only never)
 
 mod _ (context : Context) (is_for_x86 : context.declarations.target ≡ x86_64) where
   -- No atomic works on more than 8 bytes, so each has a width.
@@ -335,6 +374,28 @@ mod _ (context : Context) (is_for_x86 : context.declarations.target ≡ x86_64) 
         })
   is_plain _ _ _ found _ = absurd (cc only found)
 
+  encodes_small : (ty : Concrete) (layout : Layout) (w : Width)
+      → atomic_layout (record context { environment = [ some ty ] }) (Syn.generic 0) ≡ some layout
+      → bind (as_integer ty) (λ own. width_for (width own / 8)) ≡ some w
+      → (v : Value) (bytes : Bytes) → layout.encode 0 v ≡ some bytes → IsSmall v
+  encodes_small (scalar Syn.bool) layout w found _ v bytes encodes =
+      bool_small context.declarations.target v bytes
+        (subst (λ (l : Layout). l.encode 0 v ≡ some bytes) (sym (only_if_found _ _ found).1)
+          encodes)
+  encodes_small (scalar (Syn.int ty)) layout w found is_width v bytes encodes =
+      int_small context.declarations.target ty w v bytes is_width
+        (subst (λ (l : Layout). l.encode 0 v ≡ some bytes) (sym (only_if_found _ _ found).1)
+          encodes)
+  encodes_small (scalar Syn.raw_pointer) layout w found _ v bytes encodes =
+      pointer_small context.declarations.target 0 v bytes
+        (subst (λ (l : Layout). l.encode 0 v ≡ some bytes) (sym (only_if_found _ _ found).1)
+          encodes)
+  encodes_small (scalar Syn.non_null) layout w found _ v bytes encodes =
+      pointer_small context.declarations.target 1 v bytes
+        (subst (λ (l : Layout). l.encode 0 v ≡ some bytes) (sym (only_if_found _ _ found).1)
+          encodes)
+  encodes_small _ _ _ found _ _ _ _ = absurd (cc only found)
+
   pub plain_found : (ty : Ty) (layout : Layout) (own : IntTy)
       → atomic_layout context ty ≡ some layout
       → bind (concrete context ty) as_integer ≡ some own
@@ -351,6 +412,9 @@ mod _ (context : Context) (is_for_x86 : context.declarations.target ≡ x86_64) 
         is_width = is_w;
         facts =
             is_plain type layout w (rw is_type at has_layout)
+              (ap (λ it. bind it λ (o : IntTy). width_for (width o / 8)) is_own ∙ is_w);
+        encodes_small =
+            encodes_small type layout w (rw is_type at has_layout)
               (ap (λ it. bind it λ (o : IntTy). width_for (width o / 8)) is_own ∙ is_w);
       }
 
@@ -512,6 +576,66 @@ rights_path this h later same = λ i. record {
   may_read = fun_ext same.0 i;
   may_write = fun_ext same.1 i;
 }
+
+-- ## What the atomic stores
+
+mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap} {bytes : ℕ → ℕ}
+    (now : Poised this scope locals h bytes) where
+  -- MIR stores the bytes that the word spells, and the command stores the word.
+  pub stores_owed : (ty : Ty) (own : IntTy) (layout : Layout) (plain : Plain this.context ty own layout)
+      (p : Operand) (address : Word) (pointer : Pointer) (number : Number) (encoded : Bytes)
+      (m' : Memory)
+      → read_word this.context this.plan this.places p ≡ some address
+      → Meaning.read this.context locals p ≡ some (ptr pointer)
+      → CanComputeIn (scene_at now) number.low
+      → Spells (encoding_in this h.memory) (byte_count plain.w) encoded
+          (value_in (scene_at now) number.low)
+      → store_bytes h.memory pointer layout.size layout.size encoded ≡ done m'
+      → SameRights this h (record { memory = m'; touched = h.touched })
+        × IsOwed this scope (store_integer own address number) locals
+            (record { memory = m'; touched = h.touched }) bytes
+  stores_owed ty own layout plain p address pointer number encoded m' is_word is_value can spells
+        stores =
+      let later : Heap = record { memory = m'; touched = h.touched } in
+      let facts = plain.facts in
+      let w = plain.w in
+      let (is_at, is_public, small) =
+        pointer_is (view_of now) p address (ptr pointer) is_word is_value pointer refl in
+      let stored =
+        by_size h bytes now.frame now.well_formed pointer is_public layout.size layout.size encoded m'
+          stores in
+      let same =
+        stored_rights h bytes now.frame now.well_formed pointer is_public layout.size layout.size
+          stored h.touched in
+      let unwrapped : wrap pointer.address ≡ pointer.address = omega only small in
+      let whole : pointer.address % 2 ^ 64 ≡ pointer.address = omega only small in
+      let sized : byte_count w ≡ layout.size = sym facts.has_size in
+      let may : AllIn (rights_in this h).may_write pointer.address (byte_count w) =
+        λ a low high.
+          sym (same.1 a)
+          ∙ stored.can_write h.touched a (omega only (low, unwrapped))
+              (omega only (high, unwrapped, sized)) in
+      let (changes, each) =
+        store_changes (scene_at now) address pointer.address is_at w number.low may can in
+      let new = after (the_frame this) (store w address number.low) bytes in
+      let caught =
+        caught_up now pointer is_public layout.size layout.size encoded m' new stored
+          (λ a outside. changes.only a (omega only (outside, whole, sized)))
+          changes.are_bytes
+          (λ i inside.
+            let early : i < byte_count w = omega only (inside, sized) in
+            subst (λ x. encoding_in this h.memory (encoded i) x)
+              (sym (ap (λ a. new (a + i)) whole ∙ each i early))
+              (spells i early)) in
+      (same,
+        subst⁻¹ (λ c. IsOwed this scope c locals later bytes) (store_is own w address number plain.is_width)
+          (record {
+            can_run =
+                subst (λ r. CanRun (the_frame this) r bytes (store w address number.low))
+                  (sym (rights_path this h later same)) changes.can_run;
+            gives = caught.0;
+            well_formed = caught.1;
+          }))
 
 -- ## Each atomic
 
