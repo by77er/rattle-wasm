@@ -5,6 +5,7 @@
 -- requests are answered as `Reaches` has them for one thread (`Alone.antt`): an atomic is a load and
 -- maybe a store, which the backend's command makes too; a fence does nothing to memory.
 
+from WasmBackend.Proof.Promoting use valid_empty
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Machine use stored
 from Rattle.x64_refinement.specs.Convention use Holds, padded, word_bytes
@@ -43,7 +44,7 @@ from WasmBackend.Bodies use keep
 from WasmBackend.Words use command_code, number_code
 from WasmBackend.Proof.Assigning use IsDoneBy, Poised, WritesHome, is_owed, same_rights, scene_at, stays_well_formed
 from WasmBackend.Proof.Commands use room_kept, set_temporary, writes_stored
-from WasmBackend.Proof.HostHistory use heard_after
+from WasmBackend.Proof.HostHistory use heard_after, seen_after
 from WasmBackend.Proof.Control use After, Follows, goes_on, returns, spent
 from WasmBackend.Proof.Frame use
     Activation, Described, HasValue, Scope, Stands, encoding_in, rights_in, scene_of, the_frame
@@ -52,7 +53,7 @@ from WasmBackend.Proof.Homes use
 from WasmBackend.Proof.Moves use
     At, Computation, along, arrives, faulting, wait_misuses, if_found, if_passes, no_action, reached, regrouped, stepping, unless_fault
 from WasmBackend.Proof.Alone use futex_word
-from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers, fence_step, spawn_step, wait_step, wake_step
+from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers, fence_step, spawn_step, wait_step, wake_step, pauses
 from WasmBackend.Proof.Reading use is_for_x86
 from WasmBackend.Proof.Returned use keeps_word, stored_has_bytes, stored_in, stored_same
 from WasmBackend.Proof.Runs use Leads, leads_straight, leads_then
@@ -133,7 +134,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
               (Syn.assign to (Syn.intrinsic Syn.fence os)) locals)
           code)
         (sym empty)
-        (done_by h wasm platform answers this scope touched t helps Gives limit {labels = labels}
+        (done_by h wasm platform answers this scope touched t helps Gives limit [] valid_empty {labels = labels}
           (fence_done target this scope to) compiled)
 
   -- ---- Keeping a word that holds MIR's value: what `wait`, `wake` and `spawn` compile to
@@ -294,7 +295,11 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
             subst (λ m. Then labels (now_of m trace') t' vs rest (run h wasm fuel s vs ((number_code word then keep cf stack_limit t home) then rest))) (sym same_m)
               (subst (λ tr. Then labels (now_of before trace') tr vs rest (run h wasm fuel s vs ((number_code word then keep cf stack_limit t home) then rest))) (sym same_t)
                 (elim (leads.goes rest fuel) [
-                  | inl ran_out ↦ spent ran_out
+                  | inl ran_out ↦
+                      spent pauses
+                        (seen_after {trace = here.trace} {trace' = trace'} {s = s} {t = ran_out.0}
+                          (ran_out.2 ∙ leads.keeps) same_calls heard)
+                        ran_out.1
                   | inr (more, more_le, is) ↦
                       goes_on {fuel = more}
                         (returns h wasm platform answers (Stands this scope touched t) Gives limit

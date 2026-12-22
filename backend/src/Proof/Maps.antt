@@ -63,10 +63,10 @@ from WasmBackend.Proof.Moves use
     remembering, unless_fault
 from WasmBackend.Proof.Passing use IsInside, context_is_for_x86, word_for, word_found
 from RattleMini.Statements.Calls use Passed, as_word
-from WasmBackend.Proof.Reaches use Answers, Now, Platform, Trace, now_of
+from WasmBackend.Proof.Reaches use Answers, Now, Platform, Trace, now_of, pauses
 from WasmBackend.Proof.Returning use passed_is_small, shown_of
-from WasmBackend.Proof.Runs use Leads, Passes, leads_then, passes, passes_then
-from WasmBackend.Proof.HostHistory use Seen, heard_after, heard_map
+from WasmBackend.Proof.Runs use Leads, Passes, leads_passes, leads_then, passes, passes_leads
+from WasmBackend.Proof.HostHistory use Seen, heard_after, heard_map, seen_after
 from RattleDenotation.Platform use calls_in
 from WasmBackend.Proof.Stack use Kept, Shrinks, append_nil, is_found, readable_before, shrunk_formed
 from WasmBackend.Proof.Storage use shown_within
@@ -468,11 +468,19 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                 host_returns_sized h wasm this scope touched t helps stack_limit st
                   (exit st unmapped s1.store refl) to home is_home small ty listed typed vs in
               let leads : Passes h wasm s vs main s' vs =
-                passes_then h wasm (passes h wasm pushes) (passes_then h wasm calls (passes h wasm kept)) in
+                leads_passes h wasm pushes (passes_leads h wasm calls kept) in
               subst (λ tr. Then labels (now_of m' trace') tr vs rest (run h wasm fuel s vs (main then rest)))
                 (sym same_t)
                 (elim (leads.goes rest fuel) [
-                  | inl ran_out ↦ spent ran_out
+                  | inl (t0, is0, inl same0) ↦
+                      spent pauses (seen_after {trace = here.trace} {trace' = trace'} {s = s} {t = t0} same0 same_calls heard) is0
+                  | inl (t0, is0, inr same0) ↦
+                      spent pauses
+                        (seen_after {trace = trace'} {trace' = trace'} {s = s'} {t = t0} same0 refl
+                          (heard_after {trace = here.trace} {trace' = trace'} {s = s1} {s' = s'} kept.keeps same_calls
+                            (heard_map {trace = here.trace} {s = s} 4 arguments [ i64_of 0 ] s.store.memory
+                              (λ same. absurd (omega only same)) heard)))
+                        is0
                   | inr (more, more_le, is) ↦
                       goes_on {fuel = more}
                         (returns h wasm platform answers (Stands this scope touched t) Gives limit
@@ -840,12 +848,16 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       → Passes h wasm s vs code s' vs
       → Stands this scope touched t m' changed s'
       → Seen platform s'.store.history (calls_in trace')
+      → Seen platform s.store.history (calls_in trace')
       → Then labels (now_of m' trace') tree vs rest (run h wasm fuel s vs (code then rest))
-  landing {m'} {trace'} {changed} {s} {s'} {vs} labels rest fuel within code same_t leads st' heard' =
+  landing {m'} {trace'} {changed} {s} {s'} {vs} labels rest fuel within code same_t leads st' heard' heard0 =
       subst (λ tr. Then labels (now_of m' trace') tr vs rest (run h wasm fuel s vs (code then rest)))
         (sym same_t)
         (elim (leads.goes rest fuel) [
-          | inl ran_out ↦ spent ran_out
+          | inl (t0, is0, inl same0) ↦
+              spent pauses (seen_after {trace = trace'} {trace' = trace'} {s = s} {t = t0} same0 refl heard0) is0
+          | inl (t0, is0, inr same0) ↦
+              spent pauses (seen_after {trace = trace'} {trace' = trace'} {s = s'} {t = t0} same0 refl heard') is0
           | inr (more, more_le, is) ↦
               goes_on {fuel = more}
                 (returns h wasm platform answers (Stands this scope touched t) Gives limit
@@ -932,11 +944,12 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                     host_returns_sized h wasm this scope touched t helps stack_limit st exit to home is_home
                       (pointer_small to home is_home ty listed null typed) ty listed typed vs in
                   landing labels rest fuel within main same_t
-                    (passes_then h wasm (passes h wasm pushes) (passes_then h wasm calls (passes h wasm kept)))
+                    (leads_passes h wasm pushes (passes_leads h wasm calls kept))
                     (subst (λ it. Stands this scope touched t m' it s') same_u st')
                     (heard_after {trace = here.trace} {trace' = trace'} {s = s1} {s' = s'} kept.keeps same_calls
                       (heard_map {trace = here.trace} {s = s} 3 (i64_of wa ∷ []) [ i64_of 0 ] s.store.memory
                         (λ same. absurd (omega only same)) heard))
+                    (heard_after {trace = here.trace} {trace' = trace'} {s = s} {s' = s} refl same_calls heard)
           | inr (address, received, mapped, fresh, zeros) ↦
               let after = before ++ [ mapped_block address wa ] in
               let p = pointer_into (length before) address in
@@ -974,11 +987,12 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                     host_returns_sized h wasm this scope touched t helps stack_limit st exit to home is_home
                       (pointer_small to home is_home ty listed p typed) ty listed typed vs in
                   landing labels rest fuel within main same_t
-                    (passes_then h wasm (passes h wasm pushes) (passes_then h wasm calls (passes h wasm kept)))
+                    (leads_passes h wasm pushes (passes_leads h wasm calls kept))
                     (subst (λ it. Stands this scope touched t m' it s') same_u st')
                     (heard_after {trace = here.trace} {trace' = trace'} {s = s1} {s' = s'} kept.keeps same_calls
                       (heard_map {trace = here.trace} {s = s} 3 (i64_of wa ∷ []) [ i64_of address ] received
                         (λ same. absurd (omega only same)) heard))
+                    (heard_after {trace = here.trace} {trace' = trace'} {s = s} {s' = s} refl same_calls heard)
         ] in
       subst (λ c. Then labels here tree vs rest (run h wasm fuel s vs (c then rest)))
         same_code

@@ -7,6 +7,9 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌
 from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
+from Rattle.assembler.specs.Machine use byte_count
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from RattleLanguage.Options use ◌>>=◌
 from RattleMini.Item use Item, Places
 from RattleMini.Words use ◌⨾◌ as seq
@@ -20,16 +23,23 @@ use Wasm.Syntax as W
 from WasmBackend.Helpers use compare_bytes_function, long_division_function, multiply_high_function
 from Wasm.Syntax use Code, FunctionType, Instr, done, i32_of, i64_of, int, ◌then◌, ◌⨾◌
 from Wasm.Memory use size_of
-from native.Bool use leb
-from std.Bool use cond
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 
--- What stays the same while a function runs: where items are, and the thread's block.
+-- A home that lives in a WebAssembly local instead of the frame: the `width` bytes `depth` below the
+-- frame pointer are local `index`, which holds them as one number.
+pub record Promoted : Type 0 where
+  pub depth : ℕ
+  pub index : ℕ
+  pub width : Width
+
+-- What stays the same while a function runs: where items are, the thread's block, and the homes
+-- that are locals.
 pub record Frame : Type 0 where
   pub places : Places
   pub image : ℕ
   pub thread : ℕ
+  pub promoted : List Promoted
 
 abbrev pub frame_pointer : ℕ
 frame_pointer = 0
@@ -156,6 +166,111 @@ unless_none t bulk =
           then W.local_get (t + 2) ⨾ as_address then one bulk)
     ⨾ done
 
+-- ---- Homes in locals
+
+-- Where an access of some bytes goes: a promoted home's local, when it is exactly that home; the
+-- memory, when it misses every promoted home; or nowhere, and the code is not made.
+pub data Access : Type 0 where
+  in_local : ℕ → Access
+  in_memory : Access
+  refused : Access
+
+abbrev pub same_width : Width → Width → Bool
+same_width Bits8 Bits8 = true
+same_width Bits16 Bits16 = true
+same_width Bits32 Bits32 = true
+same_width Bits64 Bits64 = true
+same_width _ _ = false
+
+-- The `count` bytes `depth` below the frame pointer miss the home.
+abbrev pub misses : Promoted → (depth count : ℕ) → Bool
+misses p depth count = leb (p.depth + count) depth || leb (depth + byte_count p.width) p.depth
+
+unfoldable pub home_access : List Promoted → (depth : ℕ) → Width → Access
+home_access [] _ _ = in_memory
+home_access (p ∷ rest) depth w =
+    cond (eqb p.depth depth && same_width p.width w) (in_local p.index)
+      (cond (misses p depth (byte_count w)) (home_access rest depth w) refused)
+
+-- Each home after `p` has another local and other bytes.
+unfoldable pub apart_all : Promoted → List Promoted → Bool
+apart_all _ [] = true
+apart_all p (q ∷ rest) =
+    not (eqb p.index q.index) && misses q p.depth (byte_count p.width) && apart_all p rest
+
+-- No home is in local 0, the frame pointer's, and no two share a local or a byte.
+unfoldable pub valid : List Promoted → Bool
+valid [] = true
+valid (p ∷ rest) = not (eqb p.index 0) && apart_all p rest && valid rest
+
+-- Each home is among the frame's homes, below its first 64 bytes (`RattleMini.Frames.first_home`).
+unfoldable pub inside_homes : ℕ → List Promoted → Bool
+inside_homes _ [] = true
+inside_homes homes_end (p ∷ rest) =
+    leb (64 + byte_count p.width) p.depth && leb p.depth homes_end && inside_homes homes_end rest
+
+-- Every promoted home's local is below `count`.
+unfoldable pub indexed_below : ℕ → List Promoted → Bool
+indexed_below _ [] = true
+indexed_below count (p ∷ rest) = ltb p.index count && indexed_below count rest
+
+-- Only an address `below` the frame pointer is known apart from the promoted homes.
+abbrev pub access : List Promoted → Word → Width → Access
+access [] _ _ = in_memory
+access promoted (below depth) w = home_access promoted depth w
+access _ _ _ = refused
+
+-- Code that is made only when no home is promoted.
+abbrev pub guarded : List Promoted → Option Code → Option Code
+guarded [] code = code
+guarded _ _ = none
+
+-- The low `w` of a word, as a store of `w` keeps it.
+abbrev pub low_part : Width → Code
+low_part Bits64 = done
+low_part w = number_code (mask w) then one (W.binary W.i64 W.and)
+
+abbrev pub load_code : Width → (address : Option Code) → Access → Option Code
+load_code _ _ (in_local index) = some (one (W.local_get index))
+load_code w address in_memory = address >> some (as_address then one (W.load W.i64 (width_of w) W.unsigned 0))
+load_code _ _ refused = none
+
+-- With the address code, as memory takes it, and the code for the value.
+abbrev pub store_code : Width → (address value : Option Code) → Access → Option Code
+store_code w _ value (in_local index) = value >> some (low_part w then one (W.local_set index))
+store_code w address value in_memory = address >> value >> some (one (W.store W.i64 (width_of w) 0))
+store_code _ _ _ refused = none
+
+abbrev pub width_for : ℕ → Option Width
+width_for (suc zero) = some Bits8
+width_for (suc (suc zero)) = some Bits16
+width_for (suc (suc (suc (suc zero)))) = some Bits32
+width_for (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) = some Bits64
+width_for _ = none
+
+-- The address of the home, as memory takes it.
+abbrev pub home_address : Promoted → Code
+home_address p =
+    W.local_get frame_pointer ⨾ number_code p.depth then W.binary W.i64 W.sub ⨾ as_address
+
+-- Each promoted home's local, from the frame: what the function does once the prologue has put its
+-- arguments in their homes.
+unfoldable pub fill_code : List Promoted → Code
+fill_code [] = done
+fill_code (p ∷ rest) =
+    home_address p then W.load W.i64 (width_of p.width) W.unsigned 0 ⨾ W.local_set p.index ⨾ fill_code rest
+
+-- Each promoted home back to the frame, from its local.
+unfoldable pub flush_code : List Promoted → Code
+flush_code [] = done
+flush_code (p ∷ rest) =
+    home_address p then W.local_get p.index ⨾ W.store W.i64 (width_of p.width) 0 ⨾ flush_code rest
+
+-- With no promoted home, the first code; else the second.
+abbrev pub unless_promoted : List Promoted → Option Code → Option Code → Option Code
+unless_promoted [] plain _ = plain
+unless_promoted _ _ promoted = promoted
+
 mod _ (frame : Frame) where
   abbrev pub address_for : Item → ℕ
   address_for item = elim (frame.places item) [ some offset ↦ frame.image + offset | none ↦ 0 ]
@@ -169,8 +284,7 @@ mod _ (frame : Frame) where
       some (W.local_get frame_pointer ⨾ number_code offset then one (W.binary W.i64 W.add))
   word_code (address_of item) = some (number_code (address_for item))
   word_code thread_pointer = some (number_code frame.thread)
-  word_code (load w address) =
-      word_code address >> some (as_address then one (W.load W.i64 (width_of w) W.unsigned 0))
+  word_code (load w address) = load_code w (word_code address) (access frame.promoted address w)
   word_code (unary op a) = word_code a >> some (unary_code op)
   word_code (binary op a b) = word_code a >> word_code b >> binary_code op
   word_code (choose test a b) = do
@@ -184,8 +298,8 @@ mod _ (frame : Frame) where
   word_code (long_remainder half a b c d) =
       word_code a >> word_code b >> word_code c >> word_code d
       >> some (number_code (2 + half_kind half) then one (W.call long_division_function))
-  word_code (compare_bytes left right count) =
-      word_code left >> word_code right >> word_code count >> some (one (W.call compare_bytes_function))
+  word_code (compare_bytes left right count) = guarded frame.promoted (
+      word_code left >> word_code right >> word_code count >> some (one (W.call compare_bytes_function)))
 
   abbrev pub address_code : Word → Option Code
   address_code a = word_code a >> some as_address
@@ -199,32 +313,36 @@ mod _ (frame : Frame) where
     a' ← command_code t a
     b' ← command_code t b
     some (test' then W.eqz W.i64 ⨾ W.if W.plain b' a' ⨾ done)
-  command_code _ (store w to a) =
-      address_code to >> word_code a >> some (one (W.store W.i64 (width_of w) 0))
+  command_code _ (store w to a) = store_code w (address_code to) (word_code a) (access frame.promoted to w)
   -- It computes all three before it stores.
-  command_code t (store_long to a b) =
+  command_code t (store_long to a b) = guarded frame.promoted (
       word_code to >> some (one (W.local_set t)) >> word_code a >> some (one (W.local_set (t + 1)))
       >> word_code b >> some (one (W.local_set (t + 2)))
       >> some (W.local_get t ⨾ as_address then W.local_get (t + 1) ⨾ W.store W.i64 W.bits64 0 ⨾ done)
       >> some (W.local_get t ⨾ number_code 8 then W.binary W.i64 W.add ⨾ as_address
-            then W.local_get (t + 2) ⨾ W.store W.i64 W.bits64 0 ⨾ done)
+            then W.local_get (t + 2) ⨾ W.store W.i64 W.bits64 0 ⨾ done))
   -- No bytes touch no memory, wherever the addresses point, but WebAssembly's bulk instructions
   -- trap on an address outside the memory even then. So none of them runs with a count of 0.
   command_code _ (copy zero _ _) = some done
-  command_code t (copy (suc size) to from) =
-      cond (leb (suc size) small_copy)
+  -- With promoted homes, a copy of a word's width is a load and a store.
+  command_code t (copy (suc size) to from) = unless_promoted frame.promoted
+      (cond (leb (suc size) small_copy)
         (small_copy_code t (address_code to) (address_code from) (word_code to) (word_code from)
           (pieces (suc size) (suc size)))
         (address_code to >> address_code from
-          >> some (W.const (i32_of (suc size % 2 ^ 32)) ⨾ W.memory_copy ⨾ done))
-  command_code t (move_bytes to from count) =
+          >> some (W.const (i32_of (suc size % 2 ^ 32)) ⨾ W.memory_copy ⨾ done)))
+      (elim (width_for (suc size)) [
+        | some w ↦ store_code w (address_code to) (word_code (load w from)) (access frame.promoted to w)
+        | none ↦ none
+      ])
+  command_code t (move_bytes to from count) = guarded frame.promoted (
       word_code to >> some (one (W.local_set t)) >> word_code from >> some (one (W.local_set (t + 1)))
-      >> word_code count >> some (unless_none t W.memory_copy)
-  command_code t (fill_bytes to byte count) =
+      >> word_code count >> some (unless_none t W.memory_copy))
+  command_code t (fill_bytes to byte count) = guarded frame.promoted (
       word_code to >> some (one (W.local_set t)) >> word_code byte >> some (one (W.local_set (t + 1)))
-      >> word_code count >> some (unless_none t W.memory_fill)
+      >> word_code count >> some (unless_none t W.memory_fill))
   -- Each byte from the `size`th on is the one `size` before it: the first `size` bytes, repeated.
-  command_code t (spread to size count) =
+  command_code t (spread to size count) = guarded frame.promoted (
       word_code to >> some (
         W.local_set t ⨾ number_code size then W.local_set (t + 1) ⨾ number_code (size * count)
         then W.local_set (t + 2) ⨾ W.block W.plain (
@@ -237,4 +355,4 @@ mod _ (frame : Frame) where
             ⨾ W.local_get (t + 1) ⨾ number_code 1 then W.binary W.i64 W.add
             ⨾ W.local_set (t + 1) ⨾ W.br 0 ⨾ done)
           ⨾ done)
-        ⨾ done)
+        ⨾ done))

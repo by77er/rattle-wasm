@@ -27,6 +27,7 @@ from RattleLanguage.Syntax use
     BinaryOp, binary, div, eq, ge, gt, le, lt, mul, ne, rounding_cast
 from RattleIeee.Float use binary32, binary64
 from RattleLanguage.Types use scalar
+from RattleLanguage.Syntax use Local, local_types
 from RattleLanguage.Syntax use add as Rvalue_add
 from RattleLanguage.Syntax use sub as Rvalue_sub
 from RattleLanguage.Types use Concrete, Declarations
@@ -54,10 +55,11 @@ from Prim.Native.String use String
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, FloatTy, FunctionType, Instr, ValueTy, done, i64_of, int, ◌then◌, ◌⨾◌
 from WasmBackend.Words use
-    Frame, as_address, command_code, frame_pointer, number_code, one, temporaries, word_code
+    Frame, Promoted, as_address, command_code, fill_code, flush_code, frame_pointer, guarded, home_access,
+    indexed_below, inside_homes, load_code, number_code, one, temporaries, valid, width_for, word_code
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_elem?, length, replicate, take
-from std.Bool use Bool, false, true, ◌&&◌
+from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 
@@ -224,6 +226,14 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       W.local_get frame_pointer ⨾ number_code depth then one (W.binary W.i64 W.sub)
   passed_code (a_number n) = number_code n
 
+  -- A passed word, where a promoted home may hold it.
+  abbrev pub passed_word : Passed → Option Code
+  passed_word (word_at depth) =
+      load_code Bits64 (some (W.local_get frame_pointer ⨾ number_code depth then one (W.binary W.i64 W.sub)))
+        (home_access frame.promoted depth Bits64)
+  passed_word (address_at depth) = guarded frame.promoted (some (passed_code (address_at depth)))
+  passed_word (a_number n) = some (number_code n)
+
   unfoldable pub all_passed : List Passed → Code
   all_passed [] = done
   all_passed (first ∷ rest) = passed_code first then all_passed rest
@@ -294,10 +304,13 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       some (passed_code passed then widened modulus)
 
     -- `result` is the function's result type.
+    -- The promoted homes go back to the frame before the function returns. A value that is not a
+    -- word is written through the caller's address, which no promoted home may be, so then there are none.
     unfoldable pub return_code : (result : Concrete) → Operand → Option Code
     return_code result a = elim (is_word result) [
-      | true ↦ bind (as_word context plan a) λ it. some (passed_code it then one W.return)
-      | false ↦ do
+      | true ↦ bind (as_word context plan a) λ it. bind (passed_word it) λ code.
+          some (flush_code frame.promoted then code then one W.return)
+      | false ↦ guarded frame.promoted do
         writes ←
             Operands.write context plan frame.places a
               (object (load Bits64 (below result_depth)) result)
@@ -455,9 +468,10 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
     unfoldable mutual
       pub run_statement : (result : Concrete) → Statement → (top depth : ℕ) (exits : List ℕ) → Option Code
       run_statement _ (assign to rvalue) _ _ _ =
-          either (simply (assign to rvalue)) λ _. special to rvalue
-      run_statement _ (call to name arguments) top _ _ = call_statement to name arguments top
-      run_statement result (with_storage pointer ty body) top depth exits = do
+          either (simply (assign to rvalue)) λ _. guarded frame.promoted (special to rvalue)
+      run_statement _ (call to name arguments) top _ _ =
+          guarded frame.promoted (call_statement to name arguments top)
+      run_statement result (with_storage pointer ty body) top depth exits = guarded frame.promoted do
         begun ← begin_storage pointer ty top
         rest ← run_body result body begun.1 depth exits
         some (begun.0 then rest)
@@ -511,35 +525,70 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
   abbrev pub locals_of : ℕ → List ValueTy
   locals_of _ = words temporaries
 
-  unfoldable pub compiled_in : Declarations → Context → Function → Option W.Function
-  compiled_in declarations context f = do
+  -- A function that can't be compiled overflows as it starts.
+  abbrev pub stub : (count : ℕ) → W.Function
+  stub count = record { type = function_type count; locals = []; body = stops overflows }
+
+-- ---- Promoted homes
+
+-- The locals with a home of a word's width, from `local` on, given the WebAssembly locals from `index` on.
+unfoldable pub candidates : (Local → Option Home) → (index local remaining : ℕ) → List Promoted
+candidates _ _ _ zero = []
+candidates home index local (suc remaining) = elim (home local) [
+  | none ↦ candidates home index (suc local) remaining
+  | some it ↦ elim (width_for it.size) [
+      | none ↦ candidates home index (suc local) remaining
+      | some w ↦ record { depth = it.depth; index = index; width = w } ∷ candidates home (suc index) (suc local) remaining
+    ]
+]
+
+-- The homes that a function's body keeps in locals, from its first own local on (its temporaries
+-- come after them); none, unless they are apart and in the frame.
+abbrev pub promoted_for : Plan → (count locals : ℕ) → List Promoted
+promoted_for plan count locals =
+    let base = first_temporary count in
+    let found = candidates plan.home base 0 locals in
+    cond (valid found && inside_homes plan.homes_end found && indexed_below (base + length found) found) found []
+
+-- The body with the promoted homes, if it has code with them; else with none.
+-- Its temporaries come after the promoted homes' locals, from `base + length promoted` on.
+abbrev pub body_for : Frame → (stack_limit : ℕ) → Context → Plan → (base : ℕ) → Concrete → Body
+    → List Promoted → Option (List Promoted × Code)
+body_for frame stack_limit context plan base result body promoted =
+    elim (run_body (record frame { promoted = promoted }) stack_limit context plan (base + length promoted) result body
+        plan.homes_end 0 []) [
+      | some code ↦ some (promoted, fill_code promoted then code)
+      | none ↦ bind (run_body (record frame { promoted = [] }) stack_limit context plan (base + 0) result body
+          plan.homes_end 0 [])
+          λ code. some ([], code)
+    ]
+
+unfoldable pub compiled_in : Frame → (stack_limit : ℕ) → Declarations → Context → Function → Option W.Function
+compiled_in frame stack_limit declarations context f = do
     _ ← only_if (all is_some context.environment) tt
     result ← concrete context f.result
     _ ← size declarations result
     plan ← plan_for context f
     let count = length f.parameters
-    let temporary = first_temporary count
-    enter ← prologue context plan temporary count
-    body ← run_body context plan temporary result f.body plan.homes_end 0 []
+    let base = first_temporary count
+    chosen ← body_for frame stack_limit context plan base result f.body
+      (promoted_for plan count (length (local_types f)))
+    enter ← prologue frame stack_limit context plan (base + length chosen.0) count
     some (record {
       type = function_type count;
-      locals = locals_of count;
-      body = enter then body then one W.unreachable
+      locals = words (length chosen.0 + temporaries);
+      body = enter then chosen.1 then one W.unreachable
     })
 
-  -- A function that can't be compiled overflows as it starts.
-  abbrev pub stub : (count : ℕ) → W.Function
-  stub count = record { type = function_type count; locals = []; body = stops overflows }
-
-  unfoldable pub function_code :
-      Declarations → (functions : FunctionId → Option Function) → Callee
-      → W.Function
-  function_code declarations functions callee = elim (functions callee.id) [
-    | none ↦ stub 0
-    | some f ↦
-        elim (bind (context_of declarations f callee.generic_args)
-            λ context. compiled_in declarations context f) [
-          | some it ↦ it
-          | none ↦ stub (length f.parameters)
-        ]
-  ]
+unfoldable pub function_code :
+    Frame → (stack_limit : ℕ) → Declarations → (functions : FunctionId → Option Function) → Callee
+    → W.Function
+function_code frame stack_limit declarations functions callee = elim (functions callee.id) [
+  | none ↦ stub frame stack_limit 0
+  | some f ↦
+      elim (bind (context_of declarations f callee.generic_args)
+          λ context. compiled_in frame stack_limit declarations context f) [
+        | some it ↦ it
+        | none ↦ stub frame stack_limit (length f.parameters)
+      ]
+]

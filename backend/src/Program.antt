@@ -180,7 +180,7 @@ table_of start (suc count) = some (first_own + start) ∷ table_of (suc start) c
 
 mod _ (source : Source) where
   abbrev pub frame_for : Tree → Frame
-  frame_for tree = record { places = places_in tree; image = image; thread = 0 }
+  frame_for tree = record { places = places_in tree; image = image; thread = 0; promoted = [] }
 
   unfoldable pub functions_of : Frame → List Callee → List W.Function
   functions_of _ [] = [ entry ]

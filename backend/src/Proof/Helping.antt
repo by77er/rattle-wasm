@@ -10,6 +10,7 @@ from WasmBackend.Helpers use multiply_high_function, multiply_high_helper
 from WasmBackend.Proof.Calling use Ending, Returns, leads_call
 from WasmBackend.Proof.Runs use Leads, ends_so, leads_straight
 from WasmCompiler.Straight use execute
+from WasmBackend.Proof.Kept use Spends
 from native.Bits use bit_and-two-pow-sub-one
 from native.Nat use mul-le-mul
 from std.List use [], ◌++◌, ◌∷◌
@@ -94,7 +95,7 @@ mod _ (h : Host) (m : Module) where
   returns_by {s} {s'} {body} {count} {results} it = record { goes = by_fuel; keeps = it.keeps }
     where
       by_fuel : (fuel : ℕ)
-          → Spent (run h m fuel s [] body) ⊎ Ending h m count (run h m fuel s [] body) s'.store results
+          → Spends s (run h m fuel s [] body) ⊎ Ending h m count (run h m fuel s [] body) s'.store results
       by_fuel fuel = elim (ends_so h m it fuel) [
         | inl ran_out ↦ inl ran_out
         | inr ended ↦ inr (λ caller outer. rw ended refl)

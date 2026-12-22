@@ -25,7 +25,6 @@ from Wasm.Interpreter use Host, Reply, after_host, compute, finished, perform, r
 from Wasm.Step use Stack, State, Store, answered, is_reply, split
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, FunctionType, Module, done, function_in, host, i64_of, ◌then◌, ◌⨾◌
-from WasmCompiler.Straight use Goes
 from WasmBackend.Bodies use keep
 from WasmBackend.Proof.Assigning use stays_well_formed
 from WasmBackend.Proof.Convention use HoldsIn, Shown
@@ -40,7 +39,7 @@ from WasmBackend.Proof.Passing use context_is_for_x86
 from WasmBackend.Proof.Returning use reach_of_shown
 from WasmBackend.Proof.Returned use
     keeps_word, stored_has_bytes, stored_in, stored_same, writable_is_readable
-from WasmBackend.Proof.Runs use Leads, Passes, after_it, begins, leads_straight
+from WasmBackend.Proof.Runs use Leads, PassGoes, Passes, after_it, begins, leads_straight
 from WasmBackend.Proof.WordCode use Helps, Shows, code_frame
 from WasmBackend.Proof.Commands use Room, room_kept, set_temporary, writes_stored
 from native.List use get_elem?, length, set
@@ -91,10 +90,10 @@ mod _ (h : Host) (wasm : Module) where
       record { goes = by_fuel }
     where
       by_fuel : (more : Code) (fuel : ℕ)
-          → Goes h wasm fuel (run h wasm fuel s vs ((W.call x ⨾ done) then more))
+          → PassGoes h wasm fuel (run h wasm fuel s vs ((W.call x ⨾ done) then more)) s
               (answered s x arguments reply.results reply.received) (reply.results ++ rest) more
-      by_fuel more zero = inl (_, refl)
-      by_fuel more (suc zero) = inl (_, begins h wasm zero s vs (W.call x) more)
+      by_fuel more zero = inl (_, refl, inl refl)
+      by_fuel more (suc zero) = inl (_, begins h wasm zero s vs (W.call x) more, inl refl)
       by_fuel more (suc (suc fuel)) =
           inr (suc fuel, omega,
             begins h wasm (suc fuel) s vs (W.call x) more

@@ -73,6 +73,29 @@ copies. `fib` gains nothing in Wasmtime (its copies are few and Cranelift's `mem
 was already cheap there); the rest is cause 2. The sizes after include main's shortest LEB128.
 The remaining `memory.copy`s are `move_bytes` and copies over 64 bytes. Raw: `bench/times/copies.tsv`.
 
+## Stage 1a: homes in WebAssembly locals, for bodies that need no memory
+
+Branch `proof/promote` (`Bodies.promoted_for`, `Words.Frame.promoted`, proved in
+`Proof/Promoting.antt` and through `Frame.StandsP`): a function's homes of 1, 2, 4 or 8 bytes become
+WebAssembly locals when its whole body compiles with them: no call, `with_storage`, special
+assignment, store or load through a pointer, or copy of another size. The prologue is unchanged,
+then each home is read into its local; `return` writes them back. Otherwise the function is as
+before. Median of 5 runs through `heavy mid 2` (load 2.5–4.8), with the small copies merged in.
+
+| | after copies, Wasmtime | **1a, Wasmtime** | after copies, Node | **1a, Node** | functions with promoted homes |
+|---|---|---|---|---|---|
+| collatz | 2.619 | **2.777** | 3.408 | **3.515** | 24 of 230 |
+| fib | 2.589 | **2.544** | 2.650 | **2.681** | 24 of 230 |
+| sieve | 16.19 | **17.00** | 20.12 | **22.82** | 56 of 526 |
+| sort | 10.19 | **9.900** | 12.35 | **12.80** | – |
+| mandel | 3.577 | **4.016** | 9.736 | **10.16** | 24 of 229 |
+| trees | 3.885 | **4.316** | 5.171 | **5.395** | – |
+
+No change beyond noise: the hot functions (`steps`, `fib`, the loops) still fall back, most likely because each
+has a statement that 1a leaves to memory (calls, or special assignments such as checked arithmetic; not yet confirmed per function).
+Stage 1b, which lets every function keep its homes, is what should move these. Raw:
+`bench/times/promote-1a.tsv`.
+
 ## What the code looks like
 
 `fib`'s body is 292 WebAssembly instructions in ours (`out/variants/fib.wat`, function 148) against

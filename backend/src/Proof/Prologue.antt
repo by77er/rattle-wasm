@@ -36,8 +36,8 @@ from WasmBackend.Proof.Runs use Leads, leads_then
 from WasmBackend.Proof.Statements use from_some
 from WasmBackend.Proof.WordCode use Helps, Shows
 from WasmBackend.Words use Frame as CodeFrame, command_code
-from WasmCompiler.Straight use Goes, goes_within
-from native.List use get_elem?, length, replicate, take
+from WasmBackend.Proof.Kept use Goes, Spends, goes_within
+from native.List use get_elem?, length, length-replicate, replicate, take
 from Rattle.assembler.specs.Machine use load
 from RattleMini.Frames use result_depth
 from RattleMiniProof.Control.Entering.Slots use same_count
@@ -88,16 +88,17 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
     (entry : Entry setting image places i memory store params)
     (typed : have_types planned.context (arguments_of i) planned.f.parameters ≡ true) where
   abbrev pub cf : CodeFrame
-  cf = record { places = places; image = image; thread = thread }
+  cf = record { places = places; image = image; thread = thread; promoted = [] }
 
   abbrev pub count : ℕ
   count = length planned.f.parameters
 
+  -- The promoted homes' locals come first, then the temporaries.
   abbrev pub t : ℕ
-  t = first_temporary count
+  t = first_temporary count + length planned.promoted
 
   abbrev pub locals0 : List W.Value
-  locals0 = params ++ map zero_of (B.locals_of cf stack_limit count)
+  locals0 = params ++ map zero_of (B.words (length planned.promoted + 3))
 
   abbrev pub s0 : State
   s0 = record { store = store; locals = locals0 }
@@ -114,7 +115,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
 
   abbrev Result : (rest : Code) (fuel : ℕ) (vs : Stack) → Code → Type 0
   Result rest fuel vs code =
-      (Spent (run h wasm fuel s0 vs code) ⊎ (run h wasm fuel s0 vs code ≡ trapping s0.store))
+      (Spends s0 (run h wasm fuel s0 vs code) ⊎ (run h wasm fuel s0 vs code ≡ trapping s0.store))
       ⊎ ((s : State) × Entered s × Goes h wasm fuel (run h wasm fuel s0 vs code) s vs rest)
 
   -- After the check: the result's address, the first words, and the arguments.
@@ -124,15 +125,16 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
         then (W.local_get result_local ⨾ W.store W.i64 W.bits64 0 ⨾ W.done))
       then (keep_arguments cf stack_limit planned.context planned.plan t 0 (in_arguments count) then cmd)
 
-  length_locals : length locals0 ≡ 2 + 6 + 3
+  length_locals : length locals0 ≡ 2 + 6 + (length planned.promoted + 3)
   unfolding native.List.replicate
   length_locals =
       rw entry.has_params (
         length_append (i64_of entry.pointer ∷ i64_of entry.result ∷ map i64_of (take 6 (entry.words ++ replicate 6 0)))
-          (map zero_of (B.locals_of cf stack_limit count))
+          (map zero_of (B.words (length planned.promoted + 3)))
         ∙ omega only (slots_length 0 6 6 entry.words (omega only),
             CallSiteLengths.length_map i64_of (take 6 (entry.words ++ replicate 6 0)),
-            CallSiteLengths.length_map zero_of (B.locals_of cf stack_limit count)))
+            CallSiteLengths.length_map zero_of (B.words (length planned.promoted + 3)),
+            length-replicate (length planned.promoted + 3) (W.int W.i64)))
 
   passes : (has_room : setting.stack.start + planned.plan.size ≤ entry.pointer)
       → (receive : RattleMini.Words.Command) (cmd : Code)
@@ -223,7 +225,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
           kept = qleads.keeps;
         },
         elim goes [
-          | inl ran_out ↦ inl ran_out
+          | inl ran_out ↦ inl (ran_out.0, ran_out.1, ran_out.2 ∙ sym qleads.keeps)
           | inr (more, le, at) ↦
               subst (λ o. Goes h wasm fuel o did.state vs rest) (sym at)
                 (goes_within le (qleads.goes rest more))
@@ -247,7 +249,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
   pub prologue_runs : (code : Code)
       → B.prologue cf stack_limit planned.context planned.plan t count ≡ some code
       → (rest : Code) (fuel : ℕ) (vs : Stack)
-      → (Spent (run h wasm fuel s0 vs (code then rest))
+      → (Spends s0 (run h wasm fuel s0 vs (code then rest))
           ⊎ (run h wasm fuel s0 vs (code then rest) ≡ trapping s0.store))
         ⊎ ((s : State) × Entered s × Goes h wasm fuel (run h wasm fuel s0 vs (code then rest)) s vs rest)
   unfolding B.prologue

@@ -56,7 +56,7 @@ from WasmBackend.Proof.Statements use from_some
 from WasmBackend.Proof.WordCode use Helps, code_frame
 from WasmBackend.Words use one, word_code
 from WasmCompiler.Correct use then-then
-from WasmCompiler.Straight use Goes
+from WasmBackend.Proof.Kept use Goes
 from native.Bool use eqb
 from native.List use get_elem?, length
 from std.Bool use Bool, false, true
@@ -223,8 +223,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
       → Through h wasm answers IsFor memory s i params vs rest fuel
           (run h wasm fuel s (reverse_aux params vs) (one (W.call x) then rest))
   unfolding run perform after_call
-  by_call _ _ _ _ _ _ _ _ _ _ _ _ _ zero = short
-  by_call _ _ _ _ _ _ _ _ _ _ _ _ _ (suc zero) = short
+  by_call _ _ _ _ _ _ _ _ _ _ _ _ _ zero = short refl
+  by_call _ _ _ _ _ _ _ _ _ _ _ _ _ (suc zero) = short refl
   by_call s _ _ x f is_own takes gives is_for params len vs rest (suc (suc g)) =
       rw (begins h wasm (suc g) s (reverse_aux params vs) (W.call x) rest, is_own, takes,
           takes_params params vs len, gives, back_again params)
@@ -289,13 +289,13 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
           (run h wasm more s (i64_of index ∷ reverse_aux params vs)
             (W.change W.wrap_i64 ⨾ W.call_indirect type ⨾ rest))
   unfolding run perform after_call
-  by_table _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ zero _ = short
-  by_table _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (suc zero) _ = short
+  by_table _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ zero _ = short refl
+  by_table _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (suc zero) _ = short refl
   by_table s _ _ index _ type small _ _ _ _ _ _ params _ vs rest _ (suc (suc zero)) _ =
       rw (begins h wasm (suc zero) s (i64_of index ∷ reverse_aux params vs) (W.change W.wrap_i64)
             (W.call_indirect type ⨾ rest),
           wraps zero index s (reverse_aux params vs) small)
-        short
+        (short refl)
   by_table s _ _ index f type small is_entry is_own typed _ _ _ params _ vs rest _
         (suc (suc (suc zero))) _ =
       rw (begins h wasm (suc (suc zero)) s (i64_of index ∷ reverse_aux params vs)
@@ -303,7 +303,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
           wraps (suc zero) index s (reverse_aux params vs) small,
           begins h wasm (suc zero) s (i32_of index ∷ reverse_aux params vs) (W.call_indirect type) rest,
           is_entry, is_own, typed)
-        short
+        (short refl)
   by_table s _ _ index f type small is_entry is_own typed takes gives is_for params len vs rest
         fuel (suc (suc (suc (suc g)))) within =
       rw (begins h wasm (suc (suc (suc g))) s (i64_of index ∷ reverse_aux params vs)
@@ -372,7 +372,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
               (sym (then-then code tail rest))
               (elim goes [
                 | inl ran_out ↦ subst (Through h wasm answers IsFor memory s i params vs rest fuel)
-                    (sym ran_out.1) short
+                    (sym ran_out.1) (short ran_out.2)
                 | inr (more, within, is) ↦
                     subst (Through h wasm answers IsFor memory s i params vs rest fuel) (sym is)
                       (subst (λ n. Through h wasm answers IsFor memory s i params vs rest fuel

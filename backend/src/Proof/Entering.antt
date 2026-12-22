@@ -13,7 +13,7 @@ from Wasm.Syntax use Code, Module, done, i32_of, i64_of, ◌then◌, ◌⨾◌
 from WasmBackend.Bodies use overflows, trap_host
 from WasmBackend.Bodies use stops as stopping_code
 use WasmBackend.Bodies as B
-from WasmBackend.Words use number_code
+from WasmBackend.Words use Promoted, inside_homes, number_code, valid
 from WasmBackend.Words use frame_pointer as fp_local
 from WasmBackend.Proof.Runs use Leads, after_it, begins, if_performs, label_end, leads_done, leads_if, leads_straight, leads_then
 from WasmCompiler.Correct use then-done
@@ -67,7 +67,7 @@ from WasmBackend.Proof.Convention use Entry, result_of
 from WasmBackend.Proof.Frame use Activation
 from WasmBackend.Proof.Exposed use ExposedAreReal
 from WasmBackend.Proof.Areas use Ready, ready_bytes
-from WasmCompiler.Straight use Goes, goes_within
+from WasmBackend.Proof.Kept use Goes, Spends, goes_within
 from native.Bool use eqb, ltb
 from native.List use get_elem?
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
@@ -80,7 +80,7 @@ from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 abbrev pub Stops : Host → Module → Type 0
 Stops h m =
     (kind : AbortKind) (rest : Code) (fuel : ℕ) (s : State) (vs : Stack)
-    → Spent (run h m fuel s vs (stopping_code (trap_host kind) then rest))
+    → Spends s (run h m fuel s vs (stopping_code (trap_host kind) then rest))
       ⊎ (run h m fuel s vs (stopping_code (trap_host kind) then rest) ≡ trapping s.store)
 
 -- ---- The frame check
@@ -93,12 +93,12 @@ check_code needed =
 mod _ (h : Host) (m : Module) (stops : Stops h m) where
   -- An `if` whose arm stops the program.
   if_stops : (s : State) (vs : Stack) (c : ℕ) → eqb c 0 ≡ false → (rest : Code) (fuel : ℕ)
-      → Spent (run h m fuel s (i32_of c ∷ vs) ((W.if W.plain (stopping_code overflows) done ⨾ done) then rest))
+      → Spends s (run h m fuel s (i32_of c ∷ vs) ((W.if W.plain (stopping_code overflows) done ⨾ done) then rest))
         ⊎ (run h m fuel s (i32_of c ∷ vs) ((W.if W.plain (stopping_code overflows) done ⨾ done) then rest) ≡ trapping s.store)
   unfolding run perform after_label
-  if_stops s vs c _ rest zero = inl (_, refl)
-  if_stops s vs c _ rest (suc zero) = inl (_, refl)
-  if_stops s vs c _ rest (suc (suc zero)) = inl (_, refl)
+  if_stops s vs c _ rest zero = inl (_, refl, refl)
+  if_stops s vs c _ rest (suc zero) = inl (_, refl, refl)
+  if_stops s vs c _ rest (suc (suc zero)) = inl (_, refl, refl)
   if_stops s vs c not_zero rest (suc (suc (suc fuel))) =
       let o = run h m fuel s [] (stopping_code overflows) in
       let same : run h m (suc (suc (suc fuel))) s (i32_of c ∷ vs)
@@ -109,11 +109,12 @@ mod _ (h : Host) (m : Module) (stops : Stops h m) where
             (if_performs h m fuel s vs c [] (stopping_code overflows) done
               ∙ ap (λ b. label_end h m [] vs (run h m fuel s [] (cond b done (stopping_code overflows))))
                   not_zero) in
-      let ends : Spent (o) ⊎ (o ≡ trapping s.store) =
-        subst (λ code. Spent (run h m fuel s [] code) ⊎ (run h m fuel s [] code ≡ trapping s.store))
+      let ends : Spends s (o) ⊎ (o ≡ trapping s.store) =
+        subst (λ code. Spends s (run h m fuel s [] code) ⊎ (run h m fuel s [] code ≡ trapping s.store))
           (then-done (stopping_code overflows)) (stops stack_overflow done fuel s []) in
       elim ends [
-        | inl spent ↦ inl (spent.0, same ∙ ap (λ x. after_it h m (suc (suc fuel)) rest (label_end h m [] vs x)) spent.1)
+        | inl spent ↦
+            inl (spent.0, same ∙ ap (λ x. after_it h m (suc (suc fuel)) rest (label_end h m [] vs x)) spent.1, spent.2)
         | inr trapped ↦ inr (same ∙ ap (λ x. after_it h m (suc (suc fuel)) rest (label_end h m [] vs x)) trapped)
       ]
 
@@ -124,7 +125,7 @@ mod _ (h : Host) (m : Module) (stops : Stops h m) where
       → pointer < 2 ^ 64 → needed < 2 ^ 64
       → (rest : Code) (fuel : ℕ)
       → ((pointer < needed)
-          × (Spent (run h m fuel s vs (check_code needed then rest))
+          × (Spends s (run h m fuel s vs (check_code needed then rest))
             ⊎ (run h m fuel s vs (check_code needed then rest) ≡ trapping s.store)))
         ⊎ ((needed ≤ pointer) × Goes h m fuel (run h m fuel s vs (check_code needed then rest)) s vs rest)
   unfolding compute
@@ -140,7 +141,7 @@ mod _ (h : Host) (m : Module) (stops : Stops h m) where
 
       by_test : (b : Bool) → ltb pointer needed ≡ b
           → ((pointer < needed)
-              × (Spent (run h m fuel s vs (check_code needed then rest))
+              × (Spends s (run h m fuel s vs (check_code needed then rest))
                 ⊎ (run h m fuel s vs (check_code needed then rest) ≡ trapping s.store)))
             ⊎ ((needed ≤ pointer) × Goes h m fuel (run h m fuel s vs (check_code needed then rest)) s vs rest)
       by_test true is =
@@ -148,7 +149,7 @@ mod _ (h : Host) (m : Module) (stops : Stops h m) where
             elim ((first true is).goes ((W.if W.plain (stopping_code overflows) done ⨾ done) then rest) fuel) [
               | inl ran_out ↦ inl ran_out
               | inr (more, _, at) ↦ elim (if_stops s vs 1 refl rest more) [
-                | inl spent ↦ inl (spent.0, at ∙ spent.1)
+                | inl spent ↦ inl (spent.0, at ∙ spent.1, spent.2)
                 | inr trapped ↦ inr (at ∙ trapped)
               ]
             ])
@@ -182,6 +183,9 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ) where
     pub has_result_type : concrete context f.result ≡ some (result_of i)
     pub small_thread : thread < 2 ^ 64
     pub no_thread : thread ≡ 0
+    pub promoted : List Promoted
+    pub promoted_valid : valid promoted ≡ true
+    pub promoted_inside : inside_homes plan.homes_end promoted ≡ true
     pub stack_low : end_of setting.stack < 2 ^ 32
     pub image_not_null : 0 < image
     pub static_address : (id : RattleLanguage.Syntax.StaticId) (address : ℕ)
@@ -249,6 +253,9 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ) where
           subst⁻¹ (λ m. Ready setting image places m entry.start.bytes) entry.same_memory
             entry.locals_ready;
       no_thread = planned.no_thread;
+      promoted = planned.promoted;
+      promoted_valid = planned.promoted_valid;
+      promoted_inside = planned.promoted_inside;
     }
 
 -- ---- The frame before the prologue's stores

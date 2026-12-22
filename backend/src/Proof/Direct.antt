@@ -90,8 +90,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
       → Through h wasm answers IsFor memory s i params vs rest fuel
           (run h wasm fuel s (reverse_aux params vs) (one (W.call x) then rest))
   unfolding run perform after_call
-  by_fuel _ _ _ _ _ _ _ _ _ _ _ _ _ zero = short
-  by_fuel _ _ _ _ _ _ _ _ _ _ _ _ _ (suc zero) = short
+  by_fuel _ _ _ _ _ _ _ _ _ _ _ _ _ zero = short refl
+  by_fuel _ _ _ _ _ _ _ _ _ _ _ _ _ (suc zero) = short refl
   by_fuel s _ _ x f is_own takes gives is_for params len vs rest (suc (suc g)) =
       rw (begins h wasm (suc g) s (reverse_aux params vs) (W.call x) rest, is_own, takes,
           takes_params params vs len, gives, back_again params)

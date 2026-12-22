@@ -71,7 +71,7 @@ from WasmBackend.Proof.Assigning use stays_well_formed
 from WasmBackend.Proof.Commands use room_kept, set_temporary, writes_stored
 from WasmBackend.Proof.HostHistory use Seen, heard_after
 from RattleDenotation.Platform use calls_in
-from WasmBackend.Proof.Control use After, Follows, goes_on, may_fault, returns, spent
+from WasmBackend.Proof.Control use After, Follows, goes_on, may_fault, ran_out_seen, returns, spent
 from WasmBackend.Proof.Entering use Stops
 from WasmBackend.Proof.Frame use
     Activation, Described, HasValue, Scope, Stands, encoding_in, rights_in, scene_of, the_frame
@@ -80,7 +80,7 @@ from WasmBackend.Proof.Homes use
 from WasmBackend.Proof.Moves use
     At, Computation, arrives, giving, if_found, no_action, picking, reached
 from WasmBackend.Proof.Passing use context_is_for_x86, pushes_passed, word_for, word_found
-from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers, faults
+from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers, faults, pauses
 from WasmBackend.Proof.Returned use keeps_word, stored_has_bytes, stored_in, stored_same
 from WasmBackend.Proof.Returning use passed_is_small
 use WasmBackend.Proof.Returning as Returning
@@ -92,7 +92,7 @@ from WasmBackend.Proof.Image use HasTables
 from WasmBackend.Proof.Runs use Leads, after_it, begins, leads_as, leads_done, leads_straight, leads_then
 from WasmBackend.Proof.WordCode use Helps, Shows, code_frame
 use WasmBackend.Proof.Functions as F
-from WasmCompiler.Straight use Goes
+from WasmBackend.Proof.Kept use Goes, Spends
 use WasmBackend.Bodies as B
 from native.Bool use ltb-eq-true_iff
 from native.List use get_elem?, set
@@ -188,21 +188,23 @@ changed_bits W.f64 W.f32 a = settled W.f32 (rounded binary32 (of_bits binary64 a
 changed_bits _ _ a = a
 
 mod _ (h : Host) (wasm : Module) where
-  ran_out : (s : State) (vs : Stack) (code : Code) → Spent (run h wasm zero s vs code)
+  ran_out : (s : State) (vs : Stack) (code : Code) → Spends s (run h wasm zero s vs code)
   unfolding run
-  ran_out _ _ _ = (_, refl)
+  ran_out _ _ _ = (_, refl, refl)
 
   ran_out_after : (s : State) (vs : Stack) (i : Instr) (rest : Code)
-      → Spent (run h wasm (suc zero) s vs (i ⨾ rest))
+      → Spends s (run h wasm (suc zero) s vs (i ⨾ rest))
   unfolding run perform
-  ran_out_after _ _ _ _ = (_, refl)
+  ran_out_after _ _ _ _ = (_, refl, refl)
 
   goes_computed : {s s' : State} {vs vs' : Stack} (i : Instr)
       → ((fuel : ℕ) → perform h wasm (suc fuel) s vs i ≡ finished s' vs')
+      → s'.store.history ≡ s.store.history
       → (rest : Code) (fuel : ℕ) → Goes h wasm fuel (run h wasm fuel s vs (i ⨾ rest)) s' vs' rest
-  goes_computed {s} {vs = vs} i _ rest zero = inl (ran_out s vs (i ⨾ rest))
-  goes_computed {s} {vs = vs} i _ rest (suc zero) = inl (ran_out_after s vs i rest)
-  goes_computed {s} {vs = vs} i performs rest (suc (suc fuel)) =
+  goes_computed {s} {vs = vs} i _ kept rest zero = let r = ran_out s vs (i ⨾ rest) in inl (r.0, r.1, r.2 ∙ sym kept)
+  goes_computed {s} {vs = vs} i _ kept rest (suc zero) =
+      let r = ran_out_after s vs i rest in inl (r.0, r.1, r.2 ∙ sym kept)
+  goes_computed {s} {vs = vs} i performs _ rest (suc (suc fuel)) =
       inr (suc fuel, omega, begins h wasm (suc fuel) s vs i rest ∙ ap (after_it h wasm (suc fuel) rest) (performs fuel))
 
   -- An instruction that only computes, whatever the fuel.
@@ -210,7 +212,7 @@ mod _ (h : Host) (wasm : Module) where
       → ((fuel : ℕ) → perform h wasm (suc fuel) s vs i ≡ finished s' vs')
       → s'.store.history ≡ s.store.history
       → Leads h wasm s vs (i ⨾ done) s' vs'
-  leads_computed i performs kept = record { goes = goes_computed i performs; keeps = kept }
+  leads_computed i performs kept = record { goes = goes_computed i performs kept; keeps = kept }
 
   pub to_float_leads : (s : State) (f : W.FloatTy) (w : ℕ) (vs : Stack)
       → Leads h wasm s (i64_of w ∷ vs) (B.to_float f) s (float_of f (low f w) ∷ vs)
@@ -869,7 +871,9 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
             keeps_value h wasm this scope touched t helps stack_limit st to home is_home ty listed v typed word
               holds (represents_word v rep) vs in
           elim ((joins s' keeps).goes rest fuel) [
-            | inl ran_out ↦ spent ran_out
+            | inl ran_out ↦
+                spent pauses (ran_out_seen (now_of before trace) s ran_out.0 (ran_out.2 ∙ (joins s' keeps).keeps) heard)
+                  ran_out.1
             | inr (more, more_le, is) ↦
                 goes_on {fuel = more}
                   (returns h wasm platform answers (Stands this scope touched t) Gives limit (normally changed))

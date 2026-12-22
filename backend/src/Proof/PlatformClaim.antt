@@ -14,10 +14,11 @@
 -- correct for every input that the loader gives, and so for `no_inputs`, which the host gives
 -- (`PlatformLoader.correct_setting`). What it assumes beyond that and the host's contract
 -- (`Host.HostContract`, which has the host end the program when the module calls `overflows` or
--- `panics`):
+-- `panics`, or asks to exit once `main` has returned):
 -- - `AreIndices`: the build's indices are the crates', with the statics that Linux's loader adds
 --   for no inputs (`Loading`; every build checks it by computing, as `Checked.are_indices`);
--- - nothing of a run that runs out of fuel: such a run is in the statement, but says nothing.
+-- - nothing of a run that runs out of fuel: the machine may have run as far (`MayHaveTrace`), and
+--   the host has seen its calls (`PlatformSafety.RunsOut`); whether it would end is not claimed.
 -- Termination (`Claim.total`, `detaches`) is not claimed. Where `main` returns, the host, asked to
 -- exit, has seen just the requests and replies that the claim speaks of (`HostHistory.Seen`, in
 -- `PlatformSafety.WasmShows.exits`).
@@ -161,10 +162,11 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
   abbrev pub WasmShows : I.Outcome → Status → List Event → Type 0
   WasmShows = S.WasmShows source layout m is_module h is_for_x86
 
-  -- What the run does: runs out of fuel, or ends showing a status and a trace that keep the claim.
+  -- What the run does: runs out of fuel, having run as the machine may with the host seeing its
+  -- calls, or ends showing a status and a trace that keep the claim.
   abbrev pub WasmKeeps {κ μ} : Claim {κ, μ} → I.Outcome → Type (κ ⊔ μ)
   WasmKeeps claim o =
-      I.Spent o
+      S.RunsOut source layout m is_module h is_for_x86 o
       ⊎ ∥ ((status : Status) × (shown : List Event) × WasmShows o status shown
           × KeepsClaim program.system_calls claim status shown) ∥₁
 
@@ -173,7 +175,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
       → (trace : List Event) × MayHaveTrace program main trace × (calls_in trace ≡ shown)
   shown_trace (S.WasmShows.aborts {trace = trace} ends _) = (trace, ended_with program main ends, refl)
   shown_trace (S.WasmShows.calls_exit {earlier = earlier} _ ends _ _) = (earlier, before_stop program main ends, refl)
-  shown_trace (S.WasmShows.exits {trace = trace} _ _ ends _) = (trace, ended_with program main ends, refl)
+  shown_trace (S.WasmShows.exits {trace = trace} _ _ ends _ _) = (trace, ended_with program main ends, refl)
 
   mod _ {κ μ} {claim : Claim {κ, μ}} (correct : EndsAsClaimed program source.main claim) where
     -- What the status says of the claim, from how MIR's run ends.
@@ -196,7 +198,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
                 let is_code : status % 256 ≡ code' = same_status ∙ grind_qf only exits in
                 subst (λ c. claim.ensures c (calls_in earlier)) is_code
                   (subst (λ t. claim.ensures (status % 256) (calls_in t)) same_earlier ensures))
-    ends_well (S.WasmShows.exits {code} {trace} _ _ ends _) =
+    ends_well (S.WasmShows.exits {code} {trace} _ _ ends _ _) =
         ∥∥₁_map (correct.ends_well (returned (int u8 (pos code))) trace ends)
           λ (status, _, is_value, ensures).
             let same : status ≡ code = grind_qf only is_value in
@@ -208,7 +210,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
         → ¬ (status ≡ crashed)
     has_not_crashed (S.WasmShows.aborts {kind} _ _) = never_crashes kind
     has_not_crashed (S.WasmShows.calls_exit _ _ _ _) = λ never. cc only never
-    has_not_crashed (S.WasmShows.exits _ _ _ _) = λ never. cc only never
+    has_not_crashed (S.WasmShows.exits _ _ _ _ _) = λ never. cc only never
 
     -- A panic is a user's abort.
     panic_is : {o : I.Outcome} {status : Status} {shown : List Event} → WasmShows o status shown
@@ -217,7 +219,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     panic_is (S.WasmShows.aborts {kind} {trace} ends _) panics =
         (trace, subst (λ k. MayEnd program main (aborted k) trace) (only_user kind panics) ends)
     panic_is (S.WasmShows.calls_exit _ _ _ _) never = absurd (cc only never)
-    panic_is (S.WasmShows.exits _ _ _ _) never = absurd (cc only never)
+    panic_is (S.WasmShows.exits _ _ _ _ _) never = absurd (cc only never)
 
     shows_only : (limit : Option (Builtin → Type 0))
         → EndsWithin program main limit

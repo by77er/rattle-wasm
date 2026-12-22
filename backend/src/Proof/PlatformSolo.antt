@@ -7,6 +7,8 @@
 -- machine has a run (`Steps`) from its first state that ends the same way with the same trace (a
 -- value that `main` returns, an abort, or a system call that exits), or one that faults (undefined
 -- behaviour, after which a trace may be anything).
+-- A run that is paused, the part of a run so far, is a run of the machine to a state with the
+-- same trace (`MayHaveTrace`).
 --
 -- The run is the tree's own: each rule of `Reaches` is a step of thread 0, or a few (a call, and the
 -- return after it; a system call's request, and then its reply; a wait, and the wakeup that the
@@ -44,7 +46,8 @@ from WasmBackend.Proof.Answering use answers_at
 from WasmBackend.Proof.Reaches use
     Answers, End, Now, Platform, Reaches, aborted, faulted, now_of, returned, shortage, stopped,
     ends, faults, aborts, chooses, remembers, misuses, reserves, runs_out, calls, call_faults,
-    call_aborts, call_stops, atomics, atomic_misuses, fences, waits, wait_misuses, wakes, spawn_fails,
+    call_aborts, call_stops, call_pauses, pauses, paused, atomics, atomic_misuses, fences, waits,
+    wait_misuses, wakes, spawn_fails,
     finds_local, local_misuses, local_runs_out, remaps, remap_misuses, replies, exits_program,
     call_misuses, fill_misuses
 from WasmBackend.Proof.PlatformWorld use Good, empty_good, plain_done, plain_undefined, viewed_good, world_of
@@ -113,6 +116,8 @@ mod _ (program : Program) where
       Steps program (runs_from node callers now history) (M.halted (M.aborted kind) later.trace)
   Follows node callers now history stopped later =
       Steps program (runs_from node callers now history) (M.halted M.stopped later.trace)
+  Follows node callers now history paused later =
+      (last : State) × Steps program (runs_from node callers now history) last × (M.trace_of last ≡ later.trace)
 
   pub then_follows : {node node' : Node (Op ⊕ Call) Value Computation} {callers : List Caller}
       {now now' later : Now} {history history' : History} (end : End Value)
@@ -123,6 +128,7 @@ mod _ (program : Program) where
   then_follows faulted first (trace, rest) = (trace, steps_then first rest)
   then_follows (aborted _) first rest = steps_then first rest
   then_follows stopped first rest = steps_then first rest
+  then_follows paused first (last, rest, is) = (last, steps_then first rest, is)
 
   pub at_root : {t : Computation} {node : Node (Op ⊕ Call) Value Computation} {callers : List Caller}
       {now later : Now} {history : History} {end : End Value}
@@ -267,6 +273,10 @@ mod _ (program : Program) where
       rw (is)
         (steps_then (step_of (M.moves (T.calls i next callers)))
           (handles now later i stopped (next ∷ callers) history good answer))
+  follows _ handles (call_pauses {m = now} {m' = later} {i = i} {next = next} is answer) callers history good =
+      let (last, rest, at) = handles now later i paused (next ∷ callers) history good answer in
+      rw (is) (last, steps_then (step_of (M.moves (T.calls i next callers))) rest, at)
+  follows _ _ (pauses {m = now} {t = t}) callers history _ = (runs_from (root t) callers now history, no_steps _, refl)
   follows answers handles
       (atomics {m = now} {end = end} {order = order} {o = o} {pointer = pointer} {size = size} {next = next}
         {answer = answer} is does rest)
@@ -503,6 +513,7 @@ mod _ (program : Program) where
   MachineEnds main faulted _ = (trace : List Event) × M.MayEnd program main M.faulted trace
   MachineEnds main (aborted kind) later = M.MayEnd program main (M.aborted kind) later.trace
   MachineEnds main stopped later = M.MayEnd program main M.stopped later.trace
+  MachineEnds main paused later = M.MayHaveTrace program main later.trace
 
   -- MIR's call of `main`, started from the machine's first memory, with its calls at most `depth`
   -- deep, ends on the machine with the same trace: one thread, which spawns none.
@@ -536,6 +547,7 @@ mod _ (program : Program) where
       finish faulted (trace, run) = (trace, (first, starts, steps_then enters run))
       finish (aborted _) run = (first, starts, steps_then enters run)
       finish stopped run = (first, starts, steps_then enters run)
+      finish paused (last, run, at) = (first, last, starts, steps_then enters run, at)
 
   -- The same, for a platform named by its target (as `Whole` names x86-64's).
   pub solo_ends_on : (target : RattleLanguage.Target.Target) → program.declarations.target ≡ target
