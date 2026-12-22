@@ -361,7 +361,7 @@ mod _ {this : Activation} (h : Heap) (bytes : ℕ → ℕ) {scope : Scope this}
         → i < size
         → encoding_in this h.memory (loaded i) (bytes (wrap pointer.address + i))
 
-  has_loaded : (loaded : Bytes)
+  pub has_loaded : (loaded : Bytes)
       → load_bytes h.memory pointer size align ≡ done loaded
       → HasLoaded loaded
   has_loaded loaded loads =
@@ -525,7 +525,7 @@ mod _ {this : Activation} (h : Heap) (bytes : ℕ → ℕ) {scope : Scope this}
         (λ is_aligned. cc only (rw (is_aligned, is_empty) at stores))
         λ is_not. absurd (cc only (rw is_not at stores))
 
-  by_size : (encoded : Bytes) (memory : Memory)
+  pub by_size : (encoded : Bytes) (memory : Memory)
       → store_bytes h.memory pointer size align encoded ≡ done memory
       → HasStored encoded memory
   by_size encoded memory stores =

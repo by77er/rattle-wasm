@@ -62,6 +62,7 @@ pub mod Lanes
 pub mod Vectors
 pub mod FloatOps
 pub mod Atomics
+pub mod AtomicOps
 pub mod Specials
 pub mod Whole
 pub mod Theorem

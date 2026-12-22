@@ -1,0 +1,340 @@
+-- Atomic loads, stores, swaps, compare-exchanges and fetches, with one thread.
+--
+-- After the bootstrap's `Control/Atomics.antt` and `Control/Atomics/Spelling.antt` (Copyright 2026
+-- Anthropic PBC, Apache-2.0), which prove the same intrinsics for x86-64's locked instructions, and
+-- whose `IsPlain`, `Spells` and `fetched_holds` this uses. Here there is one thread, so MIR's
+-- request is answered as `Alone.atomic_alone` has it: a load, and maybe a store. The backend's
+-- command does the same, as a `set` of the target's home and then a store: the load is as
+-- `Steps.loads_into` proves MIR's loads, and the store as `Stores.caught_up` its stores.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleDenotation.Operations use AtomicAnswer, AtomicOp, atomic, on_world
+from RattleDenotation.Context use Action, performs
+from RattleDenotation.Denotation use or_fault, run_action
+from RattleLanguage.Bytes use Bytes
+from RattleLanguage.Options use is_some
+from RattleLanguage.Syntax use Ordering
+from RattleLanguage.Target use Target
+from RattleLanguage.Value use Pointer, Value
+from RattleMachine.World use atomic_answer, may_write, needs_a_number, written
+from RattleMemory.Memory use Memory, block_id, load_bytes, store_bytes
+from RattleMemory.Result use Result, done, impossible, require, required, undefined
+use RattleMemory.Result as Results
+from RattleTrees.Tree use ◌>>=◌
+from RattleFunction.Proofs.Blocks use when_done
+from RattleFunction.Proofs.Moves use from_done
+from RattleLanguage.Bytes use read_number
+from RattleTrees.Proofs.Tree use node-bind, root-node
+from WasmBackend.Proof.Alone use atomic_alone
+from WasmBackend.Proof.Moves use At, Computation, along, faulting, stepping
+from WasmBackend.Proof.Reaches use atomic_misuses, atomic_step
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
+from Rattle.assembler.specs.Machine use byte_count, load, wrap
+from RattleDenotation.Context use Context, concrete
+from RattleDenotation.Denotation use Flow, finish_with
+use RattleDenotation.Denotation as Den
+use RattleDenotation.Expressions as Meaning
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Intrinsics use atomic_layout, intrinsic_action
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Layout use Layout
+from RattleLanguage.Options use bind, traverse
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+use RattleLanguage.Syntax as Syn
+from RattleLanguage.Syntax use
+    IntTy, Intrinsic, Local, Operand, Ty, atomic_load, i128, i16, i32, i64, i8, local_types, u128,
+    u16, u32, u64, u8
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Types use Concrete, scalar
+from RattleLanguage.Value use bool, int, ptr, width
+from RattleMini.Frames use Home
+from RattleMini.Objects use as_integer, get, load_integer, object, set, width_for
+from RattleMini.Operands use local, read_word
+from RattleMini.Words use Command, Word
+from RattleMiniProof.Control.Atomics.Spelling use IsPlain, IsSmall
+from RattleFunction.Proofs.Blocks use by_test
+from RattleLanguage.Layout.Scalars use int_layout
+from RattleLanguage.Target use word_bytes as word_size
+from native.Bool use eqb, leb, ltb
+from RattleMiniProof.Encodings.Digits use digits_of_load
+from RattleMiniProof.Encodings.Encodings use decoded_encodes
+from RattleMiniProof.Encodings.Laws use holds_of_decode
+from RattleMiniProof.Invariant use Heap
+from RattleMiniProof.Machine.Meaning use AllIn
+from RattleMiniProof.Machine.Scene use Denotes, Gives
+from RattleMiniProof.Objects.Claims use IsOf
+from RattleMiniProof.Objects.Layouts use has_size
+from RattleMiniProof.Objects.Scalars use
+    HasPublicProvenance, IsUsable, get_denotes, gives_of_denotes, held_is_usable, number_of,
+    scalar_has_size
+from RattleMiniProof.Objects.Typing use is_of_encoded
+from RattleMiniProof.Scalars use bits_of, scalar_size
+from WasmBackend.Proof.Accesses use HasLoaded, has_loaded, is_hidden, mirs_are_low, mirs_are_readable
+from WasmBackend.Proof.Assigning use
+    IsDoneBy, IsOwed, Poised, SameRights, WritesHome, finishes, object_of, same_rights, scene_at,
+    view_of
+from WasmBackend.Proof.Frame use Activation, Described, PublicIn, Scope, encoding_in, rights_in, the_frame
+from WasmBackend.Proof.Homes use IsHome, home_facts
+from WasmBackend.Proof.Located use on_x86, pointer_is
+from WasmBackend.Proof.Moves use if_found, no_action, regrouped, unless_fault
+from WasmBackend.Proof.Reading use local_found
+from WasmBackend.Proof.Steps use sets_home
+from WasmBackend.Proof.WordCode use code_frame
+use WasmBackend.Bodies as B
+
+-- ## MIR's request, with one thread
+
+result_bind : {A B : Type 0} (r : Result A) (f : A → Result B) (b : B)
+    → Results.◌>>=◌ r f ≡ done b → (a : A) × (r ≡ done a) × (f a ≡ done b)
+result_bind (done a) _ _ is = (a, refl, is)
+result_bind undefined _ _ never = absurd (when_done (λ _. ⊥) undefined never tt)
+result_bind impossible _ _ never = absurd (when_done (λ _. ⊥) impossible never tt)
+
+required_done : (b : Bool) {u : Unit {0}} → require b ≡ done u → b ≡ true
+required_done true _ = refl
+required_done false never = absurd (when_done (λ _. ⊥) undefined never tt)
+
+-- What a done atomic read, and what it left in memory.
+pub record Alone (tg : Target) (o : AtomicOp) (pointer : Pointer) (size : ℕ) (m : Memory)
+    (answer : AtomicAnswer o) (m' : Memory) : Type 0 where
+  pub old : Bytes
+  pub loads : load_bytes m pointer size size ≡ done old
+  pub answers : answer ≡ atomic_answer o old
+  pub number : not (needs_a_number o) || is_some (read_number tg.endianness size old) ≡ true
+  pub writes : elim (written tg.endianness o size old) as (λ _. Type 0) [
+    | none ↦ m' ≡ m
+    | some new ↦ store_bytes m pointer size size new ≡ done m'
+  ]
+
+by_written : (tg : Target) (o : AtomicOp) (pointer : Pointer) (size : ℕ) (m : Memory)
+    (answer : AtomicAnswer o) (m' : Memory) (old : Bytes) (w : Option Bytes)
+    → elim w as (λ _. Result (AtomicAnswer o × Memory)) [
+        | none ↦ done (atomic_answer o old, m)
+        | some new ↦
+            Results.◌>>=◌ (store_bytes m pointer size size new) λ after. done (atomic_answer o old, after)
+      ]
+      ≡ done (answer, m')
+    → (answer ≡ atomic_answer o old) × elim w as (λ _. Type 0) [
+        | none ↦ m' ≡ m
+        | some new ↦ store_bytes m pointer size size new ≡ done m'
+      ]
+by_written _ o _ _ m answer m' old none is =
+    let same = from_done _ _ is in
+    (sym (ap (λ (pair : AtomicAnswer o × Memory). pair.0) same),
+      sym (ap (λ (pair : AtomicAnswer o × Memory). pair.1) same))
+by_written _ o pointer size m answer m' old (some new) is =
+    let (after, stores, same) = result_bind (store_bytes m pointer size size new) _ _ is in
+    let pair = from_done _ _ same in
+    (sym (ap (λ (p : AtomicAnswer o × Memory). p.0) pair),
+      stores ∙ ap done (ap (λ (p : AtomicAnswer o × Memory). p.1) pair))
+
+pub alone_done : (tg : Target) (o : AtomicOp) (pointer : Pointer) (size : ℕ) (m : Memory)
+    (answer : AtomicAnswer o) (m' : Memory)
+    → atomic_alone tg o pointer size m ≡ done (answer, m')
+    → Alone tg o pointer size m answer m'
+alone_done tg o pointer size m answer m' is =
+    let (old, loads, first) = result_bind (load_bytes m pointer size size) _ _ is in
+    let (_, _, second) = result_bind (required (block_id pointer)) _ _ first in
+    let (_, number, third) = result_bind (require _) _ _ second in
+    let (_, _, fourth) = result_bind (cond (may_write o) _ _) _ _ third in
+    let (answers, writes) =
+      by_written tg o pointer size m answer m' old (written tg.endianness o size old) fourth in
+    record {
+      old = old;
+      loads = loads;
+      answers = answers;
+      number = required_done _ number;
+      writes = writes;
+    }
+
+mod _ (tg : Target) {Goal : Memory → Computation → Type 0} where
+  -- MIR's atomic request: it faults, or it is done as `Alone` says.
+  pub atomically_at : (m : Memory) (order : Ordering) (o : AtomicOp) (pointer : Pointer) (size : ℕ)
+      (result : AtomicAnswer o → Option Value) (next : Value → Computation)
+      → ((answer : AtomicAnswer o) (m' : Memory) → Alone tg o pointer size m answer m'
+          → At tg Goal m' (or_fault (result answer) >>= next))
+      → At tg Goal m
+          (run_action (performs (on_world (atomic order o pointer size)) result) >>= next)
+  atomically_at m order o pointer size result next rest =
+      by_result (atomic_alone tg o pointer size m) refl
+    where
+      by_result : (r : Result (AtomicAnswer o × Memory))
+          → atomic_alone tg o pointer size m ≡ r
+          → At tg Goal m
+              (run_action (performs (on_world (atomic order o pointer size)) result) >>= next)
+      by_result (done (answer, m')) is =
+          along tg (node-bind _ next)
+            (stepping (atomic_step (root-node _) is)
+              (rest answer m' (alone_done tg o pointer size m answer m' is)))
+      by_result undefined is = along tg (node-bind _ next) (faulting (atomic_misuses (root-node _) is))
+      by_result impossible never = absurd (grind_qf only never)
+
+-- ## The operands
+
+abbrev AreRead : (Operand → Option Value) → List Operand → List Value → Type 0
+AreRead _ [] [] = Unit
+AreRead read_one (a ∷ operands) (value ∷ values) =
+    (read_one a ≡ some value) × AreRead read_one operands values
+AreRead _ _ _ = ⊥
+
+-- As the bootstrap's `are_read`.
+are_read : (read_one : Operand → Option Value) (operands : List Operand) (values : List Value)
+    → traverse read_one operands ≡ some values
+    → AreRead read_one operands values
+are_read read_one [] values found = subst (AreRead read_one []) (some-injective _ _ found) tt
+are_read read_one (a ∷ operands) values found =
+    let (value, is_read, more) = bind_found (read_one a) _ found in
+    let (others, are, same) = bind_found (traverse read_one operands) _ more in
+    subst (AreRead read_one (a ∷ operands)) (some-injective _ _ same)
+      (is_read, are_read read_one operands others are)
+
+-- ## The types that atomics work on
+
+positive : (w : Width) → 0 < byte_count w
+positive Bits8 = omega
+positive Bits16 = omega
+positive Bits32 = omega
+positive Bits64 = omega
+
+-- A type that an atomic works on, as an integer of a width.
+pub record Plain (context : Context) (ty : Ty) (own : IntTy) : Type 0 where
+  pub layout : Layout
+  pub has_layout : atomic_layout context ty ≡ some layout
+  pub type : Concrete
+  pub is_type : concrete context ty ≡ some type
+  pub is_own : as_integer type ≡ some own
+  pub w : Width
+  pub facts : IsPlain context.declarations type layout w
+
+-- As the bootstrap's `Spelling.has_width` and `decodes_int`.
+width_size : (size : ℕ) (w : Width) → width_for size ≡ some w → size ≡ byte_count w
+width_size size w found =
+    by_test (eqb size 8) (λ is. rw (← some-injective _ _ (rw is at found)) (grind_qf only is))
+      λ not_8.
+        by_test (eqb size 1)
+          (λ is. rw (← some-injective _ _ (rw (not_8, is) at found)) (grind_qf only is))
+          λ not_1.
+            by_test (eqb size 4)
+              (λ is. rw (← some-injective _ _ (rw (not_8, not_1, is) at found)) (grind_qf only is))
+              λ not_4.
+                let (is, same) = only_if_found (eqb size 2) _ (rw (not_8, not_1, not_4) at found) in
+                rw (← same) (grind_qf only is)
+
+decodes_int : (target : Target) (ty : IntTy) (w : Width) (bytes : Bytes) (value : Value)
+    → width_for (width ty / 8) ≡ some w
+    → (int_layout target ty).decode bytes ≡ some value
+    → IsSmall value
+decodes_int _ u128 _ _ _ never _ = absurd (cc only never)
+decodes_int _ i128 _ _ _ never _ = absurd (cc only never)
+decodes_int target ty _ bytes _ _ found =
+    subst IsSmall
+      (some-injective _ _
+        (bind_found (read_number target.endianness (width ty / 8) bytes) _ found).2)
+      refl
+
+mod _ (context : Context) (is_for_x86 : context.declarations.target ≡ x86_64) where
+  -- No atomic works on more than 8 bytes, so each has a width.
+  has_width : (ty : Ty) (layout : Layout) (type : Concrete) (own : IntTy)
+      → concrete context ty ≡ some type
+      → atomic_layout context ty ≡ some layout
+      → as_integer type ≡ some own
+      → (w : Width) × (width_for (width own / 8) ≡ some w)
+  has_width _ _ (scalar Syn.bool) _ _ _ is_own = rw (← some-injective _ _ is_own) (_, refl)
+  has_width _ _ (scalar (Syn.int u8)) _ _ _ is_own = rw (← some-injective _ _ is_own) (_, refl)
+  has_width _ _ (scalar (Syn.int u16)) _ _ _ is_own = rw (← some-injective _ _ is_own) (_, refl)
+  has_width _ _ (scalar (Syn.int u32)) _ _ _ is_own = rw (← some-injective _ _ is_own) (_, refl)
+  has_width _ _ (scalar (Syn.int u64)) _ _ _ is_own = rw (← some-injective _ _ is_own) (_, refl)
+  has_width _ _ (scalar (Syn.int i8)) _ _ _ is_own = rw (← some-injective _ _ is_own) (_, refl)
+  has_width _ _ (scalar (Syn.int i16)) _ _ _ is_own = rw (← some-injective _ _ is_own) (_, refl)
+  has_width _ _ (scalar (Syn.int i32)) _ _ _ is_own = rw (← some-injective _ _ is_own) (_, refl)
+  has_width _ _ (scalar (Syn.int i64)) _ _ _ is_own = rw (← some-injective _ _ is_own) (_, refl)
+  has_width _ _ (scalar Syn.raw_pointer) _ _ _ is_own = rw (← some-injective _ _ is_own) (_, refl)
+  has_width _ _ (scalar Syn.non_null) _ _ _ is_own = rw (← some-injective _ _ is_own) (_, refl)
+  has_width _ _ (scalar (Syn.int u128)) _ is_type has_layout _ =
+      absurd (cc only (rw (is_type, is_for_x86) at has_layout))
+  has_width _ _ (scalar (Syn.int i128)) _ is_type has_layout _ =
+      absurd (cc only (rw (is_type, is_for_x86) at has_layout))
+  has_width _ _ (scalar (Syn.float _)) _ is_type has_layout _ =
+      absurd (cc only (rw is_type at has_layout))
+  has_width _ _ (scalar (Syn.maybe_nan _)) _ is_type has_layout _ =
+      absurd (cc only (rw is_type at has_layout))
+  has_width _ _ _ _ _ _ is_own = absurd (cc only is_own)
+
+  -- As the bootstrap's `Spelling.is_plain`, whose type it names.
+  is_plain : (ty : Concrete) (layout : Layout) (w : Width)
+      → atomic_layout (record context { environment = [ some ty ] }) (Syn.generic 0) ≡ some layout
+      → bind (as_integer ty) (λ own. width_for (width own / 8)) ≡ some w
+      → IsPlain context.declarations ty layout w
+  is_plain (scalar Syn.bool) layout w found is_width =
+      subst (λ it. IsPlain context.declarations _ it w) (only_if_found _ _ found).1
+        (record {
+          has_layout = refl;
+          has_size = width_size 1 w is_width;
+          ignores_nans = λ _. refl;
+          is_small = λ bytes _ decodes.
+              let (n, _, more) =
+                bind_found (read_number context.declarations.target.endianness 1 bytes) _ decodes in
+              subst IsSmall (only_if_found (ltb n 2) _ more).1 tt;
+        })
+  is_plain (scalar (Syn.int ty)) layout w found is_width =
+      subst (λ it. IsPlain context.declarations _ it w) (only_if_found _ _ found).1
+        (record {
+          has_layout = refl;
+          has_size = width_size _ w is_width;
+          ignores_nans = λ _. refl;
+          is_small =
+              λ bytes value. decodes_int context.declarations.target ty w bytes value is_width;
+        })
+  is_plain (scalar Syn.raw_pointer) layout w found is_width =
+      subst (λ it. IsPlain context.declarations _ it w) (only_if_found _ _ found).1
+        (record {
+          has_layout = refl;
+          has_size = rw is_for_x86 (width_size 8 w is_width);
+          ignores_nans = λ _. refl;
+          is_small = λ bytes _ decodes.
+              let (n, _, more) =
+                bind_found
+                  (read_number context.declarations.target.endianness
+                    (word_size context.declarations.target) bytes)
+                  _ decodes in
+              subst IsSmall (only_if_found (leb 0 n) _ more).1 tt;
+        })
+  is_plain (scalar Syn.non_null) layout w found is_width =
+      subst (λ it. IsPlain context.declarations _ it w) (only_if_found _ _ found).1
+        (record {
+          has_layout = refl;
+          has_size = rw is_for_x86 (width_size 8 w is_width);
+          ignores_nans = λ _. refl;
+          is_small = λ bytes _ decodes.
+              let (n, _, more) =
+                bind_found
+                  (read_number context.declarations.target.endianness
+                    (word_size context.declarations.target) bytes)
+                  _ decodes in
+              subst IsSmall (only_if_found (leb 1 n) _ more).1 tt;
+        })
+  is_plain _ _ _ found _ = absurd (cc only found)
+
+  pub plain_found : (ty : Ty) (layout : Layout) (own : IntTy)
+      → atomic_layout context ty ≡ some layout
+      → bind (concrete context ty) as_integer ≡ some own
+      → Plain context ty own
+  plain_found ty layout own has_layout found =
+      let (type, is_type, is_own) = bind_found (concrete context ty) _ found in
+      let (w, is_w) = has_width ty layout type own is_type has_layout is_own in
+      record {
+        layout = layout;
+        has_layout = has_layout;
+        type = type;
+        is_type = is_type;
+        is_own = is_own;
+        w = w;
+        facts =
+            is_plain type layout w (rw is_type at has_layout)
+              (ap (λ it. bind it λ (o : IntTy). width_for (width o / 8)) is_own ∙ is_w);
+      }
