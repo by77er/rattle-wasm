@@ -45,7 +45,10 @@ use RattleMachine.History
 use RattleDenotation.Denotation as Den
 use WasmBackend.Bodies as B
 from WasmBackend.Proof.Assigning use IsDoneBy
-from WasmBackend.Proof.Calls use Calling
+from WasmBackend.Proof.Direct use Linked, Others, calling_by
+from RattleMini.Item use function_item
+from Wasm.Syntax use function_in, own
+from WasmBackend.Bodies use first_own
 from WasmBackend.Proof.Control use Follows
 from WasmBackend.Proof.Frame use Activation, Scope, Stands, the_frame
 from WasmBackend.Proof.Returning use Gives
@@ -269,8 +272,13 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
             stack_limit result (with_storage pointer ty body)
 
   mod _ (rest : (this : Activation) (t depth : ℕ) (result : Concrete) → Rest this t depth result)
-      (calling : (this : Activation) (t depth : ℕ) (result : Concrete)
-          → Calling h wasm target (answers (suc depth)) this touched t helps (Gives this result) (suc depth)
+      -- What the link step gives: each function's code at its item's place.
+      (placed : (callee : RattleLanguage.Value.Callee) (index : ℕ) → places (function_item callee) ≡ some index
+          → function_in wasm (first_own + index)
+            ≡ some (own (B.function_code cf stack_limit setting.program.declarations setting.program.functions callee)))
+      -- What is still assumed: the calls through a method, a pointer or a table.
+      (others : (this : Activation) (t depth : ℕ) (result : Concrete)
+          → Others h wasm target (answers (suc depth)) this touched t helps (Gives this result) (suc depth)
               stack_limit result IsFor) where
     -- What compiling the function gave.
     pub record Compiled (context : Context) (mf : Function) (fw : W.Function) : Type 0 where
@@ -289,6 +297,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
           mf.body plan.homes_end 0 [] ≡ some body_code
       pub same_locals : fw.locals ≡ B.locals_of cf stack_limit (length mf.parameters)
       pub same_body : fw.body ≡ enter_code then (body_code then one W.unreachable)
+      pub same_type : fw.type ≡ B.function_type 0
 
     pub compiled_facts : (context : Context) (mf : Function) (fw : W.Function)
         → B.compiled_in cf stack_limit setting.program.declarations context mf ≡ some fw
@@ -316,7 +325,52 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
           is_body = is_body;
           same_locals = ap (λ (g : W.Function). g.locals) (sym is_fw);
           same_body = ap (λ (g : W.Function). g.body) (sym is_fw);
+          same_type = ap (λ (g : W.Function). g.type) (sym is_fw);
         }
+    abbrev code_for : (callee : RattleLanguage.Value.Callee) → Option Function → W.Function
+    code_for callee o = elim o [
+      | none ↦ B.stub cf stack_limit 0
+      | some f ↦
+          elim (bind (context_of setting.program.declarations f callee.generic_args)
+              λ context. B.compiled_in cf stack_limit setting.program.declarations context f) [
+            | some it ↦ it
+            | none ↦ B.stub cf stack_limit (length f.parameters)
+          ]
+    ]
+
+    -- Every function takes eight words and gives one.
+    code_type : (callee : RattleLanguage.Value.Callee)
+        → (B.function_code cf stack_limit setting.program.declarations setting.program.functions callee).type
+          ≡ B.function_type 0
+    unfolding B.function_code
+    code_type callee = by_function (setting.program.functions callee.id)
+      where
+        by_compiled : (mf : Function) (o : Option W.Function)
+            → bind (context_of setting.program.declarations mf callee.generic_args)
+                (λ context. B.compiled_in cf stack_limit setting.program.declarations context mf) ≡ o
+            → (elim o as (λ _. W.Function) [ | some it ↦ it | none ↦ B.stub cf stack_limit (length mf.parameters) ]).type
+              ≡ B.function_type 0
+        by_compiled mf none _ = refl
+        by_compiled mf (some fw) is =
+            let (context, _, is_compiled) =
+              bind_found (context_of setting.program.declarations mf callee.generic_args) _ is in
+            (compiled_facts context mf fw is_compiled).same_type
+
+        by_function : (o : Option Function) → (code_for callee o).type ≡ B.function_type 0
+        by_function none = refl
+        by_function (some mf) = by_compiled mf _ refl
+
+    pub linked : (this : Activation) → this.places ≡ places
+        → (t depth : ℕ) (result : Concrete)
+        → Linked h wasm target (answers (suc depth)) this touched t helps (Gives this result) (suc depth)
+            stack_limit result IsFor
+    unfolding native.List.replicate
+    linked this same_places t depth result callee index is_placed =
+        let fw = B.function_code cf stack_limit setting.program.declarations setting.program.functions callee in
+        (fw, placed callee index (rw (← same_places) is_placed),
+          rw (code_type callee) refl, rw (code_type callee) refl,
+          λ values result'. (callee, values, result', refl, refl))
+
     -- ---- A compiled function
 
     mod _ (depth : ℕ) (prev : Answered h wasm target enter_of setting image places IsFor depth)
@@ -459,7 +513,11 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
                 simple_done = (rest this t depth c.result).simple_done;
                 specials = (rest this t depth c.result).specials;
                 calls = calls_ok h wasm target (answers (suc depth)) this touched t helps (Gives this c.result)
-                    (suc depth) stack_limit c.result IsFor (calling this t depth c.result) callees;
+                    (suc depth) stack_limit c.result IsFor
+                    (calling_by h wasm target (answers (suc depth)) this touched t helps (Gives this c.result)
+                      (suc depth) stack_limit c.result IsFor (linked this refl t depth c.result)
+                      (others this t depth c.result))
+                    callees;
                 returns = returns_ok h wasm target (answers (suc depth)) this touched t helps (suc depth)
                     stack_limit c.result same_result;
                 storage = (rest this t depth c.result).storage;
@@ -512,17 +570,6 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
               A.may_fault (faults_unchecked h wasm stops target setting image places has_function has_context
                 has_started unchecked)
           by_checked (some tt) checked = runs_checked checked fuel within
-
-    abbrev code_for : (callee : RattleLanguage.Value.Callee) → Option Function → W.Function
-    code_for callee o = elim o [
-      | none ↦ B.stub cf stack_limit 0
-      | some f ↦
-          elim (bind (context_of setting.program.declarations f callee.generic_args)
-              λ context. B.compiled_in cf stack_limit setting.program.declarations context f) [
-            | some it ↦ it
-            | none ↦ B.stub cf stack_limit (length f.parameters)
-          ]
-    ]
 
     for_call : (depth : ℕ) (prev : Answered h wasm target enter_of setting image places IsFor depth)
         (callee : RattleLanguage.Value.Callee) (arguments : List RattleLanguage.Value.Value) (result : Concrete)
