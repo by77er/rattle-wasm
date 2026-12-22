@@ -1,29 +1,170 @@
 # rattle-wasm
 
-Experiments for a verified WebAssembly backend for Rattle: a model of WebAssembly in AnTT, a tiny compiler from Rattle's MIR that is proved against it, and a backend for whole Rattle programs whose proof is under way. The findings are in the research report.
+A WebAssembly backend for [Rattle](https://github.com/anthropics/rattle), with a proof. It compiles a
+whole Rattle program, from Rattle's MIR, to one `.wasm` file that runs in Node, Wasmtime, `workerd`
+(the Cloudflare Workers runtime) and Chrome. Its theorem says that the module keeps the claim that
+Rattle verified of the program, given a host that keeps a stated contract.
 
-- `model/`: syntax, step relation, interpreter, validity check, encoder. `Sound` proves that the interpreter follows the steps.
-- `compiler/`: `Compile` is the compiler, `Correct.body_follows` the theorem, `Example` a program.
-- `processor/`: WebAssembly as an instance of Rattle's `Processor`. It only shows that the types fit.
-- `test/`: `differential.sh JOBS MODULES` compares random programs with Node, `mutants.sh [NAMES]` plants errors in the model, `official.sh JOBS` runs the official test suite, and `example.mjs` runs the compiled example.
-- `backend/`: the backend for whole programs. `Words` and `Bodies` follow Rattle's bootstrap backend (Apache-2.0, Anthropic PBC) and use its frames and statements, `Program` lays out the module, and `Proof/` is its proof: the words are done, the commands partly. It uses the bootstrap backend and its proof from the checkout, unchanged.
-- `tools/wasm.sh NAME PROGRAM.rt` compiles a Rattle program to `out/wasm/NAME/NAME.wasm`, `tools/compare.sh NAME` runs it in each runtime and compares it with Rattle's x86-64 executable and interpreter (`tools/reference.sh` makes those), and `tools/plant-words.sh` plants errors in the word code to see that the proof refuses them. Run the first and last through `heavy mid 4`.
-- `portable/`: the hosts that run a compiled program, `host.mjs` for JavaScript and `host.wat` for WASI; `runtimes.sh` runs one in Node, Wasmtime, `workerd` or Chrome for Testing. Also the first stage's compiled example and a feature probe.
-- `check.sh LIBRARY [FILE] [FLAGS]` checks a library, and `check-cold.sh` checks all of them without the cache.
+This is a personal research project. It builds on Rattle, an open-source project, and is unofficial:
+it is not affiliated with or endorsed by Anthropic or the Rattle project. Rattle itself is a research
+preview. Much of this was written with an AI assistant, and it has had no outside review. Don't rely on
+it for anything that matters.
 
-It needs Node, and a Rattle checkout with a built `antt` at `~/Code/ext/rattle/rattle`, which it only reads.
+## What is here
 
-The model follows the structure of the [WebAssembly specification](https://github.com/WebAssembly/spec) (W3C) in our own words; no text or code is copied from it. Part of `processor/` follows a file of Rattle's (Apache-2.0), as it says.
+| Folder | What it holds |
+|---|---|
+| `model/` | WebAssembly in AnTT: syntax, a step relation, an interpreter proved to follow it, a validity check and an encoder. It covers WebAssembly 1.0 with sign extension, saturating conversion, bulk memory, multiple results and mutable exported globals. |
+| `compiler/` | The first experiment: a small compiler from MIR without calls, with its theorem (`Correct.body_follows`). |
+| `backend/` | The backend for whole programs. `Words` and `Bodies` follow Rattle's bootstrap backend, `Program` lays out the module, and `Proof/` is its proof. |
+| `processor/` | WebAssembly as an instance of Rattle's `Processor` interface. Only the types are checked. |
+| `portable/` | The hosts that run a compiled program: `host.mjs` for JavaScript and `host.wat` for Wasmtime's WASI. `runtimes.sh` runs a module in one runtime. |
+| `tools/` | The build (`wasm.sh`), the reference build (`reference.sh`), the comparison (`compare.sh`), and scripts that plant errors to check that the proof refuses them. `tools/listing/` is a copy of Rattle's `listing` tool with two added steps. |
+| `test/`, `tests/wasm/` | Tests of the model against V8 and the official test suite, and the programs that the comparison runs. |
+| `bench/` | Six benchmarks against Rust, with results in `bench/RESULTS.md`. |
 
-`official.sh` expects these in `ext/`, which isn't in the repository. All were downloaded from their GitHub projects, unchanged:
+## Building and checking
 
-| What | Version | Licence |
-|---|---|---|
-| [WebAssembly/testsuite](https://github.com/WebAssembly/testsuite) | commit `8e2554a5` | Apache-2.0 |
-| [WebAssembly/wabt](https://github.com/WebAssembly/wabt) | 1.0.42 | Apache-2.0 |
-| [bytecodealliance/wasmtime](https://github.com/bytecodealliance/wasmtime) | 52.0.0 | Apache-2.0 |
-| [wasmerio/wasmer](https://github.com/wasmerio/wasmer) | 7.6.0 | MIT |
+You need Linux on x86-64, Node 24, Python 3, and Rattle at commit `3237c1496`, built as its README says,
+in `../ext/rattle/rattle` beside this repository (or set `RATTLE` to its path, and `ANTT` to an `antt`
+executable). This repository only reads the checkout. These go in `ext/`, which git ignores:
 
-`portable/runtimes.sh` also uses, from outside the repository: `workerd` from npm's `@cloudflare/workerd-linux-64` (Apache-2.0), and the Chrome for Testing headless shell that Playwright downloads (Chromium, BSD-3-Clause), never a user's own browser.
+- `ext/wabt/wabt-1.0.42`, `ext/wasmtime/wasmtime-v52.0.0-x86_64-linux` and, for the official tests,
+  `ext/testsuite` ([WebAssembly/testsuite](https://github.com/WebAssembly/testsuite) at `8e2554a5`).
+- `ext/lib/CRATE` and `ext/mir`: Rattle's standard library crates as its build writes them, and their
+  MIR, for `tools/reference.sh`. These are made by hand from the checkout for now.
+- `ext/tools/listing`, which `tools/listing/build.sh` builds.
 
-`tools/listing/` is a copy of Rattle's `compiler/cli/listing` (Apache-2.0, Anthropic PBC) with one added step, `ids`. `tools/listing/build.sh` links it, unproved, against the crates of the checkout's last bootstrap stage. `tools/mir.sh` and `tools/terms.sh` then give a program's whole MIR as AnTT terms, for the backend.
+`portable/runtimes.sh` also uses `workerd` (set `WORKERD` to it) and the Chrome for Testing headless
+shell that Playwright downloads, never a user's own browser.
+
+| Command | What it does |
+|---|---|
+| `./check.sh LIBRARY [FILE]` | Checks `model`, `compiler`, `processor` or `backend` with AnTT. `LIMIT` is the time limit in seconds (100 by default; the backend needs more when the cache is cold). |
+| `./check-cold.sh` | Checks `model`, `compiler` and `processor` without the cache. |
+| `tools/reference.sh NAME FILE < INPUT` | Builds a one-file program with Rattle's own x86-64 backend, and runs it and Rattle's MIR interpreter on `INPUT`. |
+| `tools/wasm.sh NAME FILE` | Compiles the program to `out/wasm/NAME/NAME.wasm`. A build takes one to two minutes and needs up to 4 GiB a job (`JOBS`, `JOB_MEMORY`). It also checks the build's `AreIndices` by computing. |
+| `OPTIMIZE=1 tools/wasm.sh …` | Runs Rattle's MIR optimizer over the whole program first. |
+| `tools/compare.sh NAME` | Runs the module in Node, Wasmtime, `workerd` and Chrome (`RUNTIMES` picks), and checks that the output and the ending are those of the x86-64 executable. |
+| `tools/plant-*.sh` | Plants errors in the backend, one at a time, and checks that the proof refuses each. |
+| `test/differential.sh JOBS MODULES`, `test/mutants.sh`, `test/official.sh JOBS` | Compare the model with V8 on random programs, plant errors in the model, and run the official test suite in the model. |
+
+## What is proved
+
+For a program that Rattle's verifier accepts for x86-64, with Linux's system calls and loader, the
+module that the backend builds keeps the program's claim (`backend/src/Proof/PlatformClaim.antt`):
+
+```
+pub module_meets_claim {κ μ} :
+    {limits : CompilationConfig} {crates : List CrateCode} {it : Indices} {main : FunctionId}
+    {claim : Inputs → Claim {κ, μ}}
+    → IsVerified x86_64 limits linux_calls linux_loader crates main claim
+    → (layout : Layout) (m : Module) (is_module : module_of (source_of limits it main) layout ≡ some m)
+    → AreIndices limits crates it main layout.statics
+    → (h : Host) → HostContract h (S.setting (source_of limits it main) layout m is_module h refl)
+    → (fuel : ℕ)
+    → WasmKeeps (source_of limits it main) layout m is_module h refl (claim no_inputs)
+        (S.runs (source_of limits it main) layout m is_module h refl fuel)
+```
+
+In words: for any amount of fuel, a run of the module's entry in the model either runs out of fuel,
+having done only what MIR may, or ends with a status and a list of requests and replies that keep the
+claim. It hasn't crashed, it panics only where the claim allows, `always` and `ensures` hold, and it asks
+only for what `main`'s limit allows. The requests and replies are those that the host saw.
+
+For optimized builds (`OPTIMIZE=1`), `backend/src/Proof/PlatformOptimized.antt` carries the claim
+verified of the crates as written over to the module built from the optimized crates:
+
+```
+pub module_meets_claim_optimized {κ μ} :
+    {limits : CompilationConfig} {old new : List CrateCode} {it : Indices} {main : FunctionId}
+    {claim : Inputs → Claim {κ, μ}}
+    → IsVerified x86_64 limits linux_calls linux_loader old main claim
+    → AreRewritten (link x86_64 limits linux_calls old) (link x86_64 limits linux_calls new)
+    → (layout : Layout) (m : Module) (is_module : module_of (Ix.source_of limits it main) layout ≡ some m)
+    → AreIndices limits new it main layout.statics
+    → (h : Host) → HostContract h (S.setting (Ix.source_of limits it main) layout m is_module h refl)
+    → (fuel : ℕ)
+    → WasmKeepsSoFar (Ix.source_of limits it main) layout m is_module h refl (claim no_inputs)
+        (S.runs (Ix.source_of limits it main) layout m is_module h refl fuel)
+```
+
+A run that ends keeps the claim as above. Of a run that runs out of fuel, what MIR's run had done so
+far keeps `always` and the limit, under a double negation if MIR's run hadn't halted.
+
+The proof has no holes and no axioms. As in Rattle, a run may stop with a stack overflow at any call,
+which every claim allows, so you still need to run a program to know that it makes progress.
+
+## What is trusted
+
+- **The host's contract** (`HostContract` in `backend/src/Proof/Host.antt`), clause by clause:
+  - `maps`: a mapping gives fresh, zeroed pages past all earlier memory and below 2^32, or gives 0 and
+    changes nothing.
+  - `unmaps`: unmapping gives 0 and changes nothing.
+  - `remaps`: a remapping moves the bytes to fresh pages whose tail is zero, or gives 0 and changes
+    nothing.
+  - `stops`: the overflow and panic calls are never answered, so the program ends.
+  - `exit_ends`: the entry's request to exit, once `main` has returned, gets no reply.
+  - `calls_system`: a system call, by its Linux number and six words, is answered as the program's row
+    for it allows, with a result that fits a signed word and replies that fit their buffers.
+
+  A host that refuses everything provably meets it (`refusing_meets`). The hosts in `portable/` are
+  written to meet it, but nothing proves that they do.
+- **`AreIndices`**: the build's indices are the crates', with the statics that Linux's loader adds.
+  Every build checks this by computing (`Checked.are_indices`), so in practice it isn't trusted.
+- **No arguments and no environment**: the host gives none, so the claim is the one for `no_inputs`.
+- **The crates**: `IsVerified` is a premise. The build doesn't run Rattle's verifier, and the quoting of
+  the program's MIR into AnTT (the copy of `listing`, and Rattle's `quote.awk`) is trusted.
+- **The optimizer's postconditions**, for `OPTIMIZE=1` only: `AreRewritten` rests on `IsRewrite` and
+  `Applies`, which Rattle's verified optimizer and `apply` ensure. They aren't checked again here, as
+  Rattle's own `-O3` build trusts them.
+- **The encoding**: the theorem is about the module as a syntax tree. Its numbers are written as
+  shortest LEB128, with a proved decoder (`Wasm.Leb`). The rest of the encoding, and `tools/bytes.py`,
+  which writes the bytes to a file, are trusted.
+- **AnTT's checker**, and what Rattle trusts for its x86-64 claim on the way to MIR, such as its front
+  end (see Rattle's threat model).
+- **The engine**: the guarantee ends at the module. Node, Wasmtime, `workerd` and browsers are trusted to
+  run WebAssembly as its specification says, and the model in `model/` to say what the specification
+  says. The model passes 27,920 assertions of the official test suite (from 94 of its 259 files; the rest
+  use features that it leaves out), and agrees with V8 on random programs.
+
+## What is not claimed
+
+- **Termination.** Rattle's x86-64 theorem is about fair runs: a verified program terminates if `main`
+  is total, no thread is starved and Linux answers the runtime's calls. Here, a run that runs out of fuel
+  has only done what MIR may so far. That a program whose MIR ends also ends here, given enough fuel, is
+  a known gap, and isn't proved.
+- **Pruned builds.** `PRUNE=1` keeps only the items that `main` reaches, for a smaller module. The
+  theorem is then about the pruned crates, which nothing verifies. It is off by default.
+- **Threads.** The module runs one thread: a spawn is refused, a wait may end at once and a wake finds
+  no one, as MIR allows. Programs that need a second thread won't work.
+- Time, memory use and side channels, as in Rattle.
+
+## Testing
+
+Eight programs in `tests/wasm` (fib, shapes, dispatch, failing, collections, numbers, widening and
+clocks) give the same output and the same ending in Rattle's x86-64 executable and in Node, Wasmtime,
+`workerd` and Chrome, panics and 128-bit arithmetic included. All but `clocks` also match Rattle's
+interpreter, which has no `clock_getres`. `clocks` calls two system calls whose names share their first
+eight bytes, which once were all that the host saw of a name.
+
+Errors planted in the backend's code are refused by the proof: of 46 in the word, byte-loop, statement,
+call, storage and link code, the statement-level proofs refuse 45, and the full check the last. So are
+errors planted in each clause of the host's contract. Of 24 errors planted in the model, random programs
+catch 20 and the official test suite the other four.
+
+## Speed
+
+From `bench/RESULTS.md`, on six compute-bound programs, against the same programs in Rust built with
+`opt-level=3`, LTO and Binaryen's `wasm-opt -O3`:
+
+- With `OPTIMIZE=1`, about 3 to 7 times slower than Rust in Wasmtime, and 3 to 12 times in Node.
+- Without it, up to about 40 times slower on programs that index vectors.
+- Rattle's own x86-64 build is within 1.2 to 2.1 times of native Rust, so the gap is this backend's code:
+  most locals live in linear memory, and calls aren't inlined.
+
+## Licence
+
+Apache-2.0, as Rattle; see `LICENSE`. `NOTICE` lists each part copied or adapted from Rattle and
+elsewhere, with its source and licence. The tools that the tests download, such as wabt, Wasmtime and the
+official test suite, are not in this repository.
