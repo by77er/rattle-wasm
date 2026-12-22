@@ -160,7 +160,8 @@ after_exposing {this} {scope} {locals} {memory} {bytes} frame (some id) is_share
           (λ _ _ _. refl) (λ _ _. refl)
           (same_view ∙ ap (own_view setting) (sym has_old) ∙ in_frame.blocks id)
           (in_frame.are_new id))
-        (set_keeps_real memory id old new has_old (λ _. is_really) frame.is_laid_out.exposed_are_real)
+        (set_keeps_real memory id old new has_old (λ _. is_really)
+          (frame.is_laid_out.exposed_are_real id old has_old).1 frame.is_laid_out.exposed_are_real)
         (ready_set setting this.image this.places id old new frame.is_laid_out.locals_ready has_old refl
           refl (λ _ has. has) λ _. inl refl)
         λ _ _. refl)

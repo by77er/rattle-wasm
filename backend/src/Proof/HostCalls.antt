@@ -28,12 +28,14 @@ from WasmBackend.Bodies use keep
 from WasmBackend.Proof.Assigning use stays_well_formed
 from WasmBackend.Proof.Convention use HoldsIn, Shown
 from WasmBackend.Proof.Exposed use ExposedAreReal
+from WasmBackend.Proof.Areas use Ready
 from WasmBackend.Proof.Frame use
     Activation, Described, HasValue, IsFrame, Scope, Stands, encoding_in, rights_in, scene_of, the_frame
 from WasmBackend.Proof.Homes use
     IsOwn, IsScratch, frame_is_writable, home_address, home_facts, is_ordered, is_unreachable,
     with_others_changes, with_value
 from WasmBackend.Proof.Passing use context_is_for_x86
+from WasmBackend.Proof.Returning use reach_of_shown
 from WasmBackend.Proof.Returned use
     keeps_word, stored_has_bytes, stored_in, stored_same, writable_is_readable
 from WasmBackend.Proof.Runs use Leads, leads_straight
@@ -56,6 +58,7 @@ pub record HostExit (this : Activation) (memory : Memory) (bytes : ℕ → ℕ) 
   pub agree : Agree (Described this) later bytes'
   pub shown : Shown this.setting this.image this.places later bytes' store'
   pub exposed_are_real : ExposedAreReal later
+  pub locals_ready : Ready this.setting this.image this.places later bytes'
   pub small : word < 2 ^ 64
   pub holds : HoldsIn this.setting this.image this.places later value (word_bytes word)
 
@@ -72,13 +75,15 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (scope : Scope this) (touch
 
     pub shows_back :
         Shows (scene_of this hp exit.bytes' exit.well_formed.has_bytes) (record s { store = store' })
-    shows_back = record {
-      pointer = st.shows.pointer;
-      small = exit.shown.small;
-      readable = exit.shown.readable;
-      writable = λ a writes. exit.shown.readable a (writable_is_readable this hp a writes);
-      has_bytes = exit.shown.has_bytes;
-    }
+    shows_back =
+      let reach = reach_of_shown {this = this} {s = record s { store = store' }} exit.shown in
+      record {
+        pointer = st.shows.pointer;
+        small = exit.shown.small;
+        readable = λ a r. (reach a r).0;
+        writable = λ a writes. (reach a (writable_is_readable this hp a writes)).0;
+        has_bytes = λ a r. (reach a r).1;
+      }
 
     pub grows_back : Grows this.setting memory later
     grows_back = record { keeps = exit.becomes.same_addresses }
@@ -97,7 +102,7 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (scope : Scope this) (touch
     pub frame_back : IsFrame this scope locals later exit.bytes'
     frame_back =
         with_others_changes st.frame later exit.bytes' grows_back in_frame_back exit.exposed_are_real
-          own_back
+          exit.locals_ready own_back
 
     -- The target local holds the word's value, and the frame holds the rest as it did.
     pub host_returns : (target : Local) (home : Home) → this.plan.home target ≡ some home

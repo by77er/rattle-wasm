@@ -416,7 +416,9 @@ mod _ (source : Source) (statics : List StaticId) (tree : Tree)
 
   -- Every block of MIR's first memory is a static, which other code can reach.
   pub exposed_real : ExposedAreReal memory
-  exposed_real id block found _ = (block_real id block found).0
+  exposed_real id block found =
+      let real = (block_real id block found).0 in
+      (λ _. real, λ _. grind_qf only real)
 
   cond_small : (c : Bool) (x : ℕ) → x < 256 → cond c x 0 < 256
   cond_small true _ small_x = small_x
