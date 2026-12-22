@@ -305,8 +305,8 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
     where
       by_code : (o : Option Code) → word_code cframe w ≡ o → IfSome o (Pushes w)
       by_code (some code) is = λ bytes are s shows.
-        subst (λ o. IfSome o (Runs h m (scene_of bytes are) s shows helps w)) is
-          (word_runs h m (scene_of bytes are) s shows helps w)
+        subst (λ o. IfSome o (Runs h m [] (scene_of bytes are) s shows tt helps w)) is
+          (word_runs h m [] (scene_of bytes are) s shows tt helps w)
       by_code none _ = tt
 
   -- An address, as memory takes it.
