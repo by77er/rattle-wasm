@@ -59,5 +59,6 @@ pub mod Indirect
 pub mod Bulk
 pub mod Lanes
 pub mod Vectors
+pub mod FloatOps
 pub mod Whole
 pub mod Theorem
