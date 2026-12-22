@@ -1,0 +1,423 @@
+-- Back from a call: the caller's frame holds what it held, and the target local holds the result,
+-- kept from its word or written at the place that the caller lent.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Machine use stored
+from Rattle.x64_refinement.specs.Convention use Holds, bytes_from, padded, type_size, word_bytes
+from Rattle.x64_refinement.specs.Lemmas.Values use holds_moves, word_bytes-stored
+from RattleDenotation.Context use has_type
+from RattleDenotation.Expressions use Locals, update
+from RattleDenotation.Operations use Invocation
+from RattleFunction.Agreement use IsWellFormed, has_byte, is_private
+from RattleFunction.Proofs.Blocks use by_test
+from RattleFunction.Proofs.Frame use Grows, InFrame, callers_stay_private, frame_after_others
+from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Options use any
+from RattleLanguage.Syntax use Local, Ty, local_types
+from RattleLanguage.Value use Callee, Value
+from RattleMemory.Memory use Block, Memory
+from RattleMini.Frames use Home
+from RattleMini.Statements.Calls use Passed, is_word
+use RattleMachine.History
+from RattleMiniProof.Control.Passing use stored_elsewhere, word_is_small
+from RattleMiniProof.Objects.Layouts use is_type_size
+from RattleMiniProof.Objects.Typing use is_of_type, size_of_value
+from Rattle.x64_refinement.specs.Lemmas.Values use value_size
+from WasmBackend.Proof.Passing use context_is_for_x86
+from Wasm.Interpreter use Host
+from Wasm.Step use Stack, State, Store, with_memory
+use Wasm.Syntax as W
+from Wasm.Syntax use Module, i64_of
+from WasmBackend.Proof.Assigning use stays_well_formed
+from WasmBackend.Proof.Calling use AtCall, entry_at_call, entry_is_low, entry_of, invocation_of, params_of
+from WasmBackend.Proof.Convention use Entry, Exit, lent_by
+from WasmBackend.Proof.Frame use
+    Activation, Described, HasValue, IsFrame, Scope, Stands, encoding_in, frame_pointer, is_readable_in,
+    is_writable_in, rights_in, scene_of, the_frame
+from WasmBackend.Proof.Homes use
+    IsHome, IsOwn, IsScratch, frame_is_writable, home_address, home_facts, homes_are_apart, is_ordered,
+    is_unreachable,
+    still_has_value, still_laid_out, with_others_changes, with_value
+from WasmBackend.Proof.WordCode use Helps, Shows, code_frame
+from WasmBackend.Proof.Commands use
+    Addresses, Room, addresses_run, get_set_same, inside_written, room_kept, set_temporary, sets_local,
+    unwrapped, writes_stored
+from WasmBackend.Proof.Runs use Leads, leads_straight, leads_then
+use WasmBackend.Proof.Runs as L
+from WasmBackend.Proof.Statements use from_some
+from WasmBackend.Bodies use keep
+from WasmBackend.Words use address_code, as_address, number_code
+from WasmBackend.Words use frame_pointer as fp_local
+from RattleMini.Words use below
+from RattleMiniProof.Invariant use Heap
+from RattleMiniProof.Machine.Meaning use AllIn, value
+from Wasm.Interpreter use compute
+from Wasm.Memory use is_inside, write_number
+from Wasm.Syntax use Code, done, i32_of, ◌then◌, ◌⨾◌
+from WasmBackend.Words use one
+from native.List use get_elem?, length, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from native.Bool use eqb
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A block that MIR may write has the byte.
+pub writable_has : (address : ℕ) (memory : Memory)
+    → any (λ (block : Block). has_byte address block && block.writable) memory ≡ true
+    → any (has_byte address) memory ≡ true
+writable_has address [] never = never
+writable_has address (block ∷ rest) found =
+    by_test (has_byte address block)
+      (λ has. grind_qf only has)
+      λ not_here. grind_qf only (not_here, writable_has address rest (grind_qf only (not_here, found)))
+
+-- What the code may write, it may read.
+pub writable_is_readable : (this : Activation) (h : Heap) (address : ℕ)
+    → (rights_in this h).may_write address ≡ true
+    → (rights_in this h).may_read address ≡ true
+writable_is_readable this h address writes =
+    by_test (is_private this.setting h.memory address)
+      (λ hidden. grind_qf only hidden)
+      λ shown. grind_qf only (shown, writes,
+        writable_has address h.memory (grind_qf only (shown, writes)))
+
+-- The same store, whatever the bytes were.
+pub stored_same : (count address word : ℕ) (x y : ℕ → ℕ) (a : ℕ) → x a ≡ y a
+    → stored count address word x a ≡ stored count address word y a
+stored_same count address word x y a same =
+    let cases : ((a < address) ⊎ (address + count ≤ a)) ⊎ ((address ≤ a) × (a < address + count)) =
+      omega in
+    elim cases [
+      | inl apart ↦
+          stored_elsewhere count address word x a apart ∙ same
+          ∙ sym (stored_elsewhere count address word y a apart)
+      | inr inside ↦
+          let i = a - address in
+          let at : address + i ≡ a = omega only inside in
+          subst (λ b. stored count address word x b ≡ stored count address word y b) at
+            (word_bytes-stored count address word i x (omega only inside)
+              ∙ sym (word_bytes-stored count address word i y (omega only inside)))
+    ]
+
+pub stored_has_bytes : (count address word : ℕ) (x : ℕ → ℕ) → ((a : ℕ) → x a < 256)
+    → (a : ℕ) → stored count address word x a < 256
+stored_has_bytes count address word x are a =
+    let cases : ((a < address) ⊎ (address + count ≤ a)) ⊎ ((address ≤ a) × (a < address + count)) =
+      omega in
+    elim cases [
+      | inl apart ↦ rw (stored_elsewhere count address word x a apart) (are a)
+      | inr inside ↦
+          let i = a - address in
+          let at : address + i ≡ a = omega only inside in
+          subst (λ b. stored count address word x b < 256) at
+            (rw (word_bytes-stored count address word i x (omega only inside)) omega)
+    ]
+
+mod _ {this : Activation} {scope : Scope this} where
+  -- The callee has written its result in the local's home: after the bootstrap's `with_result`
+  -- (bootstrap/proof/src/Control/Calls.antt, Copyright 2026 Anthropic PBC, Apache-2.0).
+  pub with_result : {locals : Locals} {memory : Memory} {bytes : ℕ → ℕ}
+      → IsFrame this scope locals memory bytes
+      → (target : Local) (value : Value) (later : Memory) (new : ℕ → ℕ)
+        (has : HasValue this later new target value)
+      → Grows this.setting memory later
+      → InFrame this.start (Described this) scope.blocks later new
+      → ((a : ℕ)
+          → IsOwn this a
+          → (a < home_address this has.home)
+            ⊎ (home_address this has.home + padded has.home.size ≤ a)
+          → new a ≡ bytes a)
+      → IsFrame this scope (update locals target value) later new
+  with_result {locals} frame target value later new has grows in_frame same =
+      let order = is_ordered this in
+      let facts = home_facts this target has.home has.is_home in
+      record {
+        is_laid_out = still_laid_out frame.is_laid_out later new in_frame λ a low high.
+            same a (inr (low, omega only (high, order.has_return)))
+              (inr (omega only (low, facts.is_inside)));
+        has_values = λ local found is_set.
+            by_test (eqb local target)
+              (λ test.
+                let is_target : local ≡ target = grind_qf only test in
+                let is_value : value ≡ found =
+                  some-injective _ _
+                    (sym (ap (λ b. cond b (some value) (locals local)) test) ∙ is_set) in
+                rw (is_target, ← is_value) has)
+              λ test.
+                let old =
+                  frame.has_values local found
+                    (sym (ap (λ b. cond b (some value) (locals local)) test) ∙ is_set) in
+                let place = home_facts this local old.home old.is_home in
+                let apart =
+                  homes_are_apart this local target old.home has.home (grind_qf only test)
+                    old.is_home has.is_home in
+                still_has_value this new old grows λ a low high.
+                  same a (inl (omega only (place.is_inside, low, high)))
+                    (omega only (apart, low, high));
+      }
+
+-- ---- Keeping a word in a home
+
+-- The state once `count` bytes of `word` are stored at `to`, as Commands has it.
+abbrev pub stored_in : State → (to count word : ℕ) → State
+stored_in s to count word =
+    with_memory s (record s.store.memory { bytes = write_number s.store.memory.bytes to count word })
+
+mod _ (h : Host) (wasm : Module) (this : Activation) (helps : Helps h wasm) (stack_limit : ℕ) where
+  abbrev cframe : WasmBackend.Words.Frame
+  cframe = code_frame (the_frame this)
+
+  -- The code that keeps the word on the stack in the home.
+  pub keeps_word : {hp : Heap} {bytes : ℕ → ℕ} {are : (address : ℕ) → bytes address < 256}
+      (s : State) (t : ℕ) (home : Home) (n : ℕ) (word : ℕ) (vs : Stack)
+      → home.size ≡ suc n
+      → Shows (scene_of this hp bytes are) s
+      → Room t s
+      → IsHome this home
+      → AllIn (rights_in this hp).may_write (home_address this home) 8
+      → Leads h wasm s (i64_of word ∷ vs) (keep cframe stack_limit t home)
+          (stored_in (record s { locals = set s.locals t (i64_of word) }) (home_address this home) 8 word)
+          vs
+  unfolding compute value WasmBackend.Words.word_code RattleMiniProof.Machine.Meaning.CanCompute
+  keeps_word {hp} {bytes} {are} s t home n word vs is_size shows room facts writable =
+      let rights = rights_in this hp in
+      let order = is_ordered this in
+      let s1 = record s { locals = set s.locals t (i64_of word) } in
+      let inside_locals : t < length s.locals = omega only (room.apart, room.fits) in
+      let shows1 : Shows (scene_of this hp bytes are) s1 =
+        set_temporary h wasm (the_frame this) this.fits rights helps s t t (i64_of word) room
+          omega omega shows in
+      let address = home_address this home in
+      let unwrapped_address : address % 2 ^ 32 ≡ address =
+        unwrapped h wasm (the_frame this) this.fits rights helps s1 shows1 address 8 omega writable in
+      let set_first : L.Leads h wasm s (i64_of word ∷ vs) (W.local_set t ⨾ done) s1 vs =
+        leads_straight h wasm _
+          (sets_local h wasm (the_frame this) this.fits rights helps s t (i64_of word) vs inside_locals) in
+      let addresses : L.Leads h wasm s1 vs
+          (W.local_get fp_local ⨾ number_code home.depth then W.binary W.i64 W.sub ⨾ as_address)
+          s1 (i32_of (address % 2 ^ 32) ∷ vs) =
+        from_some
+          {P = Addresses h wasm (the_frame this) this.fits rights helps (below home.depth)}
+          (address_code (code_frame (the_frame this)) (below home.depth)) refl
+          (addresses_run h wasm (the_frame this) this.fits rights helps (below home.depth))
+          bytes are s1 shows1 (omega only (facts.is_inside, order.has_plan, order.has_frame)) vs in
+      let inside_memory : is_inside s1.store.memory address 8 ≡ true =
+        inside_written h wasm (the_frame this) this.fits rights helps s1 shows1 address 8 omega writable in
+      let plus_zero : address + 0 ≡ address = omega in
+      let store_last : L.Leads h wasm s1 (i32_of address ∷ vs)
+          (W.local_get t ⨾ W.store W.i64 W.bits64 0 ⨾ done)
+          (stored_in s1 address 8 word) vs =
+        leads_straight h wasm _
+          (rw (get_set_same s.locals t (i64_of word) inside_locals, plus_zero, inside_memory) refl) in
+      rw is_size (leads_then h wasm set_first
+        (leads_then h wasm addresses (rw unwrapped_address store_last)))
+
+-- ---- The caller, once the callee is back
+
+mod _ (h : Host) (wasm : Module) (this : Activation) (scope : Scope this) (touched : List History.Access)
+    (t : ℕ) (helps : Helps h wasm) (stack_limit : ℕ) where
+  -- What the caller does with the result's word: keeps it, or drops it once the callee has written
+  -- the result at the lent place.
+  abbrev pub kept_code : Home → Code
+  kept_code home = elim (is_word home.type) [
+    | true ↦ keep (code_frame (the_frame this)) stack_limit t home
+    | false ↦ one W.drop
+  ]
+
+  mod _ {memory : Memory} {locals : Locals} {s : State} (c : AtCall this scope touched t memory locals s)
+      {later : Memory} {store' : Store} {word : ℕ} {value : Value}
+      (exit : Exit this.setting this.image this.places (entry_of this scope touched t c) later store' word value)
+      where
+    abbrev hp : Heap
+    hp = record { memory = later; touched = touched }
+
+    pub shows_back : Shows (scene_of this hp exit.bytes exit.well_formed.has_bytes) (record s { store = store' })
+    shows_back = record {
+      pointer = c.st.shows.pointer;
+      small = exit.shown.small;
+      readable = exit.shown.readable;
+      writable = λ a writes. exit.shown.readable a (writable_is_readable this hp a writes);
+      has_bytes = exit.shown.has_bytes;
+    }
+
+    -- What may be lent is the result's place.
+    abbrev lent : ℕ → Bool
+    lent = lent_by this.setting this.image this.places c.home.type (home_address this c.home)
+
+    type_sized : type_size this.setting.program.declarations c.home.type ≡ c.home.size
+    type_sized =
+        rw (← this.same_declarations)
+          (is_type_size this.context.declarations c.home.type c.home.size c.facts.has_size)
+
+    pub in_frame_back : InFrame this.start (Described this) scope.blocks later exit.bytes
+    unfolding entry_at_call
+    in_frame_back =
+        let order = is_ordered this in
+        let low = entry_is_low this scope touched t c in
+        let old = c.st.frame.is_laid_out.in_frame in
+        frame_after_others old (Described this) (callers_stay_private old c.st.well_formed) exit.becomes
+          (λ a above _. grind_qf only (above, low, type_sized, c.facts.is_inside, order.has_return,
+            order.has_plan))
+          exit.agree
+
+    pub own_back : (a : ℕ) → IsOwn this a → lent a ≡ false → exit.bytes a ≡ c.st.bytes a
+    unfolding entry_at_call
+    own_back a own not_lent =
+        let order = is_ordered this in
+        let low = entry_is_low this scope touched t c in
+        exit.becomes.same_private_bytes a
+          (grind_qf only (not_lent, own, low, order.has_plan))
+          (is_unreachable c.st.frame.is_laid_out c.st.well_formed a (inl own))
+
+    pub grows_back : Grows this.setting memory later
+    grows_back = record { keeps = exit.becomes.same_addresses }
+
+    -- The target local holds the result, and the frame holds the rest as it did.
+    pub after_return : (target : Local) → this.plan.home target ≡ some c.home
+        → (ty : Ty) → get_elem? (local_types this.f) target ≡ some ty
+        → has_type this.context value ty ≡ true
+        → (vs : Stack)
+        → (s' : State)
+          × Leads h wasm (record s { store = store' }) (i64_of word ∷ vs) (kept_code c.home) s' vs
+          × Stands this scope touched t later (update locals target value) s'
+    unfolding entry_at_call compute
+    after_return target is_home ty listed typed vs =
+        let (_, _, is_own, is_concrete, _, _, _, _) = this.is_planned.is_home target c.home is_home in
+        let is_typed =
+          is_of_type this.context value ty c.home.type
+            (rw (some-injective _ _ (sym listed ∙ is_own)) is_concrete) typed in
+        by_kind (is_word c.home.type) refl
+          (size_of_value this.context.declarations value _ _ is_typed c.facts.has_size)
+      where
+        by_size : (n : ℕ) → c.home.size ≡ n → is_word c.home.type ≡ true
+            → IsFrame this scope locals later exit.bytes
+            → Holds this.context.declarations (encoding_in this later) value (word_bytes word)
+            → c.home.size ≤ 8
+            → value_size this.context.declarations value ≡ c.home.size
+            → (s' : State)
+              × Leads h wasm (record s { store = store' }) (i64_of word ∷ vs) (kept_code c.home) s' vs
+              × Stands this scope touched t later (update locals target value) s'
+        by_size zero is_size is frame1 holds _ sized =
+            let has : HasValue this later exit.bytes target value = record {
+              type = ty;
+              home = c.home;
+              has_type_listed = listed;
+              is_home = is_home;
+              is_typed = typed;
+              holds = holds_moves _ holds λ i inside. absurd (omega only (inside, sized, is_size));
+            } in
+            (record s { store = store' },
+              rw (is, is_size) (leads_straight h wasm _ refl),
+              record {
+                bytes = exit.bytes;
+                well_formed = exit.well_formed;
+                frame = with_value frame1 exit.well_formed target value exit.bytes has λ _. inl refl;
+                shows = shows_back;
+                room = record { apart = c.st.room.apart; fits = c.st.room.fits };
+              })
+        by_size (suc n) is_size is frame1 holds small sized =
+            let order = is_ordered this in
+            let rights = rights_in this hp in
+            let address = home_address this c.home in
+            let s3 = record s { store = store' } in
+            let room3 : Room t s3 = record { apart = c.st.room.apart; fits = c.st.room.fits } in
+            let writable : AllIn rights.may_write address 8 =
+              frame_is_writable frame1.is_laid_out exit.well_formed hp refl address 8
+                (inl (omega only (is_size, c.facts.is_inside, order.has_plan, order.has_frame)))
+                λ a low high. inl (inl (omega only (is_size, c.facts.is_inside, low, high))) in
+            let leads =
+              keeps_word h wasm this helps stack_limit {hp = hp} {bytes = exit.bytes}
+                {are = exit.well_formed.has_bytes} s3 t c.home n word vs is_size shows_back room3
+                c.facts writable in
+            let s1 = record s3 { locals = set s3.locals t (i64_of word) } in
+            let shows1 : Shows (scene_of this hp exit.bytes exit.well_formed.has_bytes) s1 =
+              set_temporary h wasm (the_frame this) this.fits rights helps s3 t t (i64_of word) room3
+                omega omega shows_back in
+            let room1 = room_kept h wasm (the_frame this) this.fits rights helps s3 t t (i64_of word) room3 in
+            let new = stored 8 address word exit.bytes in
+            let are_new = stored_has_bytes 8 address word exit.bytes exit.well_formed.has_bytes in
+            let has : HasValue this later new target value = record {
+              type = ty;
+              home = c.home;
+              has_type_listed = listed;
+              is_home = is_home;
+              is_typed = typed;
+              holds = holds_moves _ holds λ i inside.
+                  word_bytes-stored 8 address word i exit.bytes (omega only (inside, sized, small));
+            } in
+            let changes : (a : ℕ) → (new a ≡ exit.bytes a)
+                ⊎ (((address ≤ a) × (a < address + padded c.home.size)) ⊎ IsScratch this scope a) =
+              λ a.
+                let cases : ((a < address) ⊎ (address + 8 ≤ a))
+                    ⊎ ((address ≤ a) × (a < address + padded c.home.size)) =
+                  omega only is_size in
+                elim cases [
+                  | inl apart ↦ inl (stored_elsewhere 8 address word exit.bytes a apart)
+                  | inr inside ↦ inr (inl inside)
+                ] in
+            let private_changes : (a : ℕ) → (new a ≡ exit.bytes a) ⊎ (is_private this.setting later a ≡ true) =
+              λ a. elim (changes a) [
+                | inl same ↦ inl same
+                | inr (inl inside) ↦ inr (is_unreachable frame1.is_laid_out exit.well_formed a
+                    (inl (inl (omega only (inside, c.facts.is_inside)))))
+                | inr (inr scratch) ↦ inr (is_unreachable frame1.is_laid_out exit.well_formed a (inr scratch))
+              ] in
+            (stored_in s1 address 8 word,
+              rw is leads,
+              record {
+                bytes = new;
+                well_formed = stays_well_formed new exit.well_formed are_new private_changes;
+                frame = with_value frame1 exit.well_formed target value new has changes;
+                shows = record {
+                  pointer = shows1.pointer;
+                  small = shows1.small;
+                  readable = shows1.readable;
+                  writable = shows1.writable;
+                  has_bytes = λ a readable.
+                      writes_stored 8 address word s1.store.memory.bytes a
+                      ∙ stored_same 8 address word _ _ a (shows1.has_bytes a readable);
+                };
+                room = record { apart = room1.apart; fits = room1.fits };
+              })
+
+        by_kind : (kind : Bool) → is_word c.home.type ≡ kind
+            → value_size this.context.declarations value ≡ c.home.size
+            → (s' : State)
+              × Leads h wasm (record s { store = store' }) (i64_of word ∷ vs) (kept_code c.home) s' vs
+              × Stands this scope touched t later (update locals target value) s'
+        by_kind false is sized =
+            let order = is_ordered this in
+            let has : HasValue this later exit.bytes target value = record {
+              type = ty;
+              home = c.home;
+              has_type_listed = listed;
+              is_home = is_home;
+              is_typed = typed;
+              holds = subst (λ d. Holds d (encoding_in this later) value
+                  (bytes_from (home_address this c.home) exit.bytes))
+                (sym this.same_declarations) (rw is at exit.has_result);
+            } in
+            (record s { store = store' },
+              rw is (leads_straight h wasm _ refl),
+              record {
+                bytes = exit.bytes;
+                well_formed = exit.well_formed;
+                frame = with_result c.st.frame target value later exit.bytes has grows_back in_frame_back
+                    λ a own apart. own_back a own (grind_qf only (is, apart, type_sized));
+                shows = shows_back;
+                room = record { apart = c.st.room.apart; fits = c.st.room.fits };
+              })
+        by_kind true is sized =
+            let order = is_ordered this in
+            let holds : Holds this.context.declarations (encoding_in this later) value (word_bytes word) =
+              subst (λ d. Holds d (encoding_in this later) value (word_bytes word))
+                (sym this.same_declarations) (rw is at exit.has_result) in
+            let small : c.home.size ≤ 8 =
+              word_is_small this.context.declarations (context_is_for_x86 this) c.home.type c.home.size
+                is c.facts.has_size in
+            let frame1 : IsFrame this scope locals later exit.bytes =
+              with_others_changes c.st.frame later exit.bytes grows_back in_frame_back
+                λ a own. own_back a own (grind_qf only is) in
+            by_size c.home.size refl is frame1 holds small sized

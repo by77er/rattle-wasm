@@ -204,7 +204,7 @@ mod _ {this : Activation} {scope : Scope this} {memory : Memory} {bytes : ℕ �
 mod _ (this : Activation) (scope : Scope this) (touched : List History.Access) (t : ℕ) where
   -- The callee starts in the caller's memory and bytes, with its arguments where the convention
   -- puts them.
-  pub entry_at_call :
+  unfoldable pub entry_at_call :
       {memory : Memory} {locals : Locals} {s : State}
       (st : Stands this scope touched t memory locals s)
       (callee : Callee) (values : List Value) (passed : List Passed) (home : Home) (result : Concrete)
@@ -278,3 +278,42 @@ mod _ (this : Activation) (scope : Scope this) (touched : List History.Access) (
         agree = st.frame.is_laid_out.in_frame.agree;
         shown = shown_of {this = this} {touched = touched} st.shows;
       }
+
+  -- What holds at a call once its words are ready: the caller's frame, the values and the words that
+  -- stand for them, the target's home, and the spilled words.
+  pub record AtCall (memory : Memory) (locals : Locals) (s : State) : Type 0 where
+    pub st : Stands this scope touched t memory locals s
+    pub callee : Callee
+    pub values : List Value
+    pub passed : List Passed
+    pub home : Home
+    pub are_passed : ArePassed this scope memory st.bytes values passed
+    pub spills : (j : ℕ) (it : Passed) → get_elem? (drop 6 passed) j ≡ some it
+        → load 8 (frame_pointer this - this.plan.size + 8 * j) st.bytes ≡ word_for this st.bytes it
+    pub facts : IsHome this home
+    pub fits : this.plan.limit + 8 * (length passed - 6) ≤ this.plan.size
+
+  abbrev pub invocation_of : {memory : Memory} {locals : Locals} {s : State} → AtCall memory locals s → Invocation
+  invocation_of c = Invocation.call c.callee c.values c.home.type
+
+  abbrev pub params_of : {memory : Memory} {locals : Locals} {s : State} → AtCall memory locals s → List W.Value
+  params_of c =
+      i64_of (callee_pointer this) ∷ i64_of (home_address this c.home)
+      ∷ map i64_of (take 6 (map (word_for this c.st.bytes) c.passed))
+
+  abbrev pub entry_of : {memory : Memory} {locals : Locals} {s : State} (c : AtCall memory locals s)
+      → Entry this.setting this.image this.places (invocation_of c) memory s.store (params_of c)
+  entry_of c =
+      entry_at_call c.st c.callee c.values c.passed c.home c.home.type c.are_passed c.spills c.facts
+        c.facts.has_size c.fits
+
+  -- The callee's stack is below the caller's scratch.
+  pub entry_is_low : {memory : Memory} {locals : Locals} {s : State} (c : AtCall memory locals s)
+      → (entry_of c).start.top + this.plan.limit ≤ frame_pointer this
+  unfolding entry_at_call
+  entry_is_low c =
+      let order = is_ordered this in
+      let low = c.st.well_formed.is_mapped (stack_pointer this)
+        (grind_qf only (order.has_reserve, order.has_frame, order.has_return, order.is_inside)) in
+      omega only (length_map (word_for this c.st.bytes) c.passed, c.fits, low.0, order.has_frame,
+        order.has_plan)
