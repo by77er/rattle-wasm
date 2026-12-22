@@ -24,6 +24,25 @@ from RattleMiniProof.Objects.Typing use encoding_of
 use WasmBackend.Bodies as B
 from WasmBackend.Proof.Host use word_of
 from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from native.Nat use mod-le
+from RattleDenotation.Context use concrete
+from RattleDenotation.Expressions use Locals, read
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Operand, constant, copy
+from RattleMini.Frames use Home
+from RattleMini.Statements.Calls use Passed, as_word
+use RattleMachine.History
+from Wasm.Interpreter use Host, compute
+from Wasm.Step use Stack, State
+from Wasm.Syntax use Code, Module, i64_of
+from WasmBackend.Words use Frame as CodeFrame
+from WasmBackend.Proof.Frame use Activation, Described, Scope, Stands, the_frame
+from WasmBackend.Proof.Homes use value_is_of
+from WasmBackend.Proof.Passing use constant_holds, context_is_for_x86, pushes_passed, word_for, word_found
+from WasmBackend.Proof.Returning use passed_is_small
+from WasmBackend.Proof.Runs use Leads, leads_done, leads_straight, leads_then
+from WasmBackend.Proof.WordCode use Helps, code_frame, not_zero
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -156,3 +175,90 @@ mod _ (declarations : Declarations) (is_for_x86 : declarations.target ≡ x86_64
       by_type (scalar Ty.isize) _ (inl same) = absurd (cc only (layout_here Ty.isize v word same holds))
       by_type _ _ (inr (_, is_non_null)) = absurd (cc only is_non_null)
       by_type _ never _ = absurd (cc only never)
+
+-- A modulus that `call_modulus` gives is a positive word.
+modulus_fits : (own : Concrete) (m : ℕ) → B.call_modulus own ≡ some (some m) → (0 < m) × (m < 2 ^ 64)
+modulus_fits (scalar Ty.bool) m found =
+    let same : 2 ^ 8 ≡ m = some-injective _ _ (some-injective _ _ found) in omega only same
+modulus_fits (scalar (Ty.int IntTy.u8)) m found =
+    let same : 2 ^ 8 ≡ m = some-injective _ _ (some-injective _ _ found) in omega only same
+modulus_fits (scalar (Ty.int IntTy.i8)) m found =
+    let same : 2 ^ 8 ≡ m = some-injective _ _ (some-injective _ _ found) in omega only same
+modulus_fits (scalar (Ty.int IntTy.u16)) m found =
+    let same : 2 ^ 16 ≡ m = some-injective _ _ (some-injective _ _ found) in omega only same
+modulus_fits (scalar (Ty.int IntTy.i16)) m found =
+    let same : 2 ^ 16 ≡ m = some-injective _ _ (some-injective _ _ found) in omega only same
+modulus_fits (scalar (Ty.int IntTy.u32)) m found =
+    let same : 2 ^ 32 ≡ m = some-injective _ _ (some-injective _ _ found) in omega only same
+modulus_fits (scalar (Ty.int IntTy.i32)) m found =
+    let same : 2 ^ 32 ≡ m = some-injective _ _ (some-injective _ _ found) in omega only same
+modulus_fits _ _ found = absurd (cc only found)
+
+pub narrowed_small : (modulus : Option ℕ) (word : ℕ) → word < 2 ^ 64 → narrowed modulus word < 2 ^ 64
+narrowed_small none _ small = small
+narrowed_small (some m) word small = omega only (small, mod-le word m)
+
+mod _ (h : Host) (wasm : Module) (this : Activation) (helps : Helps h wasm) (stack_limit : ℕ) where
+  abbrev cf : CodeFrame
+  cf = code_frame (the_frame this)
+
+  -- The code that widens a word does as `narrowed` says.
+  widens : (own : Concrete) (modulus : Option ℕ) (s : State) (word : ℕ) (vs : Stack)
+      → B.call_modulus own ≡ some modulus
+      → Leads h wasm s (i64_of word ∷ vs) (B.widened modulus) s (i64_of (narrowed modulus word) ∷ vs)
+  unfolding compute
+  widens _ none _ _ _ _ = leads_done h wasm
+  widens own (some m) s word vs found =
+      let (positive, small) = modulus_fits own m found in
+      let low : m % 2 ^ 64 ≡ m = omega only small in
+      leads_straight h wasm _ (rw (low, not_zero h wasm s m positive) refl)
+
+  -- An operand's value has the type that the code gives its word.
+  operand_is_of : {scope : Scope this} {touched : List History.Access} {t : ℕ} {memory : Memory}
+      {locals : Locals} {s : State}
+      (st : Stands this scope touched t memory locals s) (a : Operand) (own : Concrete) (passed : Passed)
+      (v : Value)
+      → B.operand_type cf stack_limit this.context this.plan t a ≡ some own
+      → as_word this.context this.plan a ≡ some passed
+      → read this.context locals a ≡ some v
+      → IsOf this.context.declarations v own
+  unfolding as_word
+  operand_is_of {t = t} st (copy local) own _ v is_own _ is_read =
+      let has = st.frame.has_values local v is_read in
+      let (home, is_home, same) = bind_found (this.plan.home local) _ is_own in
+      let same_home : has.home ≡ home = some-injective _ _ (sym has.is_home ∙ is_home) in
+      subst (λ c. IsOf this.context.declarations v c)
+        (ap (λ (it : Home). it.type) same_home ∙ some-injective _ _ same) (value_is_of this has)
+  operand_is_of {t = t} {memory = memory} st (constant ty bits) own passed v is_own is_passed is_read =
+      let (own', is_own', passes) = bind_found (concrete this.context ty) _ is_passed in
+      let same : own' ≡ own = some-injective _ _ (sym is_own' ∙ is_own) in
+      let (is, _) = only_if_found _ _ passes in
+      (constant_holds this.context (Described this) memory ty bits own v (context_is_for_x86 this)
+        is_own (rw (← same) is) is_read).0
+
+  -- The code for a system call's operand pushes the operand's `word_of`.
+  pub pushes_call_word : {scope : Scope this} {touched : List History.Access} {t : ℕ} {memory : Memory}
+      {locals : Locals} {s : State}
+      (st : Stands this scope touched t memory locals s) (a : Operand) (code : Code) (v : Value)
+      → B.call_word cf stack_limit this.context this.plan t a ≡ some code
+      → read this.context locals a ≡ some v
+      → (vs : Stack)
+      → (word : ℕ) × (word_of v ≡ some word) × (word < 2 ^ 64)
+        × Leads h wasm s vs code s (i64_of word ∷ vs)
+  unfolding B.call_word
+  pushes_call_word {t = t} {memory = memory} {s = s} st a code v found is_read vs =
+      let (passed, is_passed, rest) = bind_found (as_word this.context this.plan a) _ found in
+      let (own, is_own, rest2) = bind_found (B.operand_type cf stack_limit this.context this.plan t a) _ rest in
+      let (modulus, is_modulus, same) = bind_found (B.call_modulus own) _ rest2 in
+      let (inside, holds, _) =
+        word_found this a passed v is_passed is_read st.frame st.well_formed.has_bytes in
+      let word = word_for this st.bytes passed in
+      let small : word < 2 ^ 64 = passed_is_small this st.bytes passed in
+      let typed = operand_is_of st a own passed v is_own is_passed is_read in
+      let kept =
+        kept_word this.context.declarations (context_is_for_x86 this) (Described this) memory own v
+          modulus word is_modulus typed small holds in
+      let pushed = pushes_passed h wasm this helps st stack_limit passed inside vs in
+      (narrowed modulus word, kept, narrowed_small modulus word small,
+        subst (λ c. Leads h wasm s vs c s (i64_of (narrowed modulus word) ∷ vs)) (some-injective _ _ same)
+          (leads_then h wasm pushed (widens own modulus s word vs is_modulus)))

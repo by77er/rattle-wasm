@@ -52,7 +52,7 @@ word_of _ = none
 -- call's number.
 abbrev pub call_arguments : (number : ℕ) (words : List ℕ) → List Wasm.Syntax.Value
 call_arguments number words =
-    reverse_aux (map i64_of (take 6 (words ++ replicate 6 0))) [ i64_of number ]
+    reverse_aux (map i64_of (take 6 (words ++ replicate 6 0))) [ i64_of (number % 2 ^ 64) ]
 
 -- ---- Memory
 
