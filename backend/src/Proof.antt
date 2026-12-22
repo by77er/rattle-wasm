@@ -6,3 +6,4 @@ pub mod WordCode
 pub mod Commands
 pub mod Reaches
 pub mod Control
+pub mod Frame
