@@ -1,4 +1,4 @@
-# 1b, before the is_hot heuristic and the opt builds of 77396ab
+# 77396ab, under load 4–10: plain, node, OPTIMIZE=1 (opt)
 # load before: 3.82 7.59 7.89
 collatz	ours-wasmtime	1.866	1991 1866 1910 1823 1822	583065367 596 
 collatz	ours-node	2.201	2341 2120 2199 2268 2201	583065367 596 
