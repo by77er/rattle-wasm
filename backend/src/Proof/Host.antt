@@ -188,12 +188,13 @@ nothing_written bytes (buffer ∷ rest) a =
       rest a
     ∙ grind_qf
 
--- It meets the contract when the calls that it ends are those whose rows exit, and each row that
--- doesn't exit allows the error, whatever came before.
+-- It meets the contract when the calls that it ends, by the word that the code passes for their
+-- number, are those whose rows exit, and each row that doesn't exit allows the error, whatever came
+-- before.
 pub refusing_meets : (setting : Setting) (exits : ℕ → Bool) (error : ℤ)
     → ((name : String) (number : ℕ) (row : SystemCall)
         → setting.program.system_calls name ≡ some row → call_number name ≡ some number
-        → row.exits ≡ exits number)
+        → row.exits ≡ exits (number % 2 ^ 64))
     → fits (signed_word x86_64) error ≡ true
     → ((name : String) (row : SystemCall) → setting.program.system_calls name ≡ some row
         → row.exits ≡ false → (trace : List Event) (opened : OpenCall)
@@ -204,9 +205,9 @@ refusing_meets setting exits error exits_by error_fits allowed = record {
   unmaps = λ _ _ _ _ _ _. refl;
   remaps = λ _ _ _ _ _ _ _ _. inl refl;
   calls_system = λ history wasm memory name number operands words row opened listed numbered _ _ _.
-      let is_last : last_word (call_arguments number words) ≡ number =
-        last_reversed (map i64_of (take 6 (words ++ replicate 6 0))) (i64_of number) [] in
-      let by_row : row.exits ≡ exits number = exits_by name number row listed numbered in
+      let is_last : last_word (call_arguments number words) ≡ number % 2 ^ 64 =
+        last_reversed (map i64_of (take 6 (words ++ replicate 6 0))) (i64_of (number % 2 ^ 64)) [] in
+      let by_row : row.exits ≡ exits (number % 2 ^ 64) = exits_by name number row listed numbered in
       (λ ends. grind_qf only (is_last, by_row, ends),
         λ goes_on.
           ([], error, wasm.bytes,
