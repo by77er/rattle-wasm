@@ -15,7 +15,8 @@ from RattleDenotation.Denotation use can_start
 from RattleDenotation.Expressions use Locals
 from RattleFunction.Agreement use Encodes, IsPublic, IsWellFormed
 use RattleFunction.Frames as Stack
-from RattleFunction.Operations use is_readable, is_writable
+from RattleFunction.Agreement use has_byte, is_private
+from RattleLanguage.Options use any, is_some
 from RattleFunction.Processor use Encoding, Setting
 from RattleFunction.Proofs.Frame use InFrame, Slots, Start
 from RattleLanguage.Bytes use end_of, in_range, range
@@ -34,10 +35,22 @@ from Wasm.Step use State
 from WasmBackend.Proof.Commands use Room
 from WasmBackend.Proof.WordCode use Shows
 from native.List use get_elem?
-from std.Bool use not, true, ◌&&◌
+from std.Bool use Bool, not, true, ◌&&◌, ◌||◌
 from std.List use List
 from std.Option use some
 from std.Path use ◌≡◌
+
+-- With one thread, MIR's bytes can be read and written whatever it has touched before: no other
+-- thread can change them, and MIR's own rules say which accesses are allowed.
+abbrev pub is_readable_in : Setting → Memory → (address : ℕ) → Bool
+is_readable_in setting memory address =
+    is_private setting memory address || any (has_byte address) memory
+    || is_some (setting.image.bytes address)
+
+abbrev pub is_writable_in : Setting → Memory → (address : ℕ) → Bool
+is_writable_in setting memory address =
+    is_private setting memory address
+    || any (λ (block : Block). has_byte address block && block.writable) memory
 
 pub record Activation : Type 1 where
   pub setting : Setting
@@ -89,9 +102,9 @@ mod _ (this : Activation) where
   -- What a command may touch: what MIR may, but not where the frame keeps the image's address.
   abbrev pub rights_in : Heap → Rights
   rights_in h = record {
-    may_read = λ address. is_readable this.setting h.memory h.touched address;
+    may_read = λ address. is_readable_in this.setting h.memory address;
     may_write = λ address.
-        is_writable this.setting h.memory h.touched address
+        is_writable_in this.setting h.memory address
         && not (in_range (range (frame_pointer - image_depth) 8) address);
   }
 
