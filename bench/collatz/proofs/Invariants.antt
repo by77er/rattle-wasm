@@ -1,0 +1,17 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.collatz.crate.given use steps-given, main-given
+from Rattle.collatz.specs use Reach
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌≤◌, ◌<◌
+from std.Path use ◌≡◌
+
+abbrev pub steps {𝓁} : steps-given {𝓁, _}
+steps = record {
+  loop-x = λ now. Reach (2400000000 - now.count) now.x × (now.count ≤ 2400000000);
+}
+
+abbrev pub main {𝓁} : main-given {𝓁, _}
+main = record {
+  loop-n = λ now. (now.total ≤ now.n * 2400000000) × (1 ≤ now.n) × (now.n ≤ 4000000);
+}

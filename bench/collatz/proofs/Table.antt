@@ -1,0 +1,172 @@
+-- Computed: every n below 4,000,000 falls below itself within 600 Collatz steps, with every value on the
+-- way at most `top` (`specs.good`). Forty blocks of 100,000, one declaration each, so that each stays under
+-- AnTT's step limit.
+from RattleGenerated.Prelude use ThisTarget
+mod Table ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.collatz.specs use good, good-from, desc, pick, col
+from native.Bool use all_below
+from std.Bool use true
+from std.Path use ◌≡◌, refl
+
+pub block0 : all_below 100000 (λ j. good (0 + j)) ≡ true
+unfolding good good-from desc pick col
+block0 = refl
+
+pub block1 : all_below 100000 (λ j. good (100000 + j)) ≡ true
+unfolding good good-from desc pick col
+block1 = refl
+
+pub block2 : all_below 100000 (λ j. good (200000 + j)) ≡ true
+unfolding good good-from desc pick col
+block2 = refl
+
+pub block3 : all_below 100000 (λ j. good (300000 + j)) ≡ true
+unfolding good good-from desc pick col
+block3 = refl
+
+pub block4 : all_below 100000 (λ j. good (400000 + j)) ≡ true
+unfolding good good-from desc pick col
+block4 = refl
+
+pub block5 : all_below 100000 (λ j. good (500000 + j)) ≡ true
+unfolding good good-from desc pick col
+block5 = refl
+
+pub block6 : all_below 100000 (λ j. good (600000 + j)) ≡ true
+unfolding good good-from desc pick col
+block6 = refl
+
+pub block7 : all_below 100000 (λ j. good (700000 + j)) ≡ true
+unfolding good good-from desc pick col
+block7 = refl
+
+pub block8 : all_below 100000 (λ j. good (800000 + j)) ≡ true
+unfolding good good-from desc pick col
+block8 = refl
+
+pub block9 : all_below 100000 (λ j. good (900000 + j)) ≡ true
+unfolding good good-from desc pick col
+block9 = refl
+
+pub block10 : all_below 100000 (λ j. good (1000000 + j)) ≡ true
+unfolding good good-from desc pick col
+block10 = refl
+
+pub block11 : all_below 100000 (λ j. good (1100000 + j)) ≡ true
+unfolding good good-from desc pick col
+block11 = refl
+
+pub block12 : all_below 100000 (λ j. good (1200000 + j)) ≡ true
+unfolding good good-from desc pick col
+block12 = refl
+
+pub block13 : all_below 100000 (λ j. good (1300000 + j)) ≡ true
+unfolding good good-from desc pick col
+block13 = refl
+
+pub block14 : all_below 100000 (λ j. good (1400000 + j)) ≡ true
+unfolding good good-from desc pick col
+block14 = refl
+
+pub block15 : all_below 100000 (λ j. good (1500000 + j)) ≡ true
+unfolding good good-from desc pick col
+block15 = refl
+
+pub block16 : all_below 100000 (λ j. good (1600000 + j)) ≡ true
+unfolding good good-from desc pick col
+block16 = refl
+
+pub block17 : all_below 100000 (λ j. good (1700000 + j)) ≡ true
+unfolding good good-from desc pick col
+block17 = refl
+
+pub block18 : all_below 100000 (λ j. good (1800000 + j)) ≡ true
+unfolding good good-from desc pick col
+block18 = refl
+
+pub block19 : all_below 100000 (λ j. good (1900000 + j)) ≡ true
+unfolding good good-from desc pick col
+block19 = refl
+
+pub block20 : all_below 100000 (λ j. good (2000000 + j)) ≡ true
+unfolding good good-from desc pick col
+block20 = refl
+
+pub block21 : all_below 100000 (λ j. good (2100000 + j)) ≡ true
+unfolding good good-from desc pick col
+block21 = refl
+
+pub block22 : all_below 100000 (λ j. good (2200000 + j)) ≡ true
+unfolding good good-from desc pick col
+block22 = refl
+
+pub block23 : all_below 100000 (λ j. good (2300000 + j)) ≡ true
+unfolding good good-from desc pick col
+block23 = refl
+
+pub block24 : all_below 100000 (λ j. good (2400000 + j)) ≡ true
+unfolding good good-from desc pick col
+block24 = refl
+
+pub block25 : all_below 100000 (λ j. good (2500000 + j)) ≡ true
+unfolding good good-from desc pick col
+block25 = refl
+
+pub block26 : all_below 100000 (λ j. good (2600000 + j)) ≡ true
+unfolding good good-from desc pick col
+block26 = refl
+
+pub block27 : all_below 100000 (λ j. good (2700000 + j)) ≡ true
+unfolding good good-from desc pick col
+block27 = refl
+
+pub block28 : all_below 100000 (λ j. good (2800000 + j)) ≡ true
+unfolding good good-from desc pick col
+block28 = refl
+
+pub block29 : all_below 100000 (λ j. good (2900000 + j)) ≡ true
+unfolding good good-from desc pick col
+block29 = refl
+
+pub block30 : all_below 100000 (λ j. good (3000000 + j)) ≡ true
+unfolding good good-from desc pick col
+block30 = refl
+
+pub block31 : all_below 100000 (λ j. good (3100000 + j)) ≡ true
+unfolding good good-from desc pick col
+block31 = refl
+
+pub block32 : all_below 100000 (λ j. good (3200000 + j)) ≡ true
+unfolding good good-from desc pick col
+block32 = refl
+
+pub block33 : all_below 100000 (λ j. good (3300000 + j)) ≡ true
+unfolding good good-from desc pick col
+block33 = refl
+
+pub block34 : all_below 100000 (λ j. good (3400000 + j)) ≡ true
+unfolding good good-from desc pick col
+block34 = refl
+
+pub block35 : all_below 100000 (λ j. good (3500000 + j)) ≡ true
+unfolding good good-from desc pick col
+block35 = refl
+
+pub block36 : all_below 100000 (λ j. good (3600000 + j)) ≡ true
+unfolding good good-from desc pick col
+block36 = refl
+
+pub block37 : all_below 100000 (λ j. good (3700000 + j)) ≡ true
+unfolding good good-from desc pick col
+block37 = refl
+
+pub block38 : all_below 100000 (λ j. good (3800000 + j)) ≡ true
+unfolding good good-from desc pick col
+block38 = refl
+
+pub block39 : all_below 100000 (λ j. good (3900000 + j)) ≡ true
+unfolding good good-from desc pick col
+block39 = refl
+

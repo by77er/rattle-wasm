@@ -1,7 +1,7 @@
 #!/bin/bash
 # verified-tests.sh [--verify-only] [NAME…]: verifies and builds the test programs in plain Rattle,
 # tests/wasm/NAME (default: each such folder that has a main.rt). Each is a `rattle_binary` crate NAME:
-# its main.rt, with its proofs/ and any specs/. As tools/verified.sh does for bench/verified:
+# its main.rt, with its proofs/ and any specs/. As tools/verified.sh does for bench:
 #   1. verifies them all with the stock Rattle checkout beside this repository, in one `bazel build`
 #      of package tNAME of a Bazel module in out/tests/module, which checks the proofs and gives a
 #      verdict for each;

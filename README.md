@@ -21,7 +21,7 @@ it for anything that matters.
 | `portable/` | The hosts that run a compiled program: `host.mjs` for JavaScript and `host.wat` for Wasmtime's WASI. `runtimes.sh` runs a module in one runtime. |
 | `tools/` | The build (`wasm.sh`), the reference build (`reference.sh`), the comparison (`compare.sh`), and scripts that plant errors to check that the proof refuses them. `tools/listing/` is a copy of Rattle's `listing` tool with two added steps. |
 | `test/`, `tests/wasm/` | Tests of the model against V8 and the official test suite, and the programs that the comparison runs. |
-| `bench/` | Six benchmarks against Rust, with results in `bench/RESULTS.md`. |
+| `bench/` | Six benchmarks in plain Rattle, proved never to panic (`bench/NAME/`), against Rust (`bench/rust/`), with results in `bench/RESULTS.md`. The retired Rust-dialect versions are in `bench/legacy/`. |
 
 ## Building and checking
 
@@ -171,13 +171,37 @@ catch 20 and the official test suite the other four.
 
 ## Speed
 
-From `bench/RESULTS.md`, on six compute-bound programs, against the same programs in Rust built with
-`opt-level=3`, LTO and Binaryen's `wasm-opt -O3`:
+From `bench/RESULTS.md`: six compute-bound programs in plain Rattle, whose helpers Rattle's verifier
+proves never to panic and whose arithmetic it proves free of overflow, so it compiles to bare instructions.
+Each is built by `tools/verified.sh` from the MIR that the verdict verified, with `OPTIMIZE=1`, and timed
+against the same program in Rust release (`opt-level=3`, LTO, Binaryen's `wasm-opt -O3`). Wall time,
+median of 5, in seconds:
 
-- With `OPTIMIZE=1`, about 3 to 7 times slower than Rust in Wasmtime, and 3 to 12 times in Node.
-- Without it, up to about 40 times slower on programs that index vectors.
-- Rattle's own x86-64 build is within 1.2 to 2.1 times of native Rust, so the gap is this backend's code:
-  most locals live in linear memory, and calls aren't inlined.
+| | Rust release, Wasmtime | **ours, Wasmtime** | ours / Rust | Rust checked, Wasmtime | Rust release, Node | **ours, Node** |
+|---|---|---|---|---|---|---|
+| collatz | 0.691 | **1.004** | 1.5× | 1.167 | 1.260 | **4.048** |
+| fib | 0.611 | **0.909** | 1.5× | 1.030 | 0.442 | **1.044** |
+| sieve | 0.436 | **1.383** | 3.2× | 0.465 | 0.959 | **2.378** |
+| sort | 0.605 | **1.329** | 2.2× | 0.617 | 0.642 | **1.724** |
+| mandel | 0.521 | **0.659** | 1.3× | 0.517 | 0.714 | **1.155** |
+| trees | 0.474 | **1.358** | 2.9× | 0.488 | 0.481 | **1.720** |
+
+- In Wasmtime, ours is 1.3 to 3.2 times Rust release; in Node, 1.6 to 3.6 times. Rust with overflow
+  checks is shown for context only.
+- What is proved is that they don't panic or overflow, and that the module keeps the claim that Rattle
+  verified; that the output is right is checked by running them in x86-64, Node, Wasmtime, workerd and
+  Chrome, not proved.
+- The numbers for the retired Rust-dialect versions, which check every operator at run time, are in
+  `bench/RESULTS.md` under "Legacy".
+
+## Versioning
+
+Releases follow [semantic versioning](https://semver.org), with a tag `vX.Y.Z` for each. While the
+version is 0.x, a minor release (0.1 → 0.2) may break what uses it, and a patch release (0.1.0 → 0.1.1)
+only fixes. The public API is: how `tools/wasm.sh` is run, the imports that a host must give
+(`portable/host.mjs`, `portable/host.wat`) with the host contract (`HostContract`), and the statement of
+the theorem (`module_meets_claim`, and `module_meets_claim_checked` for `OPTIMIZE=1`). Everything else,
+the proof's lemmas included, may change in any release.
 
 ## Licence
 

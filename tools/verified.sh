@@ -1,6 +1,6 @@
 #!/bin/bash
-# verified.sh [NAME…]: builds the verified benchmark set, bench/verified/NAME, as vNAME (default: all
-# of fib sieve sort mandel trees). For each:
+# verified.sh [NAME…]: builds the benchmark set, bench/NAME (plain Rattle, verified), as vNAME (default:
+# all of collatz fib sieve sort mandel trees). For each:
 #   1. verifies it with the stock Rattle checkout beside this repository: a full `bazel build` of a
 #      `rattle_binary` crate NAME (main.rt as src/main.rt, with its specs/ and proofs/, which name
 #      the crate) in package vNAME of a Bazel module in out/verified/module, which checks the
@@ -12,7 +12,7 @@
 #   4. builds the x86-64 reference and runs the interpreter (tools/reference.sh vNAME).
 # The build downloads every output (--remote_download_outputs=all), because step 2 runs the verdict
 # action's own inputs again, which a build served from a cache would otherwise leave unmaterialized.
-# Then `tools/compare.sh vNAME` checks agreement, and `bench/run.sh 5 vNAME` times it. Run it through
+# Then `tools/compare.sh vNAME` checks agreement, and `bench/run.sh 5` times them all. Run it through
 # `heavy mid 3`; JOBS and JOB_MEMORY go to tools/wasm.sh. Needs bazel, and python3 for the aquery.
 set -euo pipefail
 here=$(cd "$(dirname "$(realpath "$0")")/.." && pwd)
@@ -48,8 +48,8 @@ build --disk_cache=$HOME/.cache/bazel-disk
 startup --max_idle_secs=300
 END
 
-for b in ${@:-fib sieve sort mandel trees}; do
-  v=v$b src=$here/bench/verified/$b pkg=$module/v$b
+for b in ${@:-collatz fib sieve sort mandel trees}; do
+  v=v$b src=$here/bench/$b pkg=$module/v$b
   rm -rf "$pkg"; mkdir -p "$pkg/src"
   cp "$src/main.rt" "$pkg/src/main.rt"
   cp -r "$src/proofs" "$pkg/"

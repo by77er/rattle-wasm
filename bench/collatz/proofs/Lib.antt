@@ -1,0 +1,5 @@
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+pub mod Table
+pub mod Collatz
+pub from Rattle.collatz.crate.proofs.Collatz use
+    steps-loop-x-init, steps-loop-x-preserved, steps-overflow_add-x, steps-overflow_mul-x

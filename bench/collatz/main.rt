@@ -1,0 +1,37 @@
+// Integer loops: the Collatz steps of every number below a limit. Plain Rattle, with `steps` proved never
+// to panic for starting values from 1 to 3,999,999.
+#![targets("x86_64-linux")]
+
+#[never_panics]
+fn steps(start: u64) -> u64
+    requires { 1 ≤ start × start < 4000000 }
+    ensures { result ≤ 2400000000 }
+{
+    let mut x = start;
+    let mut count: u64 = 0;
+    while x != 1 {
+        if x % 2 == 0 {
+            x = x / 2;
+        } else {
+            x = 3 * x + 1;
+        }
+        count += 1;
+    }
+    count
+}
+
+#[unconfined]
+fn main() {
+    let mut total: u64 = 0;
+    let mut longest: u64 = 0;
+    let mut n: u64 = 1;
+    while n < 4000000 {
+        let s = steps(n);
+        total += s;
+        if s > longest {
+            longest = s;
+        }
+        n += 1;
+    }
+    println!("{} {}", total, longest);
+}

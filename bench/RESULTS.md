@@ -1,7 +1,8 @@
 # This backend against Rust's WebAssembly
 
-Six compute-bound programs, each written twice: in Rattle (`bench/*.rt`, compiled by
-`tools/wasm.sh`) and in idiomatic Rust (`bench/rust/src/bin/*.rs`). Both give the same output.
+Six compute-bound programs, each written twice: in plain Rattle (`bench/NAME/main.rt`), with its helpers
+proved never to panic by Rattle's verifier, and in idiomatic Rust (`bench/rust/src/bin/NAME.rs`). Both
+print the same. `bench/README.md` says what each proof covers.
 
 | Benchmark | What it exercises |
 |---|---|
@@ -9,8 +10,64 @@ Six compute-bound programs, each written twice: in Rattle (`bench/*.rt`, compile
 | `fib` | calls: naive recursive `fib(41)` |
 | `sieve` | `Vec<bool>` indexing: a sieve to 1,000,000, 200 times |
 | `sort` | `Vec<u64>` indexing and calls: hand-written quicksort of 1,000,000 numbers, 8 times, then a hash |
-| `mandel` | `f64` arithmetic: Mandelbrot escape counts on an 1800×1800 grid |
+| `mandel` | `f64` arithmetic (`MaybeNan<f64>`): Mandelbrot escape counts on an 1800×1800 grid |
 | `trees` | allocation: build and walk a depth-16 tree of `Box`es, 200 times |
+
+**What is proved.** Rattle's verifier proves each program's `#[never_panics]` functions free of panics, and
+every `+`, `*` and index in them, and in `main`, free of overflow and out-of-bounds access (collatz for the
+starting values that `main` uses, below 4,000,000). So their MIR has no overflow tests, and their adds and
+multiplies are bare instructions, as in release Rust. This backend's theorem says that the module keeps the
+claim that Rattle verified; `tools/verified.sh` compiles the very MIR that the verdict verified. That the
+output is right is **not** proved: it is checked by running (`tools/compare.sh`: x86-64, Node, Wasmtime,
+workerd and Chrome agree on all six).
+
+**What is measured.** Wall time of the whole process, against **Rust release**, whose arithmetic is
+unchecked too. Bounds checks remain on both sides (the proof shows Rattle's never fail, but the code keeps
+them). `Rust checked` (release with `overflow-checks = true`) is context only: it is what the legacy
+Rust-dialect set, which checks every operator, was compared with.
+
+How each was built:
+
+- **Rust**: rustc 1.97, `--release --target wasm32-wasip1`, `opt-level=3, lto=true, codegen-units=1,
+  panic="abort"`, then Binaryen `wasm-opt -O3` (version 134). `rust-checked` is the same with
+  `overflow-checks = true`.
+- **Ours**: `heavy mid 3 tools/verified.sh`: the stock Rattle verifier (at `3237c1496`) accepts each
+  program, then `rattle verdict --mir` writes the MIR it verified, and `OPTIMIZE=1 tools/wasm.sh` compiles
+  it as `vNAME` (Rattle's MIR optimizer, then the proved sinking and check passes, promoted homes kept across calls).
+- **Native**: the same Rust for x86-64, and Rattle's own x86-64 build of the same MIR (`tools/reference.sh`).
+
+## Wall time
+
+22 Dec 2026, one run of `heavy mid 2 bench/run.sh 5` (all six, all places), median of 5 runs (seconds),
+whole process. Wasmtime 52.0.0 (Cranelift), Node 24.16 (V8). Load average 5.96, 6.79 before and after (20
+threads). Raw: `bench/times/plain.tsv`.
+
+| | Rust release, Wasmtime | **ours, Wasmtime** | ours / Rust release | Rust checked, Wasmtime (context) | Rust release, Node | **ours, Node** | ours / Rust (Node) | Rust native | Rattle native |
+|---|---|---|---|---|---|---|---|---|---|
+| collatz | 0.691 | **1.004** | 1.5× | 1.167 | 1.260 | **4.048** | 3.2× | 0.521 | 0.885 |
+| fib | 0.611 | **0.909** | 1.5× | 1.030 | 0.442 | **1.044** | 2.4× | 0.378 | 0.810 |
+| sieve | 0.436 | **1.383** | 3.2× | 0.465 | 0.959 | **2.378** | 2.5× | 0.394 | 0.437 |
+| sort | 0.605 | **1.329** | 2.2× | 0.617 | 0.642 | **1.724** | 2.7× | 0.555 | 0.639 |
+| mandel | 0.521 | **0.659** | 1.3× | 0.517 | 0.714 | **1.155** | 1.6× | 0.500 | 0.627 |
+| trees | 0.474 | **1.358** | 2.9× | 0.488 | 0.481 | **1.720** | 3.6× | 0.352 | 0.245 |
+
+Ours is 1.3 to 3.2 times Rust release in Wasmtime, and 1.6 to 3.6 times in Node. Rattle's
+own x86-64 build of the same programs is within about 1.1–2.2× of native Rust (faster on `trees`), so the
+gap is this backend's code.
+
+- `collatz`, `fib` and `mandel` are within 1.5× of Rust release in Wasmtime: their arithmetic is bare, and
+  their homes stay in WebAssembly locals, across calls too (main at `0fee28b` has both).
+- `sieve` and `sort` keep a bounds check at every index, and `trees` is mostly allocation; these are 2–3× Rust
+  release in Wasmtime.
+
+## Legacy: the Rust-dialect set (`bench/legacy`)
+
+Everything below was measured on the earlier main set: the same six programs in Rattle's Rust dialect
+(`bench/legacy/*.rt`, `#![dialect(Rust)]`), which checks every `+`, `-` and `*` at run time, as Rust's
+debug builds do. Its fair comparison is `rust-checked`. It was retired from the headline on 22 Dec 2026,
+when the plain, verified programs above became the main set (`bench/legacy/README.md`). The sections are
+kept as they were written, as the history of this backend's speed; "ours" in them means the Rust-dialect
+build, and `bench/*.rt` meant what is now `bench/legacy/*.rt`.
 
 How each was built:
 
@@ -20,7 +77,7 @@ How each was built:
 - **Ours**: `tools/wasm.sh` at commit `e7b3e02` (the integrate branch's parts 2–3).
 - **Native**: the same Rust for x86-64, and Rattle's own x86-64 build (`tools/reference.sh`).
 
-## Wall time
+### Wall time
 
 Median of 5 runs (seconds), whole process, through `heavy mid 2` (nice 12). The PC was busy with
 other work: load average 3–13 on 20 threads during the runs; the spread between runs was under 5%
@@ -50,7 +107,7 @@ Module size (bytes):
 | mandel | 359,844 | 245,102 | 222,580 | 214,036 | 36,574 |
 | trees | 593,684 | 362,354 | 318,325 | 283,867 | 36,552 |
 
-## After change 1: small copies as loads and stores
+### After change 1: small copies as loads and stores
 
 Branch `proof/copies` (Words `small_copy_code`, proved in `Proof/Commands.antt`): a copy of at most
 64 bytes is pieces of 8, 4, 2 and 1 bytes; one piece (1, 2, 4 or 8 bytes) is one `load` and one
@@ -73,7 +130,7 @@ copies. `fib` gains nothing in Wasmtime (its copies are few and Cranelift's `mem
 was already cheap there); the rest is cause 2. The sizes after include main's shortest LEB128.
 The remaining `memory.copy`s are `move_bytes` and copies over 64 bytes. Raw: `bench/times/copies.tsv`.
 
-## Stage 1a: homes in WebAssembly locals, for bodies that need no memory
+### Stage 1a: homes in WebAssembly locals, for bodies that need no memory
 
 Branch `proof/promote` (`Bodies.promoted_for`, `Words.Frame.promoted`, proved in
 `Proof/Promoting.antt` and through `Frame.StandsP`): a function's homes of 1, 2, 4 or 8 bytes become
@@ -96,7 +153,7 @@ has a statement that 1a leaves to memory (calls, or special assignments such as 
 Stage 1b, which lets every function keep its homes, is what should move these. Raw:
 `bench/times/promote-1a.tsv`.
 
-## Stage 1b: homes in locals around calls, specials, storage and returns
+### Stage 1b: homes in locals around calls, specials, storage and returns
 
 Branch `proof/promote`. A call or a special assignment (checked arithmetic's helpers, floats,
 system calls) with promoted homes is compiled `around` them: the homes are written to the frame
@@ -129,7 +186,7 @@ After `OPTIMIZE=1` inlines the loops into `main`, that is what stops promotion p
 mandel). mandel's loop would also run its float operations (specials) around, so it needs a promoted
 form of them first. Raw: `bench/times/promote-1b.tsv`.
 
-## What the code looks like
+### What the code looks like
 
 `fib`'s body is 292 WebAssembly instructions in ours (`out/variants/fib.wat`, function 148) against
 20 in Rust's. Every MIR local, including each `bool` that a condition or an overflow check makes,
@@ -148,7 +205,7 @@ standard library is inlined. In `sieve`, a guest profile (`wasmtime run --profil
 `composite[i]`: a full prologue, then a 16-byte `memory.copy` of the caller's `Location` (only
 needed if it panics), then `i < len`. Its caller, `count_primes`, has another 26%.
 
-## Causes, by impact, with the evidence
+### Causes, by impact, with the evidence
 
 The evidence is hand-made variants of our modules (`bench/variant.py`, `bench/variants.sh`): each
 removes one cause, mechanically, from the whole module, and prints the same output as the original
@@ -202,7 +259,7 @@ In Node (one run each, the best variant): collatz 6.73 → 1.66, mandel 19.06 �
    bytes, every `i32.const` 6). The same code re-encoded by wabt is 32–40% smaller. The rest of the
    10× size gap to Rust is the per-access address code and the uninlined, unpruned library.
 
-## What to change, and what it does to the proof
+### What to change, and what it does to the proof
 
 The proof relates each statement's code to MIR through the frame invariants (`Proof/Frame.antt`
 `Stands`/`Poised`) and the homes (`Proof/Homes.antt`); the words and commands come from the
@@ -241,9 +298,9 @@ bootstrap's `RattleMini` (read only), turned into WebAssembly by `Words.word_cod
 **Order of attack**: 1 (cheap, and most of the Node gap), then 2 (the big one), then 4 and 5 (cheap
 once 2 is in), then 3, then inlining; 6 whenever.
 
-## Reproducing
+### Reproducing
 
-    tools/wasm.sh B bench/B.rt; tools/reference.sh B bench/B.rt < /dev/null   # each B
+    tools/wasm.sh B bench/legacy/B.rt; tools/reference.sh B bench/legacy/B.rt < /dev/null   # each B
     (cd bench/rust && cargo build --release --target wasm32-wasip1 && cargo build --release \
       && cargo build --profile checked --target wasm32-wasip1)
     wasm-opt -O3 bench/rust/target/wasm32-wasip1/{release,checked}/B.wasm -o out/rust/B{,.checked}.wasm
@@ -253,7 +310,7 @@ once 2 is in), then 3, then inlining; 6 whenever.
 
 Raw timings: `bench/times/*.tsv`. Binaryen 134 is in `ext/binaryen` (from its GitHub release).
 
-## After change 2: Rattle's MIR optimizer first
+### After change 2: Rattle's MIR optimizer first
 
 Branch `proof/optimizer`: `OPTIMIZE=1 tools/wasm.sh` runs one pass of Rattle's MIR optimizer over
 the whole program (`tools/listing` step `optimize`: `mir_optimizer::rewrite_by`, then
@@ -277,7 +334,7 @@ Inlining and promoting the library's iterators, `Vec` indexing and `Box` take mo
 `sieve`, `sort` and `trees`. `collatz` and `mandel` were already plain loops over locals in memory;
 the optimizer changes little there, and Node runs optimized `collatz` slower. Modules grow, as every
 library function that the run changed is compiled (the build doesn't prune). `fib`'s "before" was
-built here at `72ff61a` (bench/fib.rt). Raw: `bench/times/optimized.tsv`.
+built here at `72ff61a` (bench/legacy/fib.rt). Raw: `bench/times/optimized.tsv`.
 
 The theorem's premise about the optimizer is `AreRewritten (link … old) (link … new)`: for each run,
 `AreOptimized`'s `same_rest` and `passes` (`AreDerived`). Rattle's `rewritten_build` gets those from
@@ -285,7 +342,7 @@ The theorem's premise about the optimizer is `AreRewritten (link … old) (link 
 verified Rattle code. Nothing in this build checks them again: they rest on that code, as
 `IsVerified` rests on Rattle's verifier.
 
-## After change 3: the rest of Rattle's O3, and Node's tiers
+### After change 3: the rest of Rattle's O3, and Node's tiers
 
 `listing optimize` now runs the passes that Rattle's O3 build runs after the optimizer:
 recursion into loops (`recur.rt`'s pass), folding loads of statics (`static_loads::fold_loads`) and
@@ -336,9 +393,9 @@ The fix keeps the proof, because the module doesn't change. The runner would cal
 own tiers. A fix in the module itself would also keep the proof: the theorem holds for any run of
 the optimizer, so a budget that doesn't inline loops into `main` would do. That hasn't been tried.
 
-## A second set: verified plain Rattle (`bench/verified`)
+### A second set: verified plain Rattle (then `bench/verified`, now `bench/NAME`)
 
-`bench/verified` holds five of these programs in plain Rattle, with their helpers proved
+`bench/verified` (now `bench/NAME`) held five of these programs in plain Rattle, with their helpers proved
 `#[never_panics]` by the stock Rattle verifier (collatz is left out: it can't be proved). Their adds and
 multiplies are proved not to overflow, so they compile to bare instructions with no checks; the
 Rust-dialect set above checks each one, as Rust's debug builds do. So **the Rust-dialect set compares
@@ -347,7 +404,7 @@ with `rust-checked`, and the verified set with release Rust**. Bounds checks rem
 with `OPTIMIZE=1` as `vfib`, `vsieve`, …, and builds the x86-64 reference; the backend's theorem covers
 them unchanged, since it takes `IsVerified` of the crates as a hypothesis. All five agree in x86-64,
 Node, Wasmtime, workerd and Chrome; Rattle's interpreter runs out of steps on each. Details:
-`bench/verified/README.md`.
+`bench/README.md`.
 
 Median of 5 runs, Wasmtime, both sets in the same run (`heavy mid 2`, load 3.9–4.5). Raw:
 `bench/times/verified.tsv`.
@@ -365,12 +422,12 @@ reasons not yet found. The verified programs differ in more than their checks (`
 over `MaybeNan<f64>`; `sieve` fills its vector with `push`), so the two sets are not a pure measure of
 what the checks cost.
 
-## 22 Dec, one session: every set together
+### 22 Dec, one session: every set together
 
 Wasmtime 52, median of 5 runs (seconds), load 2–4, all in one session. Ours is `OPTIMIZE=1`:
 Rattle's MIR passes, then our proved sinking and check passes, with promoted homes, f64 locals, the
 bound for checked multiplication by a constant and 6-parameter calls. "Verified" is the plain-Rattle
-set in `bench/verified/`, whose overflow freedom Rattle proves, built from the MIR its verdict wrote.
+set in `bench/verified/` (now `bench/NAME/`), whose overflow freedom Rattle proves, built from the MIR its verdict wrote.
 fib's Rust-dialect build is named `benchfib`, because `tests/wasm/fib.rt` takes the name `fib`.
 
 | bench | Rust release | Rust checked | ours (Rust dialect) | ours (verified) | Rattle x86-64 |
@@ -388,6 +445,6 @@ again, and timed in one run with sieve and mandel (`bench/times/valign.tsv`, loa
 1.383 verified, mandel 1.061 → 2.085). sieve's verified column now measures the checks. mandel's
 module is byte-identical to before (the optimizer had already inlined `escape`); it is slow because a
 `write` loop that `println!` inlines into `main` stops `main` from promoting any home, so its hot loop
-runs from the frame, while `bench/mandel.rt`'s `main` keeps its homes in f64 locals. MaybeNan's code is
-the same as `f64`'s. See `bench/verified/README.md`. Every program here prints the same in
+runs from the frame, while `bench/legacy/mandel.rt`'s `main` keeps its homes in f64 locals. MaybeNan's code is
+the same as `f64`'s. See `bench/README.md`. Every program here prints the same in
 x86-64, Node, Wasmtime, `workerd` and Chrome; Rattle's interpreter runs out of steps on all of them.

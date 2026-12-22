@@ -1,0 +1,307 @@
+-- Why `steps` never overflows: from any start in 1 .. 3,999,999, the trajectory reaches 1 within
+-- 600 · start steps, through values at most `top`, whose 3x + 1 fits in a u64. By induction on the start:
+-- `Table` computes that each such n falls below itself within 600 steps through such values, and the
+-- number that it falls to is covered already. `steps`' loop invariant is `Reach (2400000000 - count) x`.
+from RattleGenerated.Prelude use ThisTarget
+mod Collatz ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌, ◌^◌
+from Rattle.collatz.specs use Reach, col, desc, good, good-from, pick, top
+from Rattle.collatz.crate.needs use
+    steps-loop-x-init-goal, steps-loop-x-preserved-goal, steps-overflow_add-x-goal, steps-overflow_mul-x-goal
+from Rattle.collatz.crate.proofs.Table use
+    block0, block1, block2, block3, block4, block5, block6, block7, block8, block9,
+    block10, block11, block12, block13, block14, block15, block16, block17, block18, block19,
+    block20, block21, block22, block23, block24, block25, block26, block27, block28, block29,
+    block30, block31, block32, block33, block34, block35, block36, block37, block38, block39
+from native.Bool use all_below, leb, ltb, leb-eq-true_iff, ltb-eq-false_iff, ltb-eq-true_iff, of_all_below
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+lt_or_ge : (m n : ℕ) → (m < n) ⊎ (n ≤ m)
+lt_or_ge zero zero = inr omega
+lt_or_ge zero (suc _) = inl omega
+lt_or_ge (suc _) zero = inr omega
+lt_or_ge (suc m) (suc n) = elim (lt_or_ge m n) [ inl h ↦ inl (omega only h) | inr h ↦ inr (omega only h) ]
+
+reach-one : (f : ℕ) → Reach f 1
+unfolding Reach
+reach-one zero = refl
+reach-one (suc f) = inl refl
+
+-- More fuel does no harm.
+reach-mono : (f g x : ℕ) → f ≤ g → Reach f x → Reach g x
+unfolding Reach
+reach-mono zero g x h r = subst (Reach g) (sym r) (reach-one g)
+reach-mono (suc f) zero x h r = absurd (omega only h)
+reach-mono (suc f) (suc g) x h r =
+    let r' : (x ≡ 1) ⊎ ((x ≤ top) × Reach f (col (x % 2) x)) = r in
+    elim r' [
+      inl e ↦ inl e
+    | inr p ↦ inr (p.0, reach-mono f g (col (x % 2) x) (omega only h) p.1)
+    ]
+
+-- What Reach gives at an x other than 1: some fuel, x ≤ top, and Reach of the next value.
+fuel-of : (f x : ℕ) → ¬ (x ≡ 1) → Reach f x → 1 ≤ f
+unfolding Reach
+fuel-of zero x ne r = absurd (ne r)
+fuel-of (suc f) x ne r = omega
+
+top-of : (f x : ℕ) → ¬ (x ≡ 1) → Reach f x → x ≤ top
+unfolding Reach
+top-of zero x ne r = absurd (ne r)
+top-of (suc f) x ne r =
+    let r' : (x ≡ 1) ⊎ ((x ≤ top) × Reach f (col (x % 2) x)) = r in
+    elim r' [ inl e ↦ absurd (ne e) | inr p ↦ p.0 ]
+
+next-of : (f x : ℕ) → ¬ (x ≡ 1) → Reach f x → Reach (f - 1) (col (x % 2) x)
+unfolding Reach
+next-of zero x ne r = absurd (ne r)
+next-of (suc f) x ne r =
+    let r' : (x ≡ 1) ⊎ ((x ≤ top) × Reach f (col (x % 2) x)) = r in
+    let e : f ≡ suc f - 1 = omega in
+    elim r' [ inl e1 ↦ absurd (ne e1) | inr p ↦ subst (λ m. Reach m (col (x % 2) x)) e p.1 ]
+
+col-even : (x : ℕ) → x % 2 ≡ 0 → col (x % 2) x ≡ x / 2
+unfolding col
+col-even x e = ap (λ m. col m x) e
+
+col-odd : (x : ℕ) → ¬ (x % 2 ≡ 0) → col (x % 2) x ≡ 3 * x + 1
+unfolding col
+col-odd x ne = let e : x % 2 ≡ 1 = omega only (ne) in ap (λ m. col m x) e
+
+col-pos : (x : ℕ) → 2 ≤ x → 1 ≤ col (x % 2) x
+col-pos x hx = elim (lt_or_ge (x % 2) 1) [
+    inl h ↦ subst (λ v. 1 ≤ v) (sym (col-even x (omega only h))) (omega only hx)
+  | inr h ↦ subst (λ v. 1 ≤ v) (sym (col-odd x (λ e. omega only (e, h)))) omega
+  ]
+
+-- Every start from 1 up to m reaches 1 within 600 steps for each unit of the start.
+abbrev All : ℕ → Type 0
+All m = (y : ℕ) → 1 ≤ y → y < m → Reach (600 * y) y
+
+below : (n x : ℕ) → All n → 1 ≤ x → x < n → (f : ℕ) → Reach (f + 600 * (n - 1)) x
+below n x all h1 h2 f = reach-mono (600 * x) (f + 600 * (n - 1)) x (omega only (h2)) (all x h1 h2)
+
+pick-cases : (k : ℕ → Bool) (x : ℕ) (a b : Bool) → pick k x a b ≡ true
+    → (a ≡ true) ⊎ ((a ≡ false) × (b ≡ true) × (k (col (x % 2) x) ≡ true))
+unfolding pick
+pick-cases k x true b e = inl refl
+pick-cases k x false false e = absurd (grind_qf only (e))
+pick-cases k x false true e = inr (refl, refl, e)
+
+-- A trajectory that falls below n within f steps, given every start below n.
+desc-reach : (n : ℕ) → All n → 2 ≤ n → (f x : ℕ) → desc f n x ≡ true → 1 ≤ x → Reach (f + 600 * (n - 1)) x
+unfolding desc Reach
+desc-reach n all hn zero x d hx = below n x all hx ((ltb-eq-true_iff x n).0 d) zero
+desc-reach n all hn (suc f) x d hx = elim (pick-cases (desc f n) x (ltb x n) (leb x top) d) [
+    inl lt ↦ below n x all hx ((ltb-eq-true_iff x n).0 lt) (suc f)
+  | inr p ↦
+      let ge : n ≤ x = (ltb-eq-false_iff x n).0 p.0 in
+      let le : x ≤ top = (leb-eq-true_iff x top).0 p.1 in
+      let next : Reach (f + 600 * (n - 1)) (col (x % 2) x) =
+        desc-reach n all hn f (col (x % 2) x) p.2 (col-pos x (omega only (ge, hn))) in
+      let here : Reach (suc (f + 600 * (n - 1))) x = inr (le, next) in
+      let e : suc (f + 600 * (n - 1)) ≡ suc f + 600 * (n - 1) = omega in
+      subst (λ m. Reach m x) e here
+  ]
+
+here : (n : ℕ) → All n → good n ≡ true → 1 ≤ n → Reach (600 * n) n
+unfolding good good-from
+here n all g h = elim (lt_or_ge n 2) [
+    inl lt ↦
+      let e : n ≡ 1 = omega only (lt, h) in
+      subst (λ m. Reach (600 * m) m) (sym e) (reach-one 600)
+  | inr ge ↦
+      let f : ltb n 2 ≡ false = (ltb-eq-false_iff n 2).1 ge in
+      let d : desc 600 n n ≡ true = subst (λ b. good-from b n ≡ true) f g in
+      let e : 600 + 600 * (n - 1) ≡ 600 * n = omega only (ge) in
+      subst (λ m. Reach m n) e (desc-reach n all ge 600 n d h)
+  ]
+
+grow : (n : ℕ) → All n → good n ≡ true → All (n + 1)
+grow n all g y h1 h2 = elim (lt_or_ge y n) [
+    inl lt ↦ all y h1 lt
+  | inr ge ↦
+      let e : y ≡ n = omega only (ge, h2) in
+      subst (λ m. Reach (600 * m) m) (sym e) (here n all g (omega only (e, h1)))
+  ]
+
+fill : (a : ℕ) → All a → all_below 100000 (λ j. good (a + j)) ≡ true → (i : ℕ) → i ≤ 100000 → All (a + i)
+fill a all b zero h = let e : a ≡ a + 0 = omega in subst All e all
+fill a all b (suc i) h =
+    let g : good (a + i) ≡ true = of_all_below 100000 (λ j. good (a + j)) b i (omega only h) in
+    let e : a + i + 1 ≡ a + suc i = omega in
+    subst All e (grow (a + i) (fill a all b i (omega only h)) g)
+
+upto0 : All 0
+upto0 y h1 h2 = absurd (omega only (h2))
+
+upto1 : All 100000
+upto1 = fill 0 upto0 block0 100000 omega
+
+upto2 : All 200000
+upto2 = fill 100000 upto1 block1 100000 omega
+
+upto3 : All 300000
+upto3 = fill 200000 upto2 block2 100000 omega
+
+upto4 : All 400000
+upto4 = fill 300000 upto3 block3 100000 omega
+
+upto5 : All 500000
+upto5 = fill 400000 upto4 block4 100000 omega
+
+upto6 : All 600000
+upto6 = fill 500000 upto5 block5 100000 omega
+
+upto7 : All 700000
+upto7 = fill 600000 upto6 block6 100000 omega
+
+upto8 : All 800000
+upto8 = fill 700000 upto7 block7 100000 omega
+
+upto9 : All 900000
+upto9 = fill 800000 upto8 block8 100000 omega
+
+upto10 : All 1000000
+upto10 = fill 900000 upto9 block9 100000 omega
+
+upto11 : All 1100000
+upto11 = fill 1000000 upto10 block10 100000 omega
+
+upto12 : All 1200000
+upto12 = fill 1100000 upto11 block11 100000 omega
+
+upto13 : All 1300000
+upto13 = fill 1200000 upto12 block12 100000 omega
+
+upto14 : All 1400000
+upto14 = fill 1300000 upto13 block13 100000 omega
+
+upto15 : All 1500000
+upto15 = fill 1400000 upto14 block14 100000 omega
+
+upto16 : All 1600000
+upto16 = fill 1500000 upto15 block15 100000 omega
+
+upto17 : All 1700000
+upto17 = fill 1600000 upto16 block16 100000 omega
+
+upto18 : All 1800000
+upto18 = fill 1700000 upto17 block17 100000 omega
+
+upto19 : All 1900000
+upto19 = fill 1800000 upto18 block18 100000 omega
+
+upto20 : All 2000000
+upto20 = fill 1900000 upto19 block19 100000 omega
+
+upto21 : All 2100000
+upto21 = fill 2000000 upto20 block20 100000 omega
+
+upto22 : All 2200000
+upto22 = fill 2100000 upto21 block21 100000 omega
+
+upto23 : All 2300000
+upto23 = fill 2200000 upto22 block22 100000 omega
+
+upto24 : All 2400000
+upto24 = fill 2300000 upto23 block23 100000 omega
+
+upto25 : All 2500000
+upto25 = fill 2400000 upto24 block24 100000 omega
+
+upto26 : All 2600000
+upto26 = fill 2500000 upto25 block25 100000 omega
+
+upto27 : All 2700000
+upto27 = fill 2600000 upto26 block26 100000 omega
+
+upto28 : All 2800000
+upto28 = fill 2700000 upto27 block27 100000 omega
+
+upto29 : All 2900000
+upto29 = fill 2800000 upto28 block28 100000 omega
+
+upto30 : All 3000000
+upto30 = fill 2900000 upto29 block29 100000 omega
+
+upto31 : All 3100000
+upto31 = fill 3000000 upto30 block30 100000 omega
+
+upto32 : All 3200000
+upto32 = fill 3100000 upto31 block31 100000 omega
+
+upto33 : All 3300000
+upto33 = fill 3200000 upto32 block32 100000 omega
+
+upto34 : All 3400000
+upto34 = fill 3300000 upto33 block33 100000 omega
+
+upto35 : All 3500000
+upto35 = fill 3400000 upto34 block34 100000 omega
+
+upto36 : All 3600000
+upto36 = fill 3500000 upto35 block35 100000 omega
+
+upto37 : All 3700000
+upto37 = fill 3600000 upto36 block36 100000 omega
+
+upto38 : All 3800000
+upto38 = fill 3700000 upto37 block37 100000 omega
+
+upto39 : All 3900000
+upto39 = fill 3800000 upto38 block38 100000 omega
+
+upto40 : All 4000000
+upto40 = fill 3900000 upto39 block39 100000 omega
+
+reach-all : (n : ℕ) → 1 ≤ n → n < 4000000 → Reach (600 * n) n
+reach-all n h1 h2 = upto40 n h1 h2
+
+-- The goals of `steps`.
+
+pub steps-loop-x-init {𝓁} : steps-loop-x-init-goal {𝓁}
+steps-loop-x-init known =
+    let s = known.args.start in
+    let h1 : 1 ≤ s = omega only (known.requires) in
+    let h2 : s < 4000000 = omega only (known.requires) in
+    let r : Reach (2400000000 - 0) s =
+      reach-mono (600 * s) (2400000000 - 0) s (omega only (h2)) (reach-all s h1 h2) in
+    (r, omega)
+
+pub steps-overflow_mul-x {𝓁} : steps-overflow_mul-x-goal {𝓁}
+steps-overflow_mul-x known =
+    let c = known.loop-x.count in
+    let x = known.loop-x.x in
+    let inv : Reach (2400000000 - c) x × (c ≤ 2400000000) = known.loop-x.invariant in
+    let t : x ≤ 6148914691236517204 = top-of (2400000000 - c) x known.loop-x-test.is inv.0 in
+    let p : 2 ^ 64 ≡ 18446744073709551616 = refl in
+    omega only (t, p)
+
+pub steps-overflow_add-x {𝓁} : steps-overflow_add-x-goal {𝓁}
+steps-overflow_add-x known =
+    let c = known.loop-x.count in
+    let x = known.loop-x.x in
+    let inv : Reach (2400000000 - c) x × (c ≤ 2400000000) = known.loop-x.invariant in
+    let t : x ≤ 6148914691236517204 = top-of (2400000000 - c) x known.loop-x-test.is inv.0 in
+    let p : 2 ^ 64 ≡ 18446744073709551616 = refl in
+    omega only (t, p)
+
+pub steps-loop-x-preserved {𝓁} : steps-loop-x-preserved-goal {𝓁}
+steps-loop-x-preserved known =
+    let c = known.loop-x.count in
+    let x = known.loop-x.x in
+    let inv : Reach (2400000000 - c) x × (c ≤ 2400000000) = known.loop-x.invariant in
+    let ne = known.loop-x-test.is in
+    let one : 1 ≤ 2400000000 - c = fuel-of (2400000000 - c) x ne inv.0 in
+    let next : Reach (2400000000 - c - 1) (col (x % 2) x) = next-of (2400000000 - c) x ne inv.0 in
+    let ec : 2400000000 - c - 1 ≡ 2400000000 - known.count.result = omega only (known.count.is, one) in
+    let ex : col (x % 2) x ≡ known.if-x-eq0.x = elim known.if-x-eq0.branch [
+        inl way ↦ col-even x way.if-x-eq0.is ∙ sym way.x.is ∙ sym way.x-is
+      | inr way ↦ col-odd x way.if-x-eq0.is ∙ sym way.x.is ∙ sym way.x-is
+      ] in
+    let r : Reach (2400000000 - known.count.result) (col (x % 2) x) = subst (λ m. Reach m (col (x % 2) x)) ec next in
+    (subst (λ y. Reach (2400000000 - known.count.result) y) ex r, omega only (known.count.is, one))

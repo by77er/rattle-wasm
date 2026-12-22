@@ -1,5 +1,5 @@
 // Calls, and an exit with a status: naive recursive Fibonacci, exiting with fib(20) % 256 = 109.
-// Plain Rattle, with `fib` proved never to panic for n ≤ 90 (as in bench/verified/fib).
+// Plain Rattle, with `fib` proved never to panic for n ≤ 90 (as in bench/fib).
 #![targets("x86_64-linux")]
 
 #[never_panics]

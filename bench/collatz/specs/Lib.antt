@@ -1,0 +1,37 @@
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌
+from std.Bool use Bool, true, false
+from native.Bool use ltb, leb
+from std.Path use ◌≡◌
+from std.Logic use ◌⊎◌
+
+-- The largest value whose 3x + 1 fits in a u64.
+abbrev pub top : ℕ
+top = 6148914691236517204
+
+-- One Collatz step, given x % 2.
+unfoldable pub col : ℕ → ℕ → ℕ
+col zero x = x / 2
+col (suc _) x = 3 * x + 1
+
+-- Reach f x: within f steps, x's trajectory reaches 1, and every value before 1 is at most `top`.
+unfoldable pub Reach : ℕ → ℕ → Type 0
+Reach zero x = x ≡ 1
+Reach (suc f) x = (x ≡ 1) ⊎ ((x ≤ top) × Reach f (col (x % 2) x))
+
+-- A computed check: within f steps, x's trajectory falls below n, every value before that at most `top`.
+unfoldable pub pick : (ℕ → Bool) → ℕ → Bool → Bool → Bool
+pick _ _ true _ = true
+pick _ _ false false = false
+pick k x false true = k (col (x % 2) x)
+
+unfoldable pub desc : ℕ → ℕ → ℕ → Bool
+desc zero n x = ltb x n
+desc (suc f) n x = pick (desc f n) x (ltb x n) (leb x top)
+
+-- n falls below itself within 600 steps, or is 0 or 1.
+unfoldable pub good-from : Bool → ℕ → Bool
+good-from true _ = true
+good-from false n = desc 600 n n
+
+unfoldable pub good : ℕ → Bool
+good n = good-from (ltb n 2) n
