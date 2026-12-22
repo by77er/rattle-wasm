@@ -29,7 +29,8 @@ from RattleLanguage.MemoryOp use
     MemoryAnswer, MemoryOp, allocate_stack, expose, find_exposed, find_static, free_stack, free_thread_local, load,
     map_pages, store, unmap_pages
 from RattleLanguage.Target use Target
-from RattleMachine.World use plain_access
+from RattleMachine.World use World, perform_plain, plain_access, refusals
+from RattleDenotation.Platform use Event
 from RattleFunction.Proofs.Blocks use PointsInto
 from native.Bool use ltb
 from RattleLanguage.Bytes use end_of
@@ -416,3 +417,123 @@ changes _ (find_exposed _) _ memory after answer went = subst (Change memory _) 
 changes _ (find_static id) _ memory after answer went =
     let (_, _, last) = bind_done (required (find_block (holds_static id) 0 memory)) _ went in
     subst (Change memory _) (after_is last) unchanged
+
+-- ---- One thread's history
+
+pub record Good (memory : Memory) (history : History) : Type 0 where
+  -- Thread 0 has seen every access, so none races with it.
+  pub seen : (n : ℕ) → n < length history.accesses → history.views 0 n ≡ true
+  -- A location's latest message holds what memory holds there.
+  pub latest : (place : Location) (first : Message) (rest : List Message)
+      → history.messages place ≡ first ∷ rest
+      → (place.block < length memory)
+        × ((bytes : Bytes) → load_at memory place ≡ done bytes → first.bytes ≡ bytes)
+
+pub empty_good : (memory : Memory) → Good memory empty_history
+empty_good _ = record {
+  seen = λ n below. absurd (grind_qf only below);
+  latest = λ place first rest found. absurd (nil_not_cons found);
+}
+
+-- The history after thread 0's access.
+abbrev pub recorded : Access → History → History
+recorded new history =
+    learn 0 (eqb (length history.accesses)) (record history {
+      accesses = history.accesses ++ [ new ];
+      messages =
+          λ other. cond (new.writes && collide other new.location) [] (history.messages other);
+    })
+
+pub records : {memory : Memory} {history : History} (new : Access)
+    → Good memory history → record_access 0 new history ≡ done (recorded new history)
+records {history = history} new good =
+    let sees : sees_conflicts (history.views 0) new 0 history.accesses ≡ true =
+      (sees_conflicts_iff (history.views 0) new 0 history.accesses).1 λ i old found _.
+        let same : 0 + i ≡ i = omega in
+        ap (history.views 0) same ∙ good.seen i (index_in_bounds history.accesses i old found) in
+    rw (sees) refl
+
+pub recorded_good : {before after : Memory} {history : History} (new : Access)
+    → Good before history → Keeps before after (cleared (some new)) → Good after (recorded new history)
+recorded_good {history = history} new good keeps = record {
+  seen = λ n below.
+      let grown = length_snoc history.accesses new in
+      by_equality n (length history.accesses)
+        (λ same. grind_qf only same)
+        (λ other.
+          let earlier : n < length history.accesses = omega only (below, grown, other) in
+          grind_qf only (good.seen n earlier));
+  latest = λ place first rest found.
+      by_test (cleared (some new) place)
+        (λ yes. absurd (nil_not_cons (rw (yes) at found)))
+        (λ no.
+          let (below, agrees) = good.latest place first rest (rw (no) at found) in
+          (omega only (below, keeps.longer),
+            λ bytes loaded. agrees bytes (keeps.loads place bytes below no loaded)));
+}
+
+-- A change that clears nothing keeps the history good.
+pub kept_good : {before after : Memory} {history : History}
+    → Good before history → Keeps before after (cleared none) → Good after history
+kept_good good keeps = record {
+  seen = good.seen;
+  latest = λ place first rest found.
+      let (below, agrees) = good.latest place first rest found in
+      (omega only (below, keeps.longer),
+        λ bytes loaded. agrees bytes (keeps.loads place bytes below refl loaded));
+}
+
+-- Thread 0 may learn more, and the other views may change.
+pub viewed_good : {memory : Memory} {history : History} (after : History)
+    → Good memory history
+    → ((n : ℕ) → history.views 0 n ≡ true → after.views 0 n ≡ true)
+    → after.accesses ≡ history.accesses
+    → after.messages ≡ history.messages
+    → Good memory after
+viewed_good after good grows same_accesses same_messages = record {
+  seen = λ n below. grows n (good.seen n (rw (same_accesses) at below));
+  latest = λ place first rest found.
+      good.latest place first rest (sym (ap (λ m. m place) same_messages) ∙ found);
+}
+
+pub learned_good : {memory : Memory} {history : History} (view : View)
+    → Good memory history → Good memory (learn 0 view history)
+learned_good view good = viewed_good _ good (λ n seen. grind_qf only seen) refl refl
+
+-- ---- Plain accesses
+
+-- The world of one thread, which sleeps nowhere.
+abbrev pub world_of : Memory → History → List Event → World
+world_of memory history trace =
+    record { memory = memory; history = history; sleepers = []; trace = trace }
+
+pub plain_done : (target : Target) (o : MemoryOp) (choice : MemoryChoice o) {memory after : Memory}
+    {history : History} (trace : List Event) {answer : MemoryAnswer o}
+    → Good memory history
+    → perform_memory target o choice memory ≡ done (answer, after)
+    → (later : History) × Good after later
+      × (perform_plain target 0 o choice (world_of memory history trace)
+        ≡ done (answer, world_of after later (refusals o answer trace)))
+plain_done target o choice {memory} {after} {history} trace {answer} good went =
+    by_access (plain_access o answer) refl
+  where
+    keeps : Keeps memory after (cleared (plain_access o answer))
+    keeps = change_keeps (changes target o choice memory after answer went)
+
+    by_access : (found : Option Access) → plain_access o answer ≡ found
+        → (later : History) × Good after later
+          × (perform_plain target 0 o choice (world_of memory history trace)
+            ≡ done (answer, world_of after later (refusals o answer trace)))
+    by_access (some new) is =
+        (recorded new history,
+          recorded_good new good (subst (λ f. Keeps memory after (cleared f)) is keeps),
+          rw (went, is, records new good) refl)
+    by_access none is =
+        (history, kept_good good (subst (λ f. Keeps memory after (cleared f)) is keeps),
+          rw (went, is) refl)
+
+pub plain_undefined : (target : Target) (o : MemoryOp) (choice : MemoryChoice o) {memory : Memory}
+    (history : History) (trace : List Event)
+    → perform_memory target o choice memory ≡ undefined
+    → perform_plain target 0 o choice (world_of memory history trace) ≡ undefined
+plain_undefined _ _ _ _ _ went = rw (went) refl
