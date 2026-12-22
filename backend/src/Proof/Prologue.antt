@@ -209,6 +209,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
             bytes = after (the_frame this) receive op2.bytes;
             well_formed = formed3;
             frame = frame3;
+            seen = touched;
             shows = reshow h wasm (the_frame this) this.fits (rights_in this hp) helps did.shows;
             room = did.room;
           };

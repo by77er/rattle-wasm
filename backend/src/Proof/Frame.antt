@@ -164,12 +164,15 @@ mod _ (this : Activation) where
 
   -- A WebAssembly state stands for MIR's memory and locals: some bytes hold the frame, and the state
   -- shows them, with room for the temporaries from `t` on. Its memory and bytes are well formed, as
-  -- Rattle's machine has it. `touched` is MIR's history of accesses.
+  -- Rattle's machine has it. `seen` is MIR's history of accesses since it last synchronized, which
+  -- each load and store adds to. (The parameter `touched` is where a body started; it says nothing
+  -- of the state.)
   pub record Stands (scope : Scope) (touched : List History.Access) (t : ℕ)
       (memory : Memory) (locals : Locals) (s : State) : Type 0 where
     pub bytes : ℕ → ℕ
     pub well_formed : IsWellFormed this.setting memory bytes
     pub frame : IsFrame scope locals memory bytes
+    pub seen : List History.Access
     pub shows :
-        Shows (scene_of (record { memory = memory; touched = touched }) bytes well_formed.has_bytes) s
+        Shows (scene_of (record { memory = memory; touched = seen }) bytes well_formed.has_bytes) s
     pub room : Room t s

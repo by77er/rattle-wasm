@@ -186,6 +186,7 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (scope : Scope this) (touch
                   | inr scratch ↦ inr (is_unreachable st.frame.is_laid_out st.well_formed a (inr scratch))
                 ];
           frame = with_scratch st.frame st.well_formed new changes;
+          seen = touched;
           shows = reshow h wasm (the_frame this) this.fits rights helps did.shows;
           room = did.room;
         };
@@ -447,6 +448,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
               | inr scratch ↦ inr (is_unreachable st.frame.is_laid_out st.well_formed a (inr scratch))
             ];
         frame = laid_ok.frame;
+        seen = touched;
         shows = reshow h wasm (the_frame this) this.fits rights helps did.shows;
         room = did.room;
       } in

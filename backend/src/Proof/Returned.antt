@@ -314,6 +314,7 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (scope : Scope this) (touch
                 bytes = exit.bytes;
                 well_formed = exit.well_formed;
                 frame = with_value frame1 exit.well_formed target value exit.bytes has λ _. inl refl;
+                seen = touched;
                 shows = shows_back;
                 room = record { apart = c.st.room.apart; fits = c.st.room.fits };
               })
@@ -370,6 +371,7 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (scope : Scope this) (touch
                 bytes = new;
                 well_formed = stays_well_formed new exit.well_formed are_new private_changes;
                 frame = with_value frame1 exit.well_formed target value new has changes;
+                seen = touched;
                 shows = record {
                   pointer = shows1.pointer;
                   small = shows1.small;
@@ -406,6 +408,7 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (scope : Scope this) (touch
                 well_formed = exit.well_formed;
                 frame = with_result c.st.frame target value later exit.bytes has grows_back in_frame_back
                     λ a own apart. own_back a own (grind_qf only (is, apart, type_sized));
+                seen = touched;
                 shows = shows_back;
                 room = record { apart = c.st.room.apart; fits = c.st.room.fits };
               })

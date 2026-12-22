@@ -91,6 +91,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
                 bytes = after (the_frame this) c st.bytes;
                 well_formed = owed.well_formed;
                 frame = owed.gives;
+                seen = touched;
                 shows = reshow h wasm (the_frame this) this.fits rights helps did.shows;
                 room = did.room;
               })
