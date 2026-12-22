@@ -20,7 +20,7 @@ from RattleIntegers.Integer use modulo, ℤ
 from RattleLanguage.Bytes use in_range, range
 from RattleLanguage.Options use all, traverse
 from RattleLanguage.Target use signed_word, x86_64
-from RattleLanguage.Value use Value, bool, byte, fits, int, ptr
+from RattleLanguage.Value use Value, bool, byte, fits, int, ptr, to_bits
 from RattleMemory.Memory use Memory, has_address
 from RattleMemory.Result use done
 from Wasm.Interpreter use Host, Reply
@@ -40,10 +40,11 @@ from std.Path use ◌≡◌
 
 -- ---- Words
 
--- The word that the code passes for a scalar operand.
+-- The word that the code passes for a scalar operand: its bits, widened with zeros, as Rattle's
+-- x86-64 backend passes a system call's words (`WasmBackend.Bodies.call_modulus`).
 abbrev pub word_of : Value → Option ℕ
 word_of (bool b) = some (cond b 1 0)
-word_of (int _ n) = some (modulo n (2 ^ 64))
+word_of (int ty n) = some (to_bits ty n)
 word_of (ptr pointer) = some (pointer.address % 2 ^ 64)
 word_of _ = none
 
