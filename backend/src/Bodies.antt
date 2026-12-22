@@ -580,31 +580,66 @@ unfoldable mutual
   loops_arms (otherwise body) = loops_body body
   loops_arms (arm _ body rest) = loops_body body || loops_arms rest
 
--- Whether a body makes, in a loop, a call that is not on its way to a trap (`inside` says whether
--- the body is in a loop).
+-- Whether the statement's code keeps the promoted homes in their locals, rather than putting them
+-- back in the frame around it (`around`), as a call does. Control statements are taken as such.
+abbrev pub is_direct : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → Statement → Bool
+is_direct _ _ _ _ _ (call _ _ _) = false
+is_direct _ _ _ _ _ (with_storage _ _ _) = true
+is_direct _ _ _ _ _ (with_witness _ _ _ _ _) = true
+is_direct _ _ _ _ _ (Statement.cond _ _ _) = true
+is_direct _ _ _ _ _ (switch _ _) = true
+is_direct _ _ _ _ _ (block _) = true
+is_direct _ _ _ _ _ (loop _) = true
+is_direct _ _ _ _ _ (exit _) = true
+is_direct _ _ _ _ _ (return _) = true
+is_direct _ _ _ _ _ (label _) = true
+is_direct _ _ _ _ _ (abort _) = true
+is_direct _ _ _ _ _ unreachable = true
+is_direct frame _ context plan temporary statement =
+    is_some (Simple.simple context plan frame.places statement >>= command_code frame temporary)
+
+-- Whether a body has, in a loop, a statement that is not direct and not on its way to a trap
+-- (`inside` says whether the body is in a loop).
 unfoldable mutual
-  pub hot_body : (inside : Bool) → Body → Bool
-  hot_body _ skip = false
-  hot_body inside (then_body (call _ _ _) rest) = (inside && not (is_cold rest)) || hot_body inside rest
-  hot_body inside (then_body first rest) = hot_statement inside first || hot_body inside rest
+  pub costly_body : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (inside : Bool) → Body → Bool
+  costly_body _ _ _ _ _ _ skip = false
+  costly_body frame stack_limit context plan temporary inside (then_body first rest) =
+      costly_statement frame stack_limit context plan temporary inside first rest
+      || costly_body frame stack_limit context plan temporary inside rest
 
-  pub hot_statement : (inside : Bool) → Statement → Bool
-  hot_statement inside (with_storage _ _ body) = hot_body inside body
-  hot_statement inside (Statement.cond _ on_true on_false) = hot_body inside on_true || hot_body inside on_false
-  hot_statement inside (switch _ arms) = hot_arms inside arms
-  hot_statement inside (block body) = hot_body inside body
-  hot_statement _ (loop body) = hot_body true body
-  hot_statement _ _ = false
+  pub costly_statement : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (inside : Bool)
+      → Statement → (rest : Body) → Bool
+  costly_statement frame stack_limit context plan temporary inside (with_storage _ _ body) _ =
+      costly_body frame stack_limit context plan temporary inside body
+  costly_statement frame stack_limit context plan temporary inside (Statement.cond _ on_true on_false) _ =
+      costly_body frame stack_limit context plan temporary inside on_true
+      || costly_body frame stack_limit context plan temporary inside on_false
+  costly_statement frame stack_limit context plan temporary inside (switch _ arms) _ =
+      costly_arms frame stack_limit context plan temporary inside arms
+  costly_statement frame stack_limit context plan temporary inside (block body) _ =
+      costly_body frame stack_limit context plan temporary inside body
+  costly_statement frame stack_limit context plan temporary _ (loop body) _ =
+      costly_body frame stack_limit context plan temporary true body
+  costly_statement frame stack_limit context plan temporary inside statement rest =
+      inside && not (is_cold rest) && not (is_direct frame stack_limit context plan temporary statement)
 
-  pub hot_arms : (inside : Bool) → Arms → Bool
-  hot_arms inside (otherwise body) = hot_body inside body
-  hot_arms inside (arm _ body rest) = hot_body inside body || hot_arms inside rest
+  pub costly_arms : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (inside : Bool) → Arms → Bool
+  costly_arms frame stack_limit context plan temporary inside (otherwise body) =
+      costly_body frame stack_limit context plan temporary inside body
+  costly_arms frame stack_limit context plan temporary inside (arm _ body rest) =
+      costly_body frame stack_limit context plan temporary inside body
+      || costly_arms frame stack_limit context plan temporary inside rest
 
--- Each call costs a store and a load of every promoted home, and the homes pay for themselves in
--- loops: so the homes stay in the frame unless the body has loops and none makes such a call. (A
--- choice of the compiler: the code is proved whichever it makes.)
-abbrev pub is_hot : Body → Bool
-is_hot body = not (loops_body body) || hot_body false body
+-- Each statement that is not direct costs a store and a load of every promoted home, and the homes
+-- pay for themselves in loops: so the homes stay in the frame unless the body has loops and every
+-- statement in them is direct or on its way to a trap. (A choice of the compiler: the code is
+-- proved whichever it makes.)
+abbrev pub is_hot : Frame → (stack_limit : ℕ) → Context → Plan → (count locals : ℕ) → Body → Bool
+is_hot frame stack_limit context plan count locals body =
+    let found = candidates plan.home (first_temporary count) 0 locals [] in
+    not (loops_body body)
+    || costly_body (record frame { promoted = found }) stack_limit context plan
+      (first_temporary count + length found) false body
 
 -- The homes that a function's body keeps in locals, from its first own local on (its temporaries
 -- come after them); none, unless they are apart and in the frame, or if the body has hot calls.
@@ -636,7 +671,7 @@ compiled_in frame stack_limit declarations context f = do
     let count = length f.parameters
     let base = first_temporary count
     chosen ← body_for frame stack_limit context plan base result f.body
-      (promoted_for plan count (length (local_types f)) (is_hot f.body))
+      (promoted_for plan count (length (local_types f)) (is_hot frame stack_limit context plan count (length (local_types f)) f.body))
     enter ← prologue frame stack_limit context plan (base + length chosen.0) count
     some (record {
       type = function_type count;

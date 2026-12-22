@@ -400,7 +400,8 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
         let is_fw = some-injective _ _ r6 in
         let facts =
           chosen_facts context plan (first_temporary (length mf.parameters)) result mf.body _ chosen
-            (promoted_ok plan (length mf.parameters) (length (local_types mf)) (B.is_hot mf.body)) is_chosen in
+            (promoted_ok plan (length mf.parameters) (length (local_types mf))
+              (B.is_hot cf stack_limit context plan (length mf.parameters) (length (local_types mf)) mf.body)) is_chosen in
         record {
           result = result;
           has_result = has_result;
