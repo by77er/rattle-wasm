@@ -127,14 +127,14 @@ any_set test (first ∷ rest) zero old new found same =
 any_set test (first ∷ rest) (suc index) old new found same =
     ap (λ b. test first || b) (any_set test rest index old new found same)
 
-set_same : {A : Type 0} (list : List A) (index : ℕ) (old new : A)
+pub set_same : {A : Type 0} (list : List A) (index : ℕ) (old new : A)
     → get_elem? list index ≡ some old
     → get_elem? (set list index new) index ≡ some new
 set_same [] _ old _ found = absurd (none-ne-some old found)
 set_same (_ ∷ _) zero _ _ _ = refl
 set_same (_ ∷ rest) (suc index) old new found = set_same rest index old new found
 
-set_other : {A : Type 0} (list : List A) (index other : ℕ) (new : A)
+pub set_other : {A : Type 0} (list : List A) (index other : ℕ) (new : A)
     → ¬ (other ≡ index)
     → get_elem? (set list index new) other ≡ get_elem? list other
 set_other [] _ _ _ _ = refl

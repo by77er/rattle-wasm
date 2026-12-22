@@ -7,7 +7,7 @@
 -- the entry's registers gave there is a field here. Temporaries are WebAssembly locals, so no bytes of
 -- the frame are scratch.
 
-from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌, ◌+◌, ◌^◌
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌, ◌+◌, ◌^◌, ◌%◌
 from Rattle.assembler.specs.Machine use load
 from Rattle.x64_refinement.specs.Convention use Holds, bytes_from
 from RattleDenotation.Context use Context, concrete, has_type
@@ -75,6 +75,8 @@ pub record Activation : Type 1 where
   -- The frame is below the caller's, and above the stack's start.
   pub has_room : setting.stack.start + plan.size ≤ pointer
   pub is_below : pointer + 16 ≤ start.top
+  -- Frames are 16-byte aligned, as on x86-64.
+  pub is_aligned : pointer % 16 ≡ 0
   pub is_inside : start.top ≤ end_of setting.stack
   -- WebAssembly's memory is under 4 GiB, and the stack is in it.
   pub stack_low : end_of setting.stack < 2 ^ 32

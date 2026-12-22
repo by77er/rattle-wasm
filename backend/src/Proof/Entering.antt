@@ -233,6 +233,7 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ) where
       };
       has_room = has_room;
       is_below = omega only entry.has_top;
+      is_aligned = entry.is_aligned;
       is_inside = entry.is_inside;
       stack_low = planned.stack_low;
       image_not_null = planned.image_not_null;

@@ -259,6 +259,7 @@ mod _ (this : Activation) (scope : Scope this) (touched : List History.Access) (
         words = words;
         same_count = count ∙ passed_count this values passed are_passed;
         are_words = (omega only (high.1), omega only (high.1));
+        is_aligned = omega only (this.is_aligned, this.is_planned.is_ordered);
         has_params = refl;
         has_top = refl;
         is_inside = omega only (is_low, order.has_return, order.is_inside);

@@ -37,6 +37,8 @@ pub mod Direct
 pub mod Claims
 pub mod Aggregates
 pub mod Scalars
+pub mod Stack
+pub mod Storage
 pub mod Memory
 pub mod Located
 pub mod Stores

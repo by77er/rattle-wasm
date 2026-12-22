@@ -4,6 +4,8 @@
 -- room for the frame. A compiled one runs its prologue (`Prologue`), its body (`Structure`), and
 -- hands back what MIR's call returns (`Returning`), or traps where MIR faults or aborts.
 
+from WasmBackend.Proof.Storage use storage_ok
+from WasmBackend.Proof.Simple use Apart, simple_is_done
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Operations use Call, Invocation, Op, for_frame, for_tables, reserve
 from RattleDenotation.Denotation use
@@ -239,6 +241,8 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
     (places_fit : (item : RattleMini.Item.Item) (offset : ℕ) → places item ≡ some offset
         → offset < 2 ^ 31 × image + offset + 8 < 2 ^ 32)
     (is_for_x86 : setting.program.declarations.target ≡ RattleLanguage.Target.x86_64)
+    -- MIR's memory model is the one for the program's target.
+    (target_is : target ≡ RattleLanguage.Target.x86_64)
     (touched : List History.Access) where
   abbrev pub cf : CodeFrame
   cf = record { places = places; image = image; thread = thread }
@@ -256,22 +260,15 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
   abbrev pub answers : ℕ → WasmBackend.Proof.Reaches.Answers
   answers depth = answers_at target enter_of depth
 
-  -- What is still proved apart, for a function's frame: the data statements.
+  -- What is still proved apart, for a function's frame: some data statements.
   pub record Rest (this : Activation) (t : ℕ) (depth : ℕ) (result : Concrete) : Type 1 where
-    pub simple_done : (scope : Scope this) (statement : Statement) (command : Command)
-        → simple this.context this.plan this.places statement ≡ some command
-        → IsDoneBy target this scope
-            (λ locals. Den.run_statement this.context (local_types this.f) statement locals) command
+    -- The rvalues and simple statements not proved yet (`Simple.Apart`).
+    pub apart : (scope : Scope this) → Apart target this scope
     pub specials : (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (rvalue : Rvalue) (code : Code)
         → B.special (code_frame (the_frame this)) stack_limit this.context this.plan t to rvalue ≡ some code
         → Follows h wasm target (answers (suc depth)) (Stands this scope touched t) (Gives this result scope)
             (suc depth) labels
             (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
-    pub storage : (pointer : ℕ) (ty : Ty) (body : Body)
-        → ProvesBody h wasm target (answers (suc depth)) this touched t (Gives this result) (suc depth)
-            stack_limit result body
-        → Proves h wasm target (answers (suc depth)) this touched t (Gives this result) (suc depth)
-            stack_limit result (with_storage pointer ty body)
 
   mod _ (rest : (this : Activation) (t depth : ℕ) (result : Concrete) → Rest this t depth result)
       -- What the link step gives: each function's code at its item's place.
@@ -516,7 +513,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
                   prev x f i memory' store' params' g is_for entry' (omega only lt) in
               let leaves : Leaves h wasm target (answers (suc depth)) this touched t (Gives this c.result)
                   (suc depth) stack_limit c.result = record {
-                simple_done = (rest this t depth c.result).simple_done;
+                simple_done = λ scope. simple_is_done target this scope ((rest this t depth c.result).apart scope);
                 specials = (rest this t depth c.result).specials;
                 calls = calls_ok h wasm target (answers (suc depth)) this touched t helps (Gives this c.result)
                     (suc depth) stack_limit c.result IsFor
@@ -526,7 +523,9 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
                     callees;
                 returns = returns_ok h wasm target (answers (suc depth)) this touched t helps (suc depth)
                     stack_limit c.result same_result;
-                storage = (rest this t depth c.result).storage;
+                storage = λ pointer ty body.
+                    storage_ok h wasm target (answers (suc depth)) this touched t helps (suc depth)
+                      stack_limit c.result target_is pointer ty body;
                 ends = stops;
               } in
               from_after has_room

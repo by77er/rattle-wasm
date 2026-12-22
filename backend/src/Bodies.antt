@@ -284,7 +284,9 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       align ← alignment context.declarations own
       let at = storage_at context top bytes align
       _ ← only_if (leb at.0 plan.limit && ltb 0 align) tt
-      code ← command_code frame temporary (store Bits64 (below home.depth) at.1)
+      -- For the pointer's home, `set` is a 64-bit store.
+      command ← set (object (below home.depth) home.type) (of_word at.1)
+      code ← command_code frame temporary command
       some (code, at.0)
 
     abbrev pub simply : Statement → Option Code

@@ -8,7 +8,7 @@
 -- caller's. The callee keeps the caller's private bytes as RattleFunction's frames say
 -- (`MayBecome`, `Start`).
 
-from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌, ◌%◌
 from Rattle.assembler.specs.Machine use load
 from Rattle.x64_refinement.specs.Convention use Holds, bytes_from, padded, type_of, type_size, word_bytes
 from RattleDenotation.Operations use Invocation
@@ -92,6 +92,7 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) where
     pub words : List ℕ  -- one for each argument
     pub same_count : length words ≡ length (arguments_of i)
     pub are_words : (pointer < 2 ^ 47) × (result < 2 ^ 64)
+    pub is_aligned : pointer % 16 ≡ 0
     pub has_params : params ≡ i64_of pointer ∷ i64_of result ∷ map i64_of (take 6 (words ++ replicate 6 0))
     pub has_top : start.top ≡ pointer + 16 + 8 * (length words - 6)
     pub is_inside : start.top ≤ end_of setting.stack
