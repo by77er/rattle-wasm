@@ -78,7 +78,7 @@ pub mod PlatformRequests
 pub mod PlatformSolo
 pub mod PlatformTrace
 pub mod PlatformSafety
+pub mod PlatformLoader
 pub mod PlatformClaim
 pub mod Whole
 pub mod Theorem
-pub mod PlatformLoader

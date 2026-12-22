@@ -38,7 +38,6 @@ from WasmBackend.Loading use AreIndices, index_of, insert, no_inputs
 from Wasm.Interpreter use Host
 from Wasm.Syntax use Module
 from WasmBackend.Program use Layout, module_of
-from WasmBackend.Proof.Entering use Stops
 use WasmBackend.Proof.Theorem as T
 from native.Bool use eqb
 from std.Bool use Bool, false, true
@@ -150,9 +149,9 @@ mod _ (limits : CompilationConfig) (crates : List CrateCode) (it : Indices) (mai
 mod _ (limits : CompilationConfig) (crates : List CrateCode) (it : Indices) (main : FunctionId)
     (layout : Layout) (m : Module)
     (is_module : module_of (source_of limits it main) layout ≡ some m)
-    (h : Host) (stops : Stops h m) where
+    (h : Host) where
   abbrev pub setting_here : Setting
-  setting_here = T.setting (source_of limits it main) layout m is_module h stops refl
+  setting_here = T.setting (source_of limits it main) layout m is_module h refl
 
   -- The theorem's setting has the program that the backend compiles.
   pub setting_program : setting_here.program ≡ mir limits crates it main layout.statics
@@ -168,9 +167,9 @@ mod _ (limits : CompilationConfig) (crates : List CrateCode) (it : Indices) (mai
       → StartsWith linux_loader (link x86_64 limits linux_calls crates) main no_inputs
   starts_here are =
       starts_loaded limits crates it main layout.statics are
-        (T.launch (source_of limits it main) layout m is_module h stops refl).placement
-        (T.launch (source_of limits it main) layout m is_module h stops refl).memory
-        (T.starts (source_of limits it main) layout m is_module h stops refl)
+        (T.launch (source_of limits it main) layout m is_module h refl).placement
+        (T.launch (source_of limits it main) layout m is_module h refl).memory
+        (T.starts (source_of limits it main) layout m is_module h refl)
 
   -- The claim's `IsCorrect`, of the theorem's program.
   pub correct_setting {κ μ} : {claim : Inputs → Claim {κ, μ}}
@@ -179,6 +178,6 @@ mod _ (limits : CompilationConfig) (crates : List CrateCode) (it : Indices) (mai
       → IsCorrect setting_here.program main (claim no_inputs)
   correct_setting are verified =
       correct_here limits crates it main layout.statics are verified
-        (T.launch (source_of limits it main) layout m is_module h stops refl).placement
-        (T.launch (source_of limits it main) layout m is_module h stops refl).memory
-        (T.starts (source_of limits it main) layout m is_module h stops refl)
+        (T.launch (source_of limits it main) layout m is_module h refl).placement
+        (T.launch (source_of limits it main) layout m is_module h refl).memory
+        (T.starts (source_of limits it main) layout m is_module h refl)
