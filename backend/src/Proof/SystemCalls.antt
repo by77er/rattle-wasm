@@ -29,7 +29,14 @@ from RattleLanguage.Layout.Scalars use is_byte
 from RattleLanguage.Value use BlockId, Byte, Pointer, byte, no_provenance, uninit
 from RattleLanguage.Options use all, any
 from RattleMemory.Memory use Block, access, has_address, load_bytes, store_bytes
-from RattleMemory.Result use Result, done, impossible, undefined
+from RattleMemory.Result use Result, assume, done, impossible, undefined
+from RattleMemory.Result use ◌>>=◌ as ◌>>=ʳ◌
+from RattleMemory.Result use ◌>>◌ as ◌>>ʳ◌
+from RattleMemory.Memory use perform_memory
+from RattleLanguage.MemoryOp use store
+from WasmBackend.Proof.Alone use fill_alone
+from native.Bool use eqb, leb
+from std.Path use fun_ext
 from RattleFunction.Proofs.Blocks use PointsInto
 from RattleDenotation.Platform use Buffer
 from WasmBackend.Proof.Host use written_in
@@ -385,6 +392,20 @@ arguments_count number words =
     ∙ omega only (length-replicate {A = ℕ} 6 0)
 
 -- ## What a reply writes
+
+done_injective : {A : Type 0} {a b : A} → done a ≡ done b → a ≡ b
+done_injective {a = a} same = ap (λ (r : Result _). elim r [ done x ↦ x | _ ↦ a ]) same
+
+done_bind : {A B : Type 0} (r : Result A) (f : A → Result B) {b : B}
+    → (r >>=ʳ f) ≡ done b → (a : A) × (r ≡ done a) × (f a ≡ done b)
+done_bind (done a) _ is = (a, refl, is)
+done_bind undefined _ never = absurd (cc only never)
+done_bind impossible _ never = absurd (cc only never)
+
+assumed_done : {B : Type 0} (test : Bool) (r : Result B) {b : B}
+    → (assume test >>ʳ r) ≡ done b → (test ≡ true) × (r ≡ done b)
+assumed_done true _ is = (refl, is)
+assumed_done false _ never = absurd (cc only never)
 --
 -- MIR's fill (`Alone.fill_alone`) stores each received list at the start of its buffer, in a block
 -- that it may write; the host writes the same bytes (`Host.written_in`). Only blocks' contents
@@ -474,7 +495,7 @@ mod _ (this : Activation) (before : Memory) (old : ℕ → ℕ) where
     pub exposed_are_real : ExposedAreReal m
     pub locals_ready : Ready this.setting this.image this.places m b
 
-  mod _ {m m' : Memory} {b : ℕ → ℕ} (filled : Filled m b) (pointer : Pointer) (size : ℕ)
+  mod _ {m : Memory} {b : ℕ → ℕ} (filled : Filled m b) (pointer : Pointer) (size : ℕ)
       (new : List ℕ) (loaded : Bytes) (id : BlockId) (block : Block)
       (positive : 0 < size)
       (short : length new ≤ size)
@@ -637,3 +658,40 @@ mod _ (this : Activation) (before : Memory) (old : ℕ → ℕ) where
       exposed_are_real = exposed;
       locals_ready = ready;
     }
+
+  -- Every buffer, written in order.
+  pub fills : (buffers : List Buffer) (received : List (List ℕ)) {m m' : Memory} {b : ℕ → ℕ}
+      → Filled m b
+      → fill_alone x86_64 buffers received m ≡ done m'
+      → Filled m' (written_in b buffers received)
+  fills [] received {m} {m'} {b} filled is =
+      let (_, same) = assumed_done (eqb (length received) 0) (done m) is in
+      subst (λ it. Filled it b) (done_injective same) filled
+  fills (buffer ∷ rest) received {m} {m'} {b} filled is =
+      let new = get_or received 0 [] in
+      let bytes = map (λ n. byte n no_provenance) new in
+      let (passes, rest1) = assumed_done (leb (length bytes) buffer.size && all is_byte bytes) _ is in
+      let (loaded, loads, rest2) = done_bind (load_bytes m buffer.start buffer.size 1) _ rest1 in
+      let written = overwrite (range 0 (length bytes)) (from_list bytes) loaded in
+      let (stored, does, rest3) =
+        done_bind (perform_memory x86_64 (store buffer.start buffer.size 1 written) tt m) _ rest2 in
+      let (changed, stores, pair_is) = done_bind (store_bytes m buffer.start buffer.size 1 written) _ does in
+      let same_changed : changed ≡ stored.1 = ap (λ (p : Unit {0} × Memory). p.1) (done_injective pair_is) in
+      let short : length new ≤ buffer.size = grind_qf only (passes, length-map new (λ n. byte n no_provenance)) in
+      let next : (it : Memory) → Filled it (put b buffer.start.address new) → it ≡ changed
+            → Filled m' (written_in b (buffer ∷ rest) received) =
+        λ it filled' same. fills rest (drop 1 received) (subst (λ x. Filled x (put b buffer.start.address new)) (same ∙ same_changed) filled') rest3 in
+      by_test (eqb buffer.size 0)
+        (λ empty.
+          let aligned : buffer.start.address % 1 ≡ 0 = omega in
+          let kept : m ≡ changed = done_injective (rw (empty, aligned) at stores) in
+          let no_change : put b buffer.start.address new ≡ b =
+            fun_ext λ a. grind_qf only (empty, short) in
+          next m (subst (λ f. Filled m f) (sym no_change) filled) kept)
+        λ not_empty.
+          let (id, block, points, writable, is_set) =
+            store_is_writable m buffer.start buffer.size 1 written changed (grind_qf only not_empty) stores in
+          next (set m id _)
+            (filled_step filled buffer.start buffer.size new loaded id block (grind_qf only not_empty) short
+              (numbers_are_bytes new (grind_qf only passes)) loads points writable)
+            is_set
