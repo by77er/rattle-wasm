@@ -53,5 +53,6 @@ pub mod Starting
 pub mod Emitted
 pub mod Launching
 pub mod Held
+pub mod FloatOps
 pub mod Whole
 pub mod Theorem
