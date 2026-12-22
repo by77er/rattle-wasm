@@ -30,7 +30,7 @@ from Wasm.Numbers use zero_of
 from WasmCompiler.Straight use straight
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, done, function_in, i64_of, own, ◌then◌, ◌⨾◌
-from WasmBackend.Bodies use calls_system, first_own, host_index, name_number
+from WasmBackend.Bodies use calls_system, first_own, host_index, exit_number
 from WasmBackend.Program use
     Layout, Tree, entry, first_frame, frame_for, image, laid, leaf, module_of, numbered, places_in,
     stack_bottom, stack_size
@@ -60,7 +60,7 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 -- What the entry pushes before it calls `main`, from the bottom.
 abbrev pub pushes : Code
 pushes =
-    number_code (name_number "exit_group") then number_code first_frame then number_code image
+    number_code (exit_number) then number_code first_frame then number_code image
     then number_code 0 then number_code 0 then number_code 0 then number_code 0 then number_code 0
     then number_code 0
 
@@ -77,7 +77,7 @@ entry_is = refl
 abbrev pub pushed : Stack
 pushed =
     i64_of 0 ∷ i64_of 0 ∷ i64_of 0 ∷ i64_of 0 ∷ i64_of 0 ∷ i64_of 0 ∷ i64_of image ∷ i64_of first_frame
-    ∷ i64_of (name_number "exit_group" % 2 ^ 64) ∷ []
+    ∷ i64_of (exit_number % 2 ^ 64) ∷ []
 
 abbrev pub main_words : List W.Value
 main_words = i64_of first_frame ∷ i64_of image ∷ map i64_of (take 6 ([] ++ replicate 6 0))
@@ -98,7 +98,7 @@ pub data ProgramEnds (h : Host) (m : Module) (Mir : Now → End Value → Type 0
       → Mir later (returned value)
       → word < 2 ^ 64
       → ProgramEnds h m Mir
-          (run h m fuel s (i64_of word ∷ i64_of (name_number "exit_group" % 2 ^ 64) ∷ []) exiting)
+          (run h m fuel s (i64_of word ∷ i64_of (exit_number % 2 ^ 64) ∷ []) exiting)
 
 -- ---- MIR's first memory
 
@@ -292,7 +292,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
       first = record { store = initial m; locals = [] }
 
       abbrev pub exit_name : W.Value
-      exit_name = i64_of (name_number "exit_group" % 2 ^ 64)
+      exit_name = i64_of (exit_number % 2 ^ 64)
 
       -- MIR's call of `main`, with its calls at most `depth` deep.
       abbrev pub Mir : ℕ → Now → End Value → Type 0

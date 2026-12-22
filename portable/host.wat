@@ -60,27 +60,27 @@
     (call $proc_exit (i32.const 134))
     (unreachable))
 
-  ;; A system call, by the first eight bytes of its name.
-  (func (export "2") (param $name i64) (param $a i64) (param $b i64) (param $c i64)
+  ;; A system call, by its number in Linux on x86-64; `report`'s is 2^32.
+  (func (export "2") (param $number i64) (param $a i64) (param $b i64) (param $c i64)
       (param $d i64) (param $e i64) (param $f i64) (result i64)
-    (if (i64.eq (local.get $name) (i64.const 1684104562))  ;; read
+    (if (i64.eq (local.get $number) (i64.const 0))  ;; read
       (then (return (call $read (local.get $a) (local.get $b) (local.get $c)))))
-    (if (i64.eq (local.get $name) (i64.const 435744764535))  ;; write
+    (if (i64.eq (local.get $number) (i64.const 1))  ;; write
       (then
         (if (i64.gt_u (i64.sub (local.get $a) (i64.const 1)) (i64.const 1))
           (then (return (i64.const -9))))
         (return (call $write (local.get $a) (local.get $b) (local.get $c)))))
-    (if (i64.eq (local.get $name) (i64.const 128034844730738))  ;; report
+    (if (i64.eq (local.get $number) (i64.const 4294967296))  ;; report
       (then (return (call $write (i64.const 2) (local.get $a) (local.get $b)))))
-    (if (i64.eq (local.get $name) (i64.const 8030594745227638885))  ;; exit_group
+    (if (i64.eq (local.get $number) (i64.const 231))  ;; exit_group
       (then (call $exit (local.get $a))))
-    (if (i64.eq (local.get $name) (i64.const 7306913835266305123))  ;; clock_gettime
+    (if (i64.eq (local.get $number) (i64.const 228))  ;; clock_gettime
       (then
         (i64.store (i32.wrap_i64 (local.get $b)) (i64.div_u (global.get $time) (i64.const 1000000000)))
         (i64.store (i32.add (i32.wrap_i64 (local.get $b)) (i32.const 8))
           (i64.rem_u (global.get $time) (i64.const 1000000000)))
         (return (i64.const 0))))
-    (if (i64.eq (local.get $name) (i64.const 7306365213525041518))  ;; nanosleep
+    (if (i64.eq (local.get $number) (i64.const 35))  ;; nanosleep
       (then
         (global.set $time (i64.add (global.get $time)
           (i64.add (i64.mul (i64.load (i32.wrap_i64 (local.get $a))) (i64.const 1000000000))
