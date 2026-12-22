@@ -661,9 +661,9 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
               } in
               rw (c.body_is, then-then (fill_code c.promoted) c.inner_code (one W.unreachable)) (
                 elim (filled.leads.goes (c.inner_code then one W.unreachable) more) [
-                  | inl ran_out ↦ subst (Ends platform setting image places Mir entry) (sym ran_out.1) A.runs_out
+                  | inl ran_out ↦ subst (Ends h platform setting image places Mir entry) (sym ran_out.1) A.runs_out
                   | inr (more2, le2, at) ↦
-                      subst (Ends platform setting image places Mir entry) (sym at)
+                      subst (Ends h platform setting image places Mir entry) (sym at)
                         (from_after has_room
                           (body_ok h wasm platform (answers (suc depth)) this touched t helps (Gives this c.result) (suc depth)
                             stack_limit c.result leaves mf.body (outermost this) c.plan.homes_end 0 [] (λ _. 0) c.inner_code
