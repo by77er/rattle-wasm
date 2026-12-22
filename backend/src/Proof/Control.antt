@@ -271,24 +271,37 @@ mod _ (h : Host) (m : Module) (target : Target) (Fits : Memory → Locals → St
   unfolding perform
   if_performs fuel s vs c a b = blocks_perform fuel s vs (cond (eqb c 0) b a)
 
+  -- What code does from this state, on an empty stack, inside one more label.
+  abbrev pub Here : (labels : ℕ → ℕ) (before : Memory) (t : Tree (Op ⊕ Call) Flow) (s : State)
+      → Code → Type 0
+  Here labels before t s code =
+      (fuel : ℕ) → After (λ depth. suc (labels depth)) before t [] done (run h m fuel s [] (code then done))
+
   -- An `if` on `c` runs the code that `c` picks, inside a label that MIR doesn't count.
+  pub choose_here : {labels : ℕ → ℕ} {before : Memory} {t : Tree (Op ⊕ Call) Flow} {s : State}
+      (c : ℕ) (a b : Code)
+      → Here labels before t s (cond (eqb c 0) b a)
+      → (rest : Code) (fuel : ℕ) (vs : Stack)
+      → After labels before t vs rest (run h m fuel s (i32_of c ∷ vs) (W.if W.plain a b ⨾ rest))
+  unfolding run perform
+  choose_here c a b here rest zero vs = spent refl
+  choose_here c a b here rest (suc zero) vs = spent refl
+  choose_here c a b here rest (suc (suc zero)) vs = spent refl
+  choose_here {labels} {before} {t} {s} c a b here rest (suc (suc (suc fuel))) vs =
+      subst (After labels before t vs rest)
+        (sym (
+          starts (suc (suc fuel)) s (i32_of c ∷ vs) (W.if W.plain a b) rest
+          ∙ ap (after_it (suc (suc fuel)) vs rest) (if_performs fuel s vs c a b)))
+        (leaves_if labels vs rest (suc (suc fuel))
+          (only_then (cond (eqb c 0) b a) t (λ depth. suc (labels depth)) before fuel s (here fuel)))
+
   pub choose_ok : {labels : ℕ → ℕ} {tree : Locals → Tree (Op ⊕ Call) Flow} (c : ℕ) (a b : Code)
       → Follows (λ depth. suc (labels depth)) tree (cond (eqb c 0) b a)
       → (rest : Code) (fuel : ℕ) (before : Memory) (locals : Locals) (s : State) (vs : Stack)
       → Fits before locals s
       → After labels before (tree locals) vs rest (run h m fuel s (i32_of c ∷ vs) (W.if W.plain a b ⨾ rest))
-  unfolding run perform
-  choose_ok c a b body_ok rest zero before locals s vs fits = spent refl
-  choose_ok c a b body_ok rest (suc zero) before locals s vs fits = spent refl
-  choose_ok c a b body_ok rest (suc (suc zero)) before locals s vs fits = spent refl
-  choose_ok {labels} {tree} c a b body_ok rest (suc (suc (suc fuel))) before locals s vs fits =
-      subst (After labels before (tree locals) vs rest)
-        (sym (
-          starts (suc (suc fuel)) s (i32_of c ∷ vs) (W.if W.plain a b) rest
-          ∙ ap (after_it (suc (suc fuel)) vs rest) (if_performs fuel s vs c a b)))
-        (leaves_if labels vs rest (suc (suc fuel))
-          (only_then (cond (eqb c 0) b a) (tree locals) (λ depth. suc (labels depth)) before fuel s
-            (body_ok done fuel before locals s [] fits)))
+  choose_ok {labels} {tree} c a b body_ok rest fuel before locals s vs fits =
+      choose_here {labels = labels} c a b (λ fuel'. body_ok done fuel' before locals s [] fits) rest fuel vs
 
   -- ---- Loops
 

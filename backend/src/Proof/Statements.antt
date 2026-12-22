@@ -4,8 +4,25 @@
 -- a statement that compiles to a command is done by the command's code: MIR moves (`Simple`), the
 -- command is owed, and `Commands.command_runs` runs it.
 
-from Prim.Native.Nat use ℕ
-from RattleDenotation.Denotation use Flow, normally
+from Prim.Native.Nat use suc, ℕ
+from Rattle.assembler.specs.Machine use bit
+from RattleDenotation.Context use as_bool
+from RattleDenotation.Denotation use or_fault, run_body, run_statement
+use RattleDenotation.Expressions as Mir
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Body, Operand, Statement, local_types
+from RattleLanguage.Value use bool
+from RattleMini.Numbers use Number
+from RattleMini.Operands use read, read_word
+from RattleMiniProof.Machine.Meaning use value
+from RattleTrees.Proofs.Tree use root-node
+from WasmBackend.Proof.Reading use read_word_is
+from WasmBackend.Proof.Runs use Leads, leads_straight, leads_then
+from WasmCompiler.Correct use then-then
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from RattleDenotation.Denotation use normally
 from RattleDenotation.Expressions use Locals
 from RattleLanguage.Target use Target
 from RattleLanguage.Value use Value
@@ -15,22 +32,23 @@ use RattleMachine.History
 from RattleMiniProof.Machine.Meaning use after
 from RattleTrees.Proofs.Tree use bind-pure
 from RattleTrees.Tree use pure, ◌>>=◌
-from Wasm.Interpreter use Host, Outcome, run
+from Wasm.Interpreter use Host, Outcome, compute, run
 from Wasm.Step use Stack, State
-from Wasm.Syntax use Code, Module, ◌then◌
-from WasmBackend.Proof.Assigning use IsDoneBy, IsOwed, Poised
-from WasmBackend.Proof.Commands use Does, command_runs, reshow
-from WasmBackend.Proof.Control use After, Follows, goes_on, returns, spent
+use Wasm.Syntax as W
+from Wasm.Syntax use Code, Module, done, i32_of, i64_of, ◌then◌, ◌⨾◌
+from WasmBackend.Proof.Assigning use IsDoneBy, IsOwed, Poised, view_of
+from WasmBackend.Proof.Commands use Does, Pushes, command_runs, reshow, words_run
+from WasmBackend.Proof.Control use After, Follows, Here, choose_here, goes_on, may_fault, prefixed, returns, spent
 from WasmBackend.Proof.Frame use Activation, Scope, Stands, rights_in, the_frame
 from WasmBackend.Proof.Moves use At, Computation, arrives, reached
-from WasmBackend.Proof.Reaches use Reaches, returned
+from WasmBackend.Proof.Reaches use faults, faults-bind
 from WasmBackend.Proof.WordCode use Helps, code_frame
-from WasmBackend.Words use command_code
+from WasmBackend.Words use command_code, word_code
 from WasmCompiler.Correct use IfSome
-from std.List use List
+from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr
-from std.Option use Option, some
-from std.Path use ap, refl, subst, sym, ◌≡◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub from_some : {A : Type 0} {P : A → Type 0} (o : Option A) {a : A} → o ≡ some a → IfSome o P → P a
 from_some {A = A} {P = P} (some b) {a} same it =
@@ -83,7 +101,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (scope : 
       → IsDoneBy target this scope tree c
       → command_code (code_frame (the_frame this)) t c ≡ some code
       → Follows h wasm target Fits Gives labels tree code
-  done_by {labels} {tree} {c} {code} done found rest fuel before locals s vs st =
+  done_by {labels} {tree} {c} {code} is_done found rest fuel before locals s vs st =
       let hp = heap_of before in
       let now : Poised this scope locals hp st.bytes =
         record { frame = st.frame; well_formed = st.well_formed } in
@@ -91,7 +109,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (scope : 
         (m' ≡ before) × (changed : Locals) × (t' ≡ pure (normally changed))
         × IsOwed this scope c changed hp st.bytes in
       let at : At target Goal before (tree locals >>= λ flow. pure flow) =
-        done Goal locals hp st.bytes (λ flow. pure flow) now
+        is_done Goal locals hp st.bytes (λ flow. pure flow) now
           λ changed owed. arrives (refl, changed, refl, owed) in
       subst (λ tr. Then labels before tr vs rest (run h wasm fuel s vs (code then rest)))
         (bind-pure (tree locals))
@@ -101,3 +119,103 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (scope : 
             (subst (λ tr. Then labels before tr vs rest (run h wasm fuel s vs (code then rest)))
               (sym is_tree)
               (owed_runs found rest fuel before locals s vs st changed owed)))
+
+  -- ---- Tests
+
+  -- The code pushes `bit b`, and an `if` on whether it is 0 runs `yes` when `b` holds.
+  pub decides_here : {labels : ℕ → ℕ} {t_yes t_no : Computation} {test' yes no : Code}
+      {before : Memory} {s : State} {vs : Stack} (rest : Code) (fuel : ℕ) (b : Bool)
+      → Leads h wasm s vs test' s (i64_of (bit b) ∷ vs)
+      → Here h wasm target Fits Gives labels before t_yes s yes
+      → Here h wasm target Fits Gives labels before t_no s no
+      → Then labels before (cond b t_yes t_no) vs rest
+          (run h wasm fuel s vs ((test' then W.eqz W.i64 ⨾ W.if W.plain no yes ⨾ done) then rest))
+  unfolding compute
+  decides_here {labels} {t_yes} {t_no} {test'} {yes} {no} {before} {s} {vs} rest fuel b pushes
+        yes_here no_here =
+      let c = cond (eqb (bit b) 0) 1 0 in
+      let tested : Leads h wasm s vs (test' then W.eqz W.i64 ⨾ done) s (i32_of c ∷ vs) =
+        leads_then h wasm pushes (leads_straight h wasm (W.eqz W.i64 ⨾ done) refl) in
+      let same : ((test' then W.eqz W.i64 ⨾ W.if W.plain no yes ⨾ done) then rest)
+            ≡ ((test' then W.eqz W.i64 ⨾ done) then (W.if W.plain no yes ⨾ rest)) =
+        then-then test' (W.eqz W.i64 ⨾ W.if W.plain no yes ⨾ done) rest
+        ∙ sym (then-then test' (W.eqz W.i64 ⨾ done) (W.if W.plain no yes ⨾ rest)) in
+      subst (λ code. Then labels before (cond b t_yes t_no) vs rest (run h wasm fuel s vs code))
+        (sym same)
+        (elim (tested.goes (W.if W.plain no yes ⨾ rest) fuel) [
+          | inl ran_out ↦ spent ran_out
+          | inr (more, is) ↦
+              subst (Then labels before (cond b t_yes t_no) vs rest) (sym is)
+                (choose_here h wasm target Fits Gives {labels = labels} c no yes (picked b) rest more vs)
+        ])
+    where
+      picked : (b : Bool)
+          → Here h wasm target Fits Gives labels before (cond b t_yes t_no) s
+              (cond (eqb (cond (eqb (bit b) 0) 1 0) 0) yes no)
+      picked true = yes_here
+      picked false = no_here
+
+  pub decides : {labels : ℕ → ℕ} {tree_yes tree_no : Locals → Computation} {test' yes no : Code}
+      {before : Memory} {locals : Locals} {s : State} {vs : Stack} (rest : Code) (fuel : ℕ) (b : Bool)
+      → Fits before locals s
+      → Leads h wasm s vs test' s (i64_of (bit b) ∷ vs)
+      → Follows h wasm target Fits Gives (λ depth. suc (labels depth)) tree_yes yes
+      → Follows h wasm target Fits Gives (λ depth. suc (labels depth)) tree_no no
+      → Then labels before (cond b (tree_yes locals) (tree_no locals)) vs rest
+          (run h wasm fuel s vs ((test' then W.eqz W.i64 ⨾ W.if W.plain no yes ⨾ done) then rest))
+  decides {labels} {before = before} {locals = locals} {s = s} rest fuel b fits pushes yes_ok no_ok =
+      decides_here {labels = labels} rest fuel b pushes
+        (λ fuel'. yes_ok done fuel' before locals s [] fits)
+        (λ fuel'. no_ok done fuel' before locals s [] fits)
+
+  is_bool : (it : Value) (b : Bool) → as_bool it ≡ some b → it ≡ bool b
+  is_bool (bool own) b same = ap bool (some-injective own b same)
+  is_bool _ _ never = absurd (cc only never)
+
+  pub cond_ok : {labels : ℕ → ℕ} (condition : Operand) (on_true on_false : Body) {test : Number}
+      {test' yes no : Code}
+      → read this.context this.plan this.places condition ≡ some test
+      → word_code (code_frame (the_frame this)) test.low ≡ some test'
+      → Follows h wasm target Fits Gives (λ depth. suc (labels depth))
+          (run_body this.context (local_types this.f) on_true) yes
+      → Follows h wasm target Fits Gives (λ depth. suc (labels depth))
+          (run_body this.context (local_types this.f) on_false) no
+      → Follows h wasm target Fits Gives labels
+          (λ locals. run_statement this.context (local_types this.f) (Statement.cond condition on_true on_false) locals)
+          (test' then W.eqz W.i64 ⨾ W.if W.plain no yes ⨾ done)
+  unfolding read_word
+  cond_ok {labels} condition on_true on_false {test} {test'} {yes} {no} is_test is_code yes_ok no_ok
+        rest fuel before locals s vs st =
+      by_read (bind (Mir.read this.context locals condition) as_bool) refl
+    where
+      next : Bool → Computation
+      next holds =
+          cond holds (run_body this.context (local_types this.f) on_true locals)
+            (run_body this.context (local_types this.f) on_false locals)
+
+      by_read : (o : Option Bool)
+          → bind (Mir.read this.context locals condition) as_bool ≡ o
+          → Then labels before (or_fault o >>= next) vs rest
+              (run h wasm fuel s vs ((test' then W.eqz W.i64 ⨾ W.if W.plain no yes ⨾ done) then rest))
+      by_read none _ = may_fault {after = before} (faults-bind next (faults (root-node _)))
+      by_read (some b) found =
+          let (it, is_read, as_b) = bind_found (Mir.read this.context locals condition) as_bool found in
+          let hp = heap_of before in
+          let now : Poised this scope locals hp st.bytes =
+            record { frame = st.frame; well_formed = st.well_formed } in
+          let rights = rights_in this hp in
+          let word_found : read_word this.context this.plan this.places condition ≡ some test.low =
+            rw is_test refl in
+          let (is_word, _) =
+            read_word_is (view_of now) condition test.low (bool b) _ word_found
+              (is_read ∙ ap some (is_bool it b as_b)) refl in
+          let value_is : value (the_frame this) st.bytes test.low ≡ bit b =
+            grind_qf only is_word.has_value in
+          let pushes =
+            from_some {P = Pushes h wasm (the_frame this) this.fits rights helps test.low}
+              (word_code (code_frame (the_frame this)) test.low) is_code
+              (words_run h wasm (the_frame this) this.fits rights helps test.low) in
+          let leads : Leads h wasm s vs test' s (i64_of (bit b) ∷ vs) =
+            rw (← value_is) (pushes st.bytes st.well_formed.has_bytes s st.shows is_word.can_compute vs) in
+          prefixed h wasm target Fits Gives (returns h wasm target Fits Gives b)
+            (decides rest fuel b st leads yes_ok no_ok)

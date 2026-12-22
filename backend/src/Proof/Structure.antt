@@ -1,0 +1,266 @@
+-- The compiler's statements and bodies follow MIR's, given the statements that are proved apart.
+--
+-- `run_statement`, `run_body` and `run_arms` in `Bodies` give each statement its code; here, by
+-- induction on the statement, its code follows MIR's tree (`Control.Follows`), with the frame
+-- invariant `Frame.Stands`. The control flow is proved here: blocks, loops, exits and their labels,
+-- tests, sequences, aborts, the late method's reservation and `with_witness`. The statements that
+-- reach memory or other functions (`Leaves`) are proved in their own modules and taken here as
+-- given, and so is that the two hosts that stop the program do (`ends`).
+
+from Prim.Native.Nat use suc, ℕ, ◌-◌
+
+use RattleDenotation.Expressions as Mir
+from RattleDenotation.Expressions use as_witness
+from RattleDenotation.Operations use for_tables
+from RattleDenotation.Denotation use of_trait
+from RattleLanguage.Options use bind, only_if
+use RattleMini.Operands as Operands
+from WasmBackend.Proof.Moves use Computation
+from WasmBackend.Words use word_code
+use RattleDenotation.Denotation as Den
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Tables use late_method
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use
+    AbortKind, Body, FunctionRef, Operand, Statement, Ty, abort, table_overflow, block, exit, label, local_types, loop, seq, skip,
+    unreachable, with_storage, with_witness
+from RattleLanguage.Target use Target
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMemory.Memory use Memory
+use RattleMachine.History
+from RattleTrees.Proofs.Tree use root-node
+from Wasm.Interpreter use Host, out_of_fuel, run, trapping
+from Wasm.Step use Stack, State
+use Wasm.Syntax as W
+from Wasm.Syntax use Code, Module, done, ◌then◌, ◌⨾◌
+use WasmBackend.Bodies as B
+from WasmBackend.Bodies use overflows, run_body, run_statement, trap_host
+from WasmBackend.Bodies use stops as stopping_code
+from WasmBackend.Proof.Control use
+    After, Follows, Matches, stops, aborting_ok, block_ok, exit_ok, loop_ok, matches_inside, matches_under,
+    may_fault, nothing_ok, reserve_ok, sequence, spent, unreachable_ok
+from WasmBackend.Proof.Frame use Activation, Scope, Stands, the_frame
+from WasmBackend.Proof.Reaches use ends, reaches-bind, faults, faults-bind, runs_out
+from WasmBackend.Proof.Statements use cond_ok
+from WasmBackend.Proof.WordCode use Helps, code_frame
+from WasmCompiler.Compile use under
+from native.Bool use ltb
+from native.List use get_elem?
+from std.Bool use Bool, false, true
+from std.List use List, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+-- The statements whose code this module proves.
+abbrev pub IsControl : Statement → Bool
+IsControl (Statement.cond _ _ _) = true
+IsControl (block _) = true
+IsControl (loop _) = true
+IsControl (exit _) = true
+IsControl (label _) = true
+IsControl (abort _) = true
+IsControl unreachable = true
+IsControl (with_witness _ _ _ _ _) = true
+IsControl (with_storage _ _ _) = true
+IsControl _ = false
+
+mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched : List History.Access)
+    (t : ℕ) (Gives : Memory → Value → State → Stack → Type 0) (stack_limit : ℕ) (result : Concrete) where
+  abbrev pub Fits : Scope this → Memory → Locals → State → Type 0
+  Fits scope = Stands this scope touched t
+
+  abbrev pub cframe : WasmBackend.Words.Frame
+  cframe = code_frame (the_frame this)
+
+  abbrev pub Proves : Statement → Type 0
+  Proves statement =
+      (scope : Scope this) (top depth : ℕ) (exits : List ℕ) (labels : ℕ → ℕ) (code : Code)
+      → Matches labels depth exits
+      → run_statement cframe stack_limit this.context this.plan t result statement top depth exits
+          ≡ some code
+      → Follows h wasm target (Fits scope) Gives labels
+          (λ locals. Den.run_statement this.context (local_types this.f) statement locals) code
+
+  abbrev pub ProvesBody : Body → Type 0
+  ProvesBody body =
+      (scope : Scope this) (top depth : ℕ) (exits : List ℕ) (labels : ℕ → ℕ) (code : Code)
+      → Matches labels depth exits
+      → run_body cframe stack_limit this.context this.plan t result body top depth exits ≡ some code
+      → Follows h wasm target (Fits scope) Gives labels
+          (λ locals. Den.run_body this.context (local_types this.f) body locals) code
+
+  -- What is proved apart.
+  pub record Leaves : Type 0 where
+    pub leaf : (statement : Statement) → IsControl statement ≡ false → Proves statement
+    pub storage : (pointer : ℕ) (ty : Ty) (body : Body)
+        → ProvesBody body → Proves (with_storage pointer ty body)
+    -- The hosts that stop the program: the call traps, or gives back and `unreachable` traps.
+    pub ends : (stopping : B.Host) (rest : Code) (fuel : ℕ) (s : State) (vs : Stack)
+        → (run h wasm fuel s vs (stopping_code stopping then rest) ≡ out_of_fuel)
+          ⊎ (run h wasm fuel s vs (stopping_code stopping then rest) ≡ trapping)
+
+mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (touched : List History.Access)
+    (t : ℕ) (helps : Helps h wasm) (Gives : Memory → Value → State → Stack → Type 0) (stack_limit : ℕ)
+    (result : Concrete) (leaves : Leaves h wasm target this touched t Gives stack_limit result) where
+  abbrev P : Statement → Type 0
+  P = Proves h wasm target this touched t Gives stack_limit result
+
+  abbrev PB : Body → Type 0
+  PB = ProvesBody h wasm target this touched t Gives stack_limit result
+
+  abbrev F : Scope this → (ℕ → ℕ) → (Locals → Computation) → Code → Type 0
+  F scope = Follows h wasm target (Fits h wasm target this touched t Gives stack_limit result scope) Gives
+
+  abbrev body_code : Body → (top depth : ℕ) → List ℕ → Option Code
+  body_code body top depth exits =
+      run_body (cframe h wasm target this touched t Gives stack_limit result) stack_limit this.context
+        this.plan t result body top depth exits
+
+  -- ---- Each kind of statement
+
+  block_case : (body : Body) → PB body → P (block body)
+  unfolding run_statement
+  block_case body inner scope top depth exits labels code matches found =
+      let (code', is_inner, is_code) = bind_found (body_code body top (suc depth) (depth ∷ exits)) _ found in
+      subst (F scope labels (λ locals. Den.run_statement this.context (local_types this.f) (block body) locals))
+        (some-injective _ _ is_code)
+        (block_ok h wasm target _ Gives {labels = labels}
+          (inner scope top (suc depth) (depth ∷ exits) (under labels) code' (matches_under matches)
+            is_inner))
+
+  loop_case : (body : Body) → PB body → P (loop body)
+  unfolding run_statement
+  loop_case body inner scope top depth exits labels code matches found =
+      let (code', is_inner, is_code) = bind_found (body_code body top (suc depth) (depth ∷ exits)) _ found in
+      subst (F scope labels (λ locals. Den.run_statement this.context (local_types this.f) (loop body) locals))
+        (some-injective _ _ is_code)
+        (loop_ok h wasm target _ Gives {labels = labels}
+          (inner scope top (suc depth) (depth ∷ exits) (under labels) code' (matches_under matches)
+            is_inner))
+
+  exit_case : (index : ℕ) → P (exit index)
+  unfolding run_statement
+  exit_case index scope top depth exits labels code matches found =
+      let (goal, is_target, rest) = bind_found (get_elem? exits index) _ found in
+      let (_, _, is_code) = bind_found (only_if (ltb goal depth) tt) _ rest in
+      let label_is : labels index ≡ depth - 1 - goal = (matches index goal is_target).1 in
+      subst (F scope labels (λ locals. Den.run_statement this.context (local_types this.f) (exit index) locals))
+        (ap (λ n. W.br n ⨾ done) label_is ∙ some-injective _ _ is_code)
+        (exit_ok h wasm target _ Gives {labels = labels} index)
+
+  label_case : (name : ℕ) → P (label name)
+  unfolding run_statement
+  label_case name scope top depth exits labels code matches found =
+      subst (F scope labels (λ locals. Den.run_statement this.context (local_types this.f) (label name) locals))
+        (some-injective _ _ found) (nothing_ok h wasm target _ Gives {labels = labels})
+
+  abort_case : (kind : AbortKind) → P (abort kind)
+  unfolding run_statement
+  abort_case kind scope top depth exits labels code matches found =
+      subst (F scope labels (λ locals. Den.run_statement this.context (local_types this.f) (abort kind) locals))
+        (some-injective _ _ found)
+        (aborting_ok h wasm target _ Gives {labels = labels} {code = stopping_code (trap_host kind)} kind (leaves.ends (trap_host kind)))
+
+  unreachable_case : P unreachable
+  unfolding run_statement
+  unreachable_case scope top depth exits labels code matches found =
+      unreachable_ok h wasm target _ Gives {labels = labels} {code = code}
+
+  -- `with_witness` reserves room for its tables, which the compiled code never has.
+  witness_case : (table : Operand) (trait : _) (terms : _) (variables : _) (body : Body)
+      → P (with_witness table trait terms variables body)
+  unfolding run_statement
+  witness_case table trait terms variables body scope top depth exits labels code matches found
+        rest fuel before locals s vs fits =
+      by_found (bind (bind (Mir.read this.context locals table) as_witness)
+          (of_trait this.context.declarations trait)) refl
+    where
+      by_found : (o : Option Concrete)
+          → bind (bind (Mir.read this.context locals table) as_witness)
+              (of_trait this.context.declarations trait) ≡ o
+          → After h wasm target (Fits h wasm target this touched t Gives stack_limit result scope) Gives labels before
+              (Den.run_statement this.context (local_types this.f) (with_witness table trait terms variables body) locals)
+              vs rest (run h wasm fuel s vs (code then rest))
+      by_found none is = may_fault {after = before} (rw is (faults-bind _ (faults (root-node _))))
+      by_found (some witness) is =
+          elim (leaves.ends overflows rest fuel s vs) [
+            | inl ran_out ↦ spent (rw (← some-injective _ _ found) ran_out)
+            | inr trapped ↦
+                stops {after = before} {kind = table_overflow}
+                  (rw is (reaches-bind _ (ends (root-node _)) (runs_out (root-node _) refl)))
+                  (rw (← some-injective _ _ found) trapped)
+          ]
+
+  cond_case : (condition : Operand) (on_true on_false : Body) → PB on_true → PB on_false
+      → P (Statement.cond condition on_true on_false)
+  unfolding run_statement
+  cond_case condition on_true on_false yes_ok no_ok scope top depth exits labels code matches found =
+      let c = cframe h wasm target this touched t Gives stack_limit result in
+      let (test, is_test, r1) = bind_found (Operands.read this.context this.plan c.places condition) _ found in
+      let (test', is_code, r2) = bind_found (word_code c test.low) _ r1 in
+      let (when_yes, is_yes, r3) = bind_found (body_code on_true top (suc depth) exits) _ r2 in
+      let (when_no, is_no, is_all) = bind_found (body_code on_false top (suc depth) exits) _ r3 in
+      let inside = matches_inside matches in
+      subst (F scope labels
+          (λ locals. Den.run_statement this.context (local_types this.f) (Statement.cond condition on_true on_false) locals))
+        (some-injective _ _ is_all)
+        (cond_ok h wasm target this scope touched t helps Gives {labels = labels} condition on_true
+          on_false is_test is_code
+          (yes_ok scope top (suc depth) exits _ when_yes inside is_yes)
+          (no_ok scope top (suc depth) exits _ when_no inside is_no))
+
+  -- ---- Bodies
+
+  seq_case : (first : Statement) (others : Body) → P first → PB others → PB (seq first others)
+  unfolding run_body
+  seq_case first others first_ok others_ok scope top depth exits labels code matches found =
+      by_late (late_method first) refl found
+    where
+      by_late : (o : Option FunctionRef) → late_method first ≡ o
+          → elim o [
+              | some _ ↦ some (stopping_code overflows)
+              | none ↦ bind (run_statement (cframe h wasm target this touched t Gives stack_limit result)
+                    stack_limit this.context this.plan t result first top depth exits) λ a.
+                  bind (body_code others top depth exits) λ b. some (a then b)
+            ] ≡ some code
+          → F scope labels (λ locals. Den.run_body this.context (local_types this.f) (seq first others) locals) code
+      by_late (some _) is is_code = rw is (subst (F scope labels _) (some-injective _ _ is_code)
+          (reserve_ok h wasm target _ Gives {labels = labels} {code = stopping_code overflows} {room = for_tables} refl (leaves.ends overflows)))
+      by_late none is is_code =
+          let (a, is_a, r) =
+            bind_found (run_statement (cframe h wasm target this touched t Gives stack_limit result)
+              stack_limit this.context this.plan t result first top depth exits) _ is_code in
+          let (b, is_b, is_all) = bind_found (body_code others top depth exits) _ r in
+          rw is (subst (F scope labels _) (some-injective _ _ is_all)
+            (sequence h wasm target _ Gives {labels = labels}
+              (first_ok scope top depth exits labels a matches is_a)
+              (others_ok scope top depth exits labels b matches is_b)))
+
+  skip_case : PB skip
+  unfolding run_body
+  skip_case scope top depth exits labels code matches found =
+      subst (F scope labels (λ locals. Den.run_body this.context (local_types this.f) skip locals))
+        (some-injective _ _ found) (nothing_ok h wasm target _ Gives {labels = labels})
+
+  -- ---- All of them
+
+  mutual
+    pub statement_ok : (statement : Statement) → P statement
+    statement_ok (Statement.cond condition on_true on_false) =
+        cond_case condition on_true on_false (body_ok on_true) (body_ok on_false)
+    statement_ok (block body) = block_case body (body_ok body)
+    statement_ok (loop body) = loop_case body (body_ok body)
+    statement_ok (exit index) = exit_case index
+    statement_ok (label name) = label_case name
+    statement_ok (abort kind) = abort_case kind
+    statement_ok unreachable = unreachable_case
+    statement_ok (with_witness table trait terms variables body) =
+        witness_case table trait terms variables body
+    statement_ok (with_storage pointer ty body) = leaves.storage pointer ty body (body_ok body)
+    statement_ok statement = leaves.leaf statement refl
+
+    pub body_ok : (body : Body) → PB body
+    body_ok skip = skip_case
+    body_ok (seq first others) = seq_case first others (statement_ok first) (body_ok others)
