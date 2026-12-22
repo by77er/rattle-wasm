@@ -29,3 +29,4 @@ pub mod Spilling
 pub mod Returned
 pub mod Calls
 pub mod CallSite
+pub mod Entering
