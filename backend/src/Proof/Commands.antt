@@ -140,7 +140,7 @@ low_byte n =
     sym (add-mul-mod_self_left (n % 2 ^ 32) 256 (2 ^ 24 * (n / 2 ^ 32))) ∙ ap (λ m. m % 256) (sym parts)
 
 -- Stored bytes that start from equal bytes are equal.
-same_stored : (count to word : ℕ) (old new : ℕ → ℕ) (a : ℕ)
+pub same_stored : (count to word : ℕ) (old new : ℕ → ℕ) (a : ℕ)
     → new a ≡ old a
     → stored count to word new a ≡ stored count to word old a
 unfolding stored

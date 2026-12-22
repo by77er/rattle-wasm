@@ -5,6 +5,7 @@ pub mod Runs
 pub mod Arithmetic
 pub mod WordCode
 pub mod Commands
+pub mod Promoting
 pub mod Alone
 pub mod Reaches
 pub mod Host
