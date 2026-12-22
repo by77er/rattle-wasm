@@ -43,6 +43,22 @@ from std.Path use fun_ext
 from RattleFunction.Proofs.Blocks use PointsInto
 from RattleDenotation.Platform use Buffer
 from WasmBackend.Proof.Host use fits_in, written_in
+from WasmCompiler.Correct use then-then
+use Wasm.Syntax as W
+from Wasm.Syntax use FunctionType, function_in, host, ◌then◌, ◌⨾◌
+from Wasm.Interpreter use Outcome, after_host, out_of_fuel, perform, run, trapping
+from Wasm.Step use split
+from WasmBackend.Proof.Runs use after_it, begins
+use RattleDenotation.Operations as Ops
+from RattleDenotation.Platform use OpenCall, replied, requested
+from RattleTrees.Node use op
+from RattleTrees.Tree use root
+from WasmBackend.Proof.Alone use exchange_of, main_thread
+from RattleLanguage.Target use signed_word
+from RattleLanguage.Value use fits
+from WasmBackend.Proof.Control use After, goes_on, halts, hands_back, leaves, may_fault, spent, stops, strays
+from WasmBackend.Proof.Moves use Computation
+from WasmBackend.Proof.Reaches use Answers, Now, Platform, now_of, replies
 from RattleLanguage.MemoryOp use load
 from native.Bool use ltb
 from native.List use drop, get_elem?, get_or, set
@@ -804,3 +820,103 @@ start_possible found name operands junk m never =
                 ]
           ]
     ]
+
+-- ## Lists of operands
+
+traverse_take : {A B : Type 0} (f : A → Option B) (n : ℕ) (xs : List A) (ys : List B)
+    → traverse f xs ≡ some ys → traverse f (take n xs) ≡ some (take n ys)
+traverse_take f zero _ _ _ = refl
+traverse_take f (suc n) [] ys found = rw (← some-injective _ _ found) refl
+traverse_take f (suc n) (x ∷ xs) ys found =
+    let (y, is_y, more) = bind_found (f x) _ found in
+    let (others, are, same) = bind_found (traverse f xs) _ more in
+    rw (is_y, traverse_take f n xs others are, ← some-injective _ _ same) refl
+
+traverse_length : {A B : Type 0} (f : A → Option B) (xs : List A) (ys : List B)
+    → traverse f xs ≡ some ys → length ys ≡ length xs
+traverse_length f [] ys found = rw (← some-injective _ _ found) refl
+traverse_length f (x ∷ xs) ys found =
+    let (y, _, more) = bind_found (f x) _ found in
+    let (others, are, same) = bind_found (traverse f xs) _ more in
+    rw (← some-injective _ _ same) (ap suc (traverse_length f xs others are))
+
+take_short : {A : Type 0} (n : ℕ) (xs : List A) → length (take n xs) ≤ n
+take_short n xs = omega only (length-take n xs)
+
+-- ## The call to the host
+
+regroup : (n w z c rest : Code)
+    → ((n then (w then (z then c))) then rest) ≡ ((n then (w then z)) then (c then rest))
+regroup n w z c rest =
+    then-then n _ rest ∙ ap (λ x. n then x) (then-then w _ rest ∙ ap (λ x. w then x) (then-then z c rest))
+    ∙ sym (then-then n (w then z) (c then rest) ∙ ap (λ x. n then x) (then-then w z (c then rest)))
+
+mod _ (h : Host) (wasm : Module) where
+  performs_trap : {s : State} {vs : Stack} (fuel x : ℕ) (type : FunctionType) (arguments rest : Stack)
+      → function_in wasm x ≡ some (host type)
+      → split (length type.parameters) vs ≡ some (arguments, rest)
+      → h s.store.history x arguments s.store.memory ≡ none
+      → perform h wasm (suc fuel) s vs (W.call x) ≡ trapping
+  unfolding perform after_host
+  performs_trap fuel x type arguments rest is_host is_split answers =
+      grind_qf only (is_host, is_split, answers)
+
+  -- A call to an imported function that the host doesn't answer traps.
+  pub host_traps : {s : State} {vs : Stack} (x : ℕ) (type : FunctionType) (arguments rest : Stack)
+      (more : Code) (fuel : ℕ)
+      → function_in wasm x ≡ some (host type)
+      → split (length type.parameters) vs ≡ some (arguments, rest)
+      → h s.store.history x arguments s.store.memory ≡ none
+      → (run h wasm fuel s vs (W.call x ⨾ more) ≡ out_of_fuel)
+        ⊎ (run h wasm fuel s vs (W.call x ⨾ more) ≡ trapping)
+  unfolding run
+  host_traps x type arguments rest more zero _ _ _ = inl refl
+  host_traps {s} {vs} x type arguments rest more (suc zero) _ _ _ = inl (begins h wasm zero s vs (W.call x) more)
+  host_traps {s} {vs} x type arguments rest more (suc (suc fuel)) is_host is_split answers =
+      inr (begins h wasm (suc fuel) s vs (W.call x) more
+        ∙ ap (after_it h wasm (suc fuel) more)
+            (performs_trap fuel x type arguments rest is_host is_split answers))
+
+mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
+    (Fits : Memory → Locals → State → Type 0) (Gives : Memory → Value → State → Stack → Type 0)
+    (limit : ℕ) where
+  abbrev Then : (labels : ℕ → ℕ) → Now → Computation → Stack → Code → Outcome → Type 0
+  Then = After h wasm platform answers Fits Gives limit
+
+  -- What the code does once MIR has its reply, it does from where MIR asks.
+  pub after_reply : {labels : ℕ → ℕ} {m : Now} {middle : Memory} {t : Computation} {name : String}
+      {operands : List Value} {next : ℤ → Computation} {row : SystemCall} {opened : OpenCall}
+      {junk : ℕ → ℕ} {received : List (List ℕ)} {result : ℤ} {vs : Stack} {rest : Code} {out : Outcome}
+      → root t ≡ op (inl (Ops.system_call name operands)) next
+      → platform.system_calls name ≡ some row
+      → start_call_alone platform.target (some row) name operands junk m.memory ≡ done opened
+      → row.exits ≡ false
+      → fill_alone platform.target opened.filled received m.memory ≡ done middle
+      → fits (signed_word platform.target) result ≡ true
+      → row.allows (m.trace ++ [ requested main_thread opened.request ]) (exchange_of opened received result)
+        ≡ true
+      → Then labels
+          (now_of middle
+            (m.trace ++ [ requested main_thread opened.request,
+              replied main_thread (exchange_of opened received result) ]))
+          (next result) vs rest out
+      → Then labels m t vs rest out
+  after_reply _ _ _ _ _ _ _ (spent e) = spent e
+  after_reply {junk = junk} {received = received} is row started goes filled fit allowed (may_fault it) =
+      may_fault (replies {junk = junk} {received = received} is row started goes filled fit allowed it)
+  after_reply {junk = junk} {received = received} is row started goes filled fit allowed (stops it e) =
+      stops (replies {junk = junk} {received = received} is row started goes filled fit allowed it) e
+  after_reply {junk = junk} {received = received} is row started goes filled fit allowed (halts it e) =
+      halts (replies {junk = junk} {received = received} is row started goes filled fit allowed it) e
+  after_reply {junk = junk} {received = received} is row started goes filled fit allowed
+      (goes_on {fuel = fuel} it fitting w e) =
+      goes_on {fuel = fuel} (replies {junk = junk} {received = received} is row started goes filled fit allowed it)
+        fitting w e
+  after_reply {junk = junk} {received = received} is row started goes filled fit allowed
+      (leaves {depth = depth} it fitting e) =
+      leaves {depth = depth} (replies {junk = junk} {received = received} is row started goes filled fit allowed it)
+        fitting e
+  after_reply {junk = junk} {received = received} is row started goes filled fit allowed (hands_back it gives e) =
+      hands_back (replies {junk = junk} {received = received} is row started goes filled fit allowed it) gives e
+  after_reply {junk = junk} {received = received} is row started goes filled fit allowed (strays it gives) =
+      strays (replies {junk = junk} {received = received} is row started goes filled fit allowed it) gives
