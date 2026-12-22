@@ -206,11 +206,27 @@ pub data Change (before : Memory) (clear : Location → Bool) : Memory → Type 
       → Change before clear (set before id new)
   added : (new : Block) → Change before clear (before ++ [ new ])
 
+-- A location in a block that memory has, or of no bytes.
+abbrev pub Where : Memory → Location → Type 0
+Where memory place = (place.block < length memory) ⊎ (place.addresses.size ≡ 0)
+
+pub where_grows : {before after : Memory} {place : Location}
+    → length before ≤ length after → Where before place → Where after place
+where_grows longer (inl below) = inl (omega only (longer, below))
+where_grows _ (inr empty) = inr empty
+
+-- A load of no bytes doesn't look at memory.
+pub load_empty : (memory other : Memory) (place : Location)
+    → place.addresses.size ≡ 0 → load_at other place ≡ load_at memory place
+load_empty _ _ place empty =
+    let is_empty : eqb place.addresses.size 0 ≡ true = grind_qf only empty in
+    rw (is_empty) refl
+
 -- What a change keeps: each load of a block that was there, outside what is cleared.
 pub record Keeps (before after : Memory) (clear : Location → Bool) : Type 0 where
   pub longer : length before ≤ length after
   pub loads : (place : Location) (bytes : Bytes)
-      → place.block < length before
+      → Where before place
       → clear place ≡ false
       → load_at after place ≡ done bytes
       → load_at before place ≡ done bytes
@@ -238,8 +254,11 @@ change_keeps {before} {clear = clear} (updated id old new found narrower) = reco
 }
 change_keeps {before} (added new) = record {
   longer = omega only (length_snoc before new);
-  loads = λ place bytes below _ loaded.
-      sym (load_same before (before ++ [ new ]) place (get_snoc before place.block new below)) ∙ loaded;
+  loads = λ place bytes at _ loaded. elim at [
+    | inl below ↦
+        sym (load_same before (before ++ [ new ]) place (get_snoc before place.block new below)) ∙ loaded
+    | inr empty ↦ sym (load_empty before (before ++ [ new ]) place empty) ∙ loaded
+  ];
 }
 
 -- ---- Each operation is such a change
@@ -426,7 +445,7 @@ pub record Good (memory : Memory) (history : History) : Type 0 where
   -- A location's latest message holds what memory holds there.
   pub latest : (place : Location) (first : Message) (rest : List Message)
       → history.messages place ≡ first ∷ rest
-      → (place.block < length memory)
+      → Where memory place
         × ((bytes : Bytes) → load_at memory place ≡ done bytes → first.bytes ≡ bytes)
 
 pub empty_good : (memory : Memory) → Good memory empty_history
@@ -468,7 +487,7 @@ recorded_good {history = history} new good keeps = record {
         (λ yes. absurd (nil_not_cons (rw (yes) at found)))
         (λ no.
           let (below, agrees) = good.latest place first rest (rw (no) at found) in
-          (omega only (below, keeps.longer),
+          (where_grows {place = place} keeps.longer below,
             λ bytes loaded. agrees bytes (keeps.loads place bytes below no loaded)));
 }
 
@@ -479,7 +498,7 @@ kept_good good keeps = record {
   seen = good.seen;
   latest = λ place first rest found.
       let (below, agrees) = good.latest place first rest found in
-      (omega only (below, keeps.longer),
+      (where_grows {place = place} keeps.longer below,
         λ bytes loaded. agrees bytes (keeps.loads place bytes below refl loaded));
 }
 
