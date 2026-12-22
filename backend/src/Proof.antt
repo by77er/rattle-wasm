@@ -9,6 +9,7 @@ pub mod Reaches
 pub mod Host
 pub mod Control
 pub mod Exposed
+pub mod Areas
 pub mod Frame
 pub mod Homes
 pub mod Moves
@@ -48,6 +49,7 @@ pub mod Memory
 pub mod Located
 pub mod Stores
 pub mod Steps
+pub mod Copies
 pub mod Accesses
 pub mod Callees
 pub mod Tables

@@ -289,6 +289,7 @@ mod _ (this : Activation) (scope : Scope this) (touched : List History.Access) (
         well_formed = st.well_formed;
         agree = st.frame.is_laid_out.in_frame.agree;
         shown = shown_of {this = this} {touched = touched} st.shows;
+        locals_ready = st.frame.is_laid_out.locals_ready;
         exposed_are_real = st.frame.is_laid_out.exposed_are_real;
       }
 
