@@ -22,7 +22,7 @@ from Wasm.Encoder use encoded_as
 use Wasm.Syntax as W
 from Wasm.Syntax use Module, done, ◌then◌, ◌⨾◌
 from WasmBackend.Helpers use helpers
-from WasmBackend.Bodies use calls_system, first_own, function_code, host_index, host_types, name_number
+from WasmBackend.Bodies use calls_system, first_own, function_code, host_index, host_types, exit_number
 from WasmBackend.Words use Frame, number_code
 from native.Bool use eqb, leb, ltb
 from native.List use drop, length, replicate, take
@@ -168,7 +168,7 @@ entry = record {
   type = W.plain;
   locals = [];
   body =
-    number_code (name_number "exit_group") then number_code first_frame then number_code image
+    number_code exit_number then number_code first_frame then number_code image
     then number_code 0 then number_code 0 then number_code 0 then number_code 0 then number_code 0
     then number_code 0 then W.call first_own ⨾ number_code 0 then number_code 0 then number_code 0 then number_code 0
     then number_code 0 then W.call (host_index calls_system) ⨾ W.drop ⨾ done

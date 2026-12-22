@@ -37,7 +37,7 @@ from WasmBackend.Proof.Exposed use ExposedAreReal
 from WasmBackend.Proof.Frame use
     Activation, Described, Scope, Stands, encoding_in, frame_pointer, rights_in, scene_of, the_frame
 from WasmBackend.Proof.Passing use IsInside, pushes_passed, word_for, word_found
-from WasmBackend.Proof.Reaches use Answers, ends, faults
+from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers, ends, faults
 from WasmBackend.Proof.Structure use Proves, cframe
 from WasmBackend.Proof.WordCode use Helps, Shows
 from WasmCompiler.Correct use then-then
@@ -161,30 +161,30 @@ mod _ (this : Activation) where
   passed_is_small _ (address_at _) = omega only this.fits.pointer
   passed_is_small _ (a_number _) = omega
 
-mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : Activation)
+mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation)
     (touched : List History.Access) (t : ℕ) (helps : Helps h wasm) (limit stack_limit : ℕ)
     (result : Concrete) where
   abbrev G : Scope this → Memory → Value → State → Stack → Type 0
   G = Gives this result
 
   -- A word goes back as it is.
-  by_word : (labels : ℕ → ℕ) (a : Operand) (scope : Scope this) (code rest : Code) (fuel : ℕ) (before : Memory)
+  by_word : (labels : ℕ → ℕ) (a : Operand) (scope : Scope this) (code rest : Code) (fuel : ℕ) (before : Now)
       (locals : Locals) (s : State) (vs : Stack) (value : Value)
       → is_word result ≡ true
       → bind (as_word this.context this.plan a)
-          (λ it. some (passed_code (cframe h wasm target answers this touched t G limit stack_limit result)
+          (λ it. some (passed_code (cframe h wasm platform answers this touched t G limit stack_limit result)
             stack_limit it then W.return ⨾ done))
         ≡ some code
       → Mir.read this.context locals a ≡ some value
-      → (st : Stands this scope touched t before locals s)
-      → After h wasm target answers (Stands this scope touched t) (G scope) limit labels before
+      → (st : Stands this scope touched t before.memory locals s)
+      → After h wasm platform answers (Stands this scope touched t) (G scope) limit labels before
           (Den.run_statement this.context (local_types this.f) (return a) locals) vs rest (run h wasm fuel s vs (code then rest))
   by_word labels a scope code rest fuel before locals s vs value is found is_read st =
       let (it, is_it, same) = bind_found (as_word this.context this.plan a) _ found in
       let (inside, holds, _) = word_found this a it value is_it is_read st.frame st.well_formed.has_bytes in
       let word = word_for this st.bytes it in
       let leads = pushes_passed h wasm this helps st stack_limit it inside vs in
-      let gives : G scope before value s (i64_of word ∷ vs) = λ _. record {
+      let gives : G scope before.memory value s (i64_of word ∷ vs) = λ _. record {
         word = word;
         rest = vs;
         has_word = refl;
@@ -194,7 +194,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
         in_frame = st.frame.is_laid_out.in_frame;
         exposed_are_real = st.frame.is_laid_out.exposed_are_real;
         shown = shown_of {this = this} {touched = touched} st.shows;
-        has_result = rw is (subst (λ own. Holds own (encoding_in this before) value (word_bytes word))
+        has_result = rw is (subst (λ own. Holds own (encoding_in this before.memory) value (word_bytes word))
             this.same_declarations holds);
       } in
       let tree_is : Den.run_statement this.context (local_types this.f) (return a) locals ≡ Den.or_fault (some (Den.returning value)) =
@@ -211,7 +211,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
 
   -- A value that is not a word goes to the result's address, and the result is 0.
   by_place : (labels : ℕ → ℕ) (a : Operand) (scope : Scope this) (code rest : Code) (fuel : ℕ)
-      (before : Memory) (locals : Locals) (s : State) (vs : Stack) (value : Value)
+      (before : Now) (locals : Locals) (s : State) (vs : Stack) (value : Value)
       → result ≡ this.result_type
       → is_word result ≡ false
       → has_type this.context value this.f.result ≡ true
@@ -222,8 +222,8 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
             λ c. some (c then number_code 0 then one W.return))
         ≡ some code
       → Mir.read this.context locals a ≡ some value
-      → (st : Stands this scope touched t before locals s)
-      → After h wasm target answers (Stands this scope touched t) (G scope) limit labels before
+      → (st : Stands this scope touched t before.memory locals s)
+      → After h wasm platform answers (Stands this scope touched t) (G scope) limit labels before
           (Den.run_statement this.context (local_types this.f) (return a) locals) vs rest
           (run h wasm fuel s vs (code then rest))
   unfolding CanCompute value
@@ -232,7 +232,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
       let (writes, is_writes, after_writes) =
         bind_found (Operands.write this.context this.plan this.places a to) _ found in
       let (c, is_c, same) = bind_found (command_code (code_frame (the_frame this)) t writes) _ after_writes in
-      let hp : Heap = record { memory = before; touched = touched } in
+      let hp : Heap = record { memory = before.memory; touched = touched } in
       let now : Poised this scope locals hp st.bytes = record { frame = st.frame; well_formed = st.well_formed } in
       let view = view_of now in
       let order = is_ordered this in
@@ -250,7 +250,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
             (subst (λ d. size d result ≡ some layout.size) this.same_declarations sized))
           low high in
       let unlent : InFrame (record this.start { is_lent = λ _. false; bytes = st.bytes })
-          (Described this) scope.blocks before st.bytes =
+          (Described this) scope.blocks before.memory st.bytes =
         let frame = st.frame.is_laid_out.in_frame in
         record {
           agree = frame.agree;
@@ -261,10 +261,10 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
         } in
       let stays_private : (address : ℕ) → this.start.top ≤ address
           → is_private this.setting this.start.memory address ≡ true
-          → is_private this.setting before address ≡ true =
+          → is_private this.setting before.memory address ≡ true =
         callers_stay_private unlent st.well_formed in
       let is_hidden : (address : ℕ) → this.result ≤ address → address < this.result + layout.size
-          → is_private this.setting before address ≡ true =
+          → is_private this.setting before.memory address ≡ true =
         λ address low high.
           stays_private address (omega only (lent.0, low)) (is_lent address low high).0 in
       let is_at : Is (scene_in view) (load_word Bits64 (below result_depth)) this.result = record {
@@ -288,7 +288,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
       let new = after (the_frame this) writes st.bytes in
       let changed : (address : ℕ)
           → (new address ≡ st.bytes address)
-            ⊎ ((is_private this.setting before address ≡ true)
+            ⊎ ((is_private this.setting before.memory address ≡ true)
               × ((address < this.start.top) ⊎ (this.start.is_lent address ≡ true))) =
         λ address.
           let cases : ((address < this.result) ⊎ (this.result + layout.size ≤ address))
@@ -297,7 +297,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
           | inl outside ↦ inl (done.changes.only address outside)
           | inr (low, high) ↦ inr (is_hidden address low high, inr (is_lent address low high).1)
         ] in
-      let gives : G scope before value did.state (i64_of 0 ∷ vs) = λ _. record {
+      let gives : G scope before.memory value did.state (i64_of 0 ∷ vs) = λ _. record {
         word = 0;
         rest = vs;
         has_word = refl;
@@ -309,7 +309,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
         in_frame = frame_after_writes st.frame.is_laid_out.in_frame new changed;
         exposed_are_real = st.frame.is_laid_out.exposed_are_real;
         shown = shown_of {this = this} {touched = touched} did.shows;
-        has_result = rw is (subst (λ own. Holds own (encoding_in this before) value (bytes_from this.result new))
+        has_result = rw is (subst (λ own. Holds own (encoding_in this before.memory) value (bytes_from this.result new))
             this.same_declarations done.holds);
       } in
       rw (← some-injective _ _ same, then-then c (number_code 0 then one W.return) rest) (
@@ -325,15 +325,15 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
 
   -- Either way, MIR's value goes back unless MIR faults.
   by_value : (labels : ℕ → ℕ) (a : Operand) (scope : Scope this) (code rest : Code) (fuel : ℕ)
-      (before : Memory) (locals : Locals) (s : State) (vs : Stack) (value : Value)
-      → return_code (cframe h wasm target answers this touched t G limit stack_limit result) stack_limit
+      (before : Now) (locals : Locals) (s : State) (vs : Stack) (value : Value)
+      → return_code (cframe h wasm platform answers this touched t G limit stack_limit result) stack_limit
           this.context this.plan t result a ≡ some code
       → result ≡ this.result_type
       → Mir.read this.context locals a ≡ some value
-      → (st : Stands this scope touched t before locals s)
+      → (st : Stands this scope touched t before.memory locals s)
       → (typed : Bool) → has_type this.context value this.f.result ≡ typed
       → (kind : Bool) → is_word result ≡ kind
-      → After h wasm target answers (Stands this scope touched t) (G scope) limit labels before
+      → After h wasm platform answers (Stands this scope touched t) (G scope) limit labels before
           (Den.run_statement this.context (local_types this.f) (return a) locals) vs rest
           (run h wasm fuel s vs (code then rest))
   unfolding return_code
@@ -347,13 +347,13 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
 
   -- `return` hands back MIR's value.
   pub returns_ok : result ≡ this.result_type → (a : Operand)
-      → Proves h wasm target answers this touched t G limit stack_limit result (return a)
+      → Proves h wasm platform answers this touched t G limit stack_limit result (return a)
   unfolding run_statement
   returns_ok same_result a scope top depth exits labels code matches _ found rest fuel before locals s vs st within =
       by_read (Mir.read this.context locals a) refl
     where
       by_read : (o : Option Value) → Mir.read this.context locals a ≡ o
-          → After h wasm target answers (Stands this scope touched t) (G scope) limit labels before
+          → After h wasm platform answers (Stands this scope touched t) (G scope) limit labels before
               (Den.run_statement this.context (local_types this.f) (return a) locals) vs rest
               (run h wasm fuel s vs (code then rest))
       by_read none is = may_fault {after = before} (rw is (faults (root-node _)))

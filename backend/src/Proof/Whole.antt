@@ -30,13 +30,13 @@ from Wasm.Numbers use zero_of
 from WasmCompiler.Straight use straight
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, done, function_in, i64_of, own, ◌then◌, ◌⨾◌
-from WasmBackend.Bodies use calls_system, first_own, host_index, name_number
+from WasmBackend.Bodies use calls_system, first_own, host_index, exit_number
 from WasmBackend.Program use
     Layout, Tree, entry, first_frame, frame_for, image, laid, leaf, module_of, numbered, places_in,
     stack_bottom, stack_size
 from WasmBackend.Proof.Convention use Described, Entry, Shown, lent_by
 from WasmBackend.Proof.Exposed use ExposedAreReal
-from WasmBackend.Proof.Reaches use End, aborted, faulted, returned
+from WasmBackend.Proof.Reaches use End, Now, aborted, faulted, now_of, returned, stopped
 from WasmBackend.Proof.Linking use at_index, module_helps, one_tree, placed, places_fit
 from WasmBackend.Proof.Indirect use tabled_here
 from Wasm.Step use entry_in
@@ -60,7 +60,7 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 -- What the entry pushes before it calls `main`, from the bottom.
 abbrev pub pushes : Code
 pushes =
-    number_code (name_number "exit_group") then number_code first_frame then number_code image
+    number_code (exit_number) then number_code first_frame then number_code image
     then number_code 0 then number_code 0 then number_code 0 then number_code 0 then number_code 0
     then number_code 0
 
@@ -77,7 +77,7 @@ entry_is = refl
 abbrev pub pushed : Stack
 pushed =
     i64_of 0 ∷ i64_of 0 ∷ i64_of 0 ∷ i64_of 0 ∷ i64_of 0 ∷ i64_of 0 ∷ i64_of image ∷ i64_of first_frame
-    ∷ i64_of (name_number "exit_group" % 2 ^ 64) ∷ []
+    ∷ i64_of (exit_number % 2 ^ 64) ∷ []
 
 abbrev pub main_words : List W.Value
 main_words = i64_of first_frame ∷ i64_of image ∷ map i64_of (take 6 ([] ++ replicate 6 0))
@@ -85,17 +85,20 @@ main_words = i64_of first_frame ∷ i64_of image ∷ map i64_of (take 6 ([] ++ r
 -- ---- How the program may end
 
 -- `Mir later end`: MIR's call of `main` may end so.
-pub data ProgramEnds (h : Host) (m : Module) (Mir : Memory → End Value → Type 0) : Outcome → Type 0
+pub data ProgramEnds (h : Host) (m : Module) (Mir : Now → End Value → Type 0) : Outcome → Type 0
     where
   runs_out : ProgramEnds h m Mir out_of_fuel
-  may_fault : {o : Outcome} {later : Memory} → Mir later faulted → ProgramEnds h m Mir o
-  traps : {later : Memory} {kind : RattleLanguage.Syntax.AbortKind} → Mir later (aborted kind)
+  may_fault : {o : Outcome} {later : Now} → Mir later faulted → ProgramEnds h m Mir o
+  traps : {later : Now} {kind : RattleLanguage.Syntax.AbortKind} → Mir later (aborted kind)
       → ProgramEnds h m Mir trapping
-  exits : {later : Memory} {value : Value} {word fuel : ℕ} {s : State}
+  -- MIR's program exits through a system call (`RattleMachine.Machine.stopped`): the host gives no
+  -- reply, so the run traps. The call's status is in the trace of MIR's run.
+  calls_exit : {later : Now} → Mir later stopped → ProgramEnds h m Mir trapping
+  exits : {later : Now} {value : Value} {word fuel : ℕ} {s : State}
       → Mir later (returned value)
       → word < 2 ^ 64
       → ProgramEnds h m Mir
-          (run h m fuel s (i64_of word ∷ i64_of (name_number "exit_group" % 2 ^ 64) ∷ []) exiting)
+          (run h m fuel s (i64_of word ∷ i64_of (exit_number % 2 ^ 64) ∷ []) exiting)
 
 -- ---- MIR's first memory
 
@@ -264,7 +267,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
             → RestHere this t depth result)
         where
       abbrev answered : (depth : ℕ)
-          → Answered h m x86_64 (enter setting.program) setting image places
+          → Answered h m (F.platform_of x86_64 setting) (enter setting.program) setting image places
               (F.IsFor h m helps stops x86_64 setting image places 0 stack_bottom low_limit
                 (omega only) (omega only) stack_low (omega only) static_address has_tables fits_here
                 is_for_x86 refl [])
@@ -289,11 +292,13 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
       first = record { store = initial m; locals = [] }
 
       abbrev pub exit_name : W.Value
-      exit_name = i64_of (name_number "exit_group" % 2 ^ 64)
+      exit_name = i64_of (exit_number % 2 ^ 64)
 
       -- MIR's call of `main`, with its calls at most `depth` deep.
-      abbrev pub Mir : ℕ → Memory → End Value → Type 0
-      Mir depth = answers_at x86_64 (enter setting.program) (suc depth) launch.memory main_call
+      abbrev pub Mir : ℕ → Now → End Value → Type 0
+      Mir depth =
+          answers_at (F.platform_of x86_64 setting) (enter setting.program) (suc depth) (now_of launch.memory [])
+            main_call
 
       -- However `main` ends, the entry ends as the program may.
       after_main : {depth fuel : ℕ} {o : Outcome}
@@ -304,6 +309,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
       after_main Ends.runs_out = ProgramEnds.runs_out
       after_main (Ends.may_fault it) = ProgramEnds.may_fault it
       after_main (Ends.traps it) = ProgramEnds.traps it
+      after_main (Ends.halts it) = ProgramEnds.calls_exit it
       after_main (Ends.gives it exit) = ProgramEnds.exits it exit.small
 
       -- The call of `main`, one step in.
@@ -338,7 +344,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
           calling (suc zero) _ = ProgramEnds.runs_out
           calling (suc (suc more)) within =
               let ends =
-                answered fuel first_own main_code main_call launch.memory (initial m) main_words more
+                answered fuel first_own main_code main_call launch.memory [] (initial m) main_words more
                   is_for main_entry (omega only within) in
               rw (WasmBackend.Proof.Runs.begins h m (suc more) first pushed (W.call first_own) exiting,
                   calls_main more)

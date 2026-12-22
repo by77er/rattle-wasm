@@ -20,7 +20,7 @@ from RattleMiniProof.Machine.Words use after_has_bytes
 from RattleTrees.Tree use Tree, pure, root, trigger, ◌>>=◌
 from RattleTrees.Proofs.Tree use root-bind, root-node
 from RattleDenotation.Denotation use or_fault
-from WasmBackend.Proof.Reaches use faults, faults-bind
+from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, faults, faults-bind
 from WasmBackend.Proof.Control use prefixed, returns
 from std.Option use Option, none
 from RattleTrees.Node use op, ◌⊕◌
@@ -37,18 +37,18 @@ from WasmBackend.Words use command_code
 from WasmBackend.Proof.Assigning use stays_well_formed
 from WasmBackend.Proof.Commands use Does, command_runs, reshow
 from WasmBackend.Proof.Control use
-    After, goes_on, hands_back, leaves, may_fault, spent, stops, strays
+    After, goes_on, hands_back, leaves, may_fault, spent, stops, strays, halts
 from WasmBackend.Proof.Frame use Activation, Scope, Stands, frame_pointer, rights_in, the_frame
 from WasmBackend.Proof.Homes use IsScratch, is_ordered, is_unreachable, with_scratch
 from WasmBackend.Proof.Laying use SameAbove
 from WasmBackend.Proof.Passing use word_for
-from WasmBackend.Proof.Reaches use Answers, Reaches, calls
+from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Trace, Answers, Reaches, calls
 from WasmBackend.Proof.Runs use Leads
 from WasmBackend.Proof.Spilling use AreInside, spills, spills_code, spills_run
 from WasmBackend.Proof.Statements use from_some
 from WasmBackend.Proof.WordCode use Helps, code_frame
 from RattleDenotation.Denotation use Flow
-from WasmBackend.Proof.Reaches use faulted, returned
+from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, faulted, returned
 from native.List use get_elem?, length
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -72,7 +72,7 @@ from RattleTrees.Proofs.Tree use pure-bind
 from WasmBackend.Proof.CallSite use AtCall, entry_of, invocation_of, params_of
 from WasmBackend.Proof.Convention use Exit
 from WasmBackend.Proof.Returned use after_return, kept_code
-from WasmBackend.Proof.Reaches use call_aborts, call_faults
+from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, call_aborts, call_faults, call_stops
 use WasmBackend.Proof.Answering as A
 from Wasm.Step use split
 from RattleDenotation.Expressions use read
@@ -109,13 +109,13 @@ from native.List use drop
 
 -- ---- MIR's call node
 
-mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (Fits : Memory → Locals → State → Type 0)
+mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (Fits : Memory → Locals → State → Type 0)
     (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) where
-  abbrev Then : (labels : ℕ → ℕ) → Memory → Tree (Op ⊕ Call) Flow → Stack → Code → Outcome → Type 0
-  Then = After h wasm target answers Fits Gives limit
+  abbrev Then : (labels : ℕ → ℕ) → Now → Tree (Op ⊕ Call) Flow → Stack → Code → Outcome → Type 0
+  Then = After h wasm platform answers Fits Gives limit
 
   -- The call gave `v`, and the code goes on as MIR does after it.
-  pub called : {labels : ℕ → ℕ} {m middle : Memory} {t : Tree (Op ⊕ Call) Flow} {i : Invocation}
+  pub called : {labels : ℕ → ℕ} {m middle : Now} {t : Tree (Op ⊕ Call) Flow} {i : Invocation}
       {next : Value → Tree (Op ⊕ Call) Flow} {v : Value} {vs : Stack} {rest : Code} {o : Outcome}
       → root t ≡ op (inr i) next
       → answers m i middle (returned v)
@@ -124,6 +124,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (Fits : M
   called _ _ (spent is) = spent is
   called is answer (may_fault it) = may_fault (calls is answer it)
   called is answer (stops it e) = stops (calls is answer it) e
+  called is answer (halts it e) = halts (calls is answer it) e
   called is answer (goes_on {fuel = fuel} it fits w e) = goes_on {fuel = fuel} (calls is answer it) fits w e
   called is answer (leaves {depth = depth} it fits e) = leaves {depth = depth} (calls is answer it) fits e
   called is answer (hands_back it gives e) = hands_back (calls is answer it) gives e
@@ -206,7 +207,9 @@ mod _ (h : Host) (wasm : Module) (answers : Answers) (IsFor : ℕ → W.Function
   pub data Through (m : Memory) (s : State) (i : Invocation) (params : List W.Value) (vs : Stack)
       (rest : Code) (fuel : ℕ) : Outcome → Type 0 where
     short : Through m s i params vs rest fuel out_of_fuel
-    faults_anyway : {o : Outcome} {m' : Memory} → answers m i m' faulted → Through m s i params vs rest fuel o
+    faults_anyway : {o : Outcome}
+        → ((trace : Trace) → (m' : Now) × answers (now_of m trace) i m' faulted)
+        → Through m s i params vs rest fuel o
     enters : {g g' : ℕ} (x : ℕ) (f : W.Function) → IsFor x f i
         → suc g ≤ fuel → g' ≤ fuel
         → Through m s i params vs rest fuel
@@ -261,7 +264,7 @@ joined a b c d e k1 k2 rest =
 
 -- ---- The call statement
 
-mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : Activation) (touched : List History.Access)
+mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation) (touched : List History.Access)
     (t : ℕ) (helps : Helps h wasm) (Gives : Scope this → Memory → Value → State → Stack → Type 0) (limit : ℕ)
     (stack_limit : ℕ) (result : Concrete) (IsFor : ℕ → W.Function → Invocation → Type 0) where
   abbrev cf : WasmBackend.Words.Frame
@@ -289,26 +292,26 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
   -- The compiled functions end as MIR's calls may, with less fuel than the caller has.
   abbrev pub Callees : Type 0
   Callees =
-      (x : ℕ) (f : W.Function) (i : Invocation) (memory : Memory) (store : Store)
+      (x : ℕ) (f : W.Function) (i : Invocation) (memory : Memory) (trace : Trace) (store : Store)
       (params : List W.Value) (g : ℕ)
       → IsFor x f i
       → (entry : Entry this.setting this.image this.places i memory store params)
       → suc g ≤ limit
-      → Ends this.setting this.image this.places (answers memory i) entry
+      → Ends this.setting this.image this.places (answers (now_of memory trace) i) entry
           (run h wasm g (record { store = store; locals = params ++ map zero_of f.locals }) [] f.body)
 
-  abbrev ThenIn : Scope this → (ℕ → ℕ) → Memory → Tree (Op ⊕ Call) Flow → Stack → Code → Outcome → Type 0
-  ThenIn scope = After h wasm target answers (Stands this scope touched t) (Gives scope) limit
+  abbrev ThenIn : Scope this → (ℕ → ℕ) → Now → Tree (Op ⊕ Call) Flow → Stack → Code → Outcome → Type 0
+  ThenIn scope = After h wasm platform answers (Stands this scope touched t) (Gives scope) limit
 
   -- A step of MIR's that faults when the option is missing.
-  unless_faults : {scope : Scope this} {labels : ℕ → ℕ} {before : Memory} {B : Type 0} {vs : Stack}
+  unless_faults : {scope : Scope this} {labels : ℕ → ℕ} {before : Now} {B : Type 0} {vs : Stack}
       {rest : Code} {out : Outcome} (o : Option B) (next : B → Tree (Op ⊕ Call) Flow)
       → ((b : B) → o ≡ some b → ThenIn scope labels before (next b) vs rest out)
       → ThenIn scope labels before (or_fault o >>= next) vs rest out
   unless_faults {before = before} none next _ = may_fault {after = before} (faults-bind next (faults (root-node _)))
   unless_faults {scope} (some b) next k =
-      prefixed h wasm target answers (Stands this scope touched t) (Gives scope) limit
-        (returns h wasm target answers (Stands this scope touched t) (Gives scope) limit b) (k b refl)
+      prefixed h wasm platform answers (Stands this scope touched t) (Gives scope) limit
+        (returns h wasm platform answers (Stands this scope touched t) (Gives scope) limit b) (k b refl)
 
   -- The call node of MIR's tree for a call.
   pub call_root : (i : Invocation) (f : Value → Tree (Op ⊕ Call) Flow)
@@ -320,8 +323,8 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
   -- MIR writes the result in the target local, as the code keeps it.
   finishes : {scope : Scope this} {labels : ℕ → ℕ} {before : Memory} {locals : Locals} {s : State}
       (c : AtCall this scope touched t before locals s) (to : ℕ) → this.plan.home to ≡ some c.home
-      → {later : Memory} {store' : Store} {w : ℕ} {v : Value}
-      → Exit this.setting this.image this.places (entry_of this scope touched t c) later store' w v
+      → {later : Now} {store' : Store} {w : ℕ} {v : Value}
+      → Exit this.setting this.image this.places (entry_of this scope touched t c) later.memory store' w v
       → (vs : Stack) (rest : Code) (g : ℕ) → g ≤ limit
       → ThenIn scope labels later (finish_with this.context (local_types this.f) locals to v) vs rest
           (run h wasm g (record s { store = store' }) (i64_of w ∷ vs)
@@ -343,14 +346,14 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
                 | inl ran_out ↦ spent ran_out
                 | inr (g', le, is) ↦
                     goes_on {fuel = g'}
-                      (returns h wasm target answers (Stands this scope touched t) (Gives scope) limit _)
+                      (returns h wasm platform answers (Stands this scope touched t) (Gives scope) limit _)
                       stands (omega only (le, within)) is
               ]))
             λ untyped. rw (listed, untyped) (may_fault {after = later} (faults (root-node _)))
 
   -- How the callee ends, as MIR's call may.
-  after_ends : {scope : Scope this} {labels : ℕ → ℕ} {before : Memory} {locals : Locals} {s : State}
-      (c : AtCall this scope touched t before locals s) (to : ℕ) → this.plan.home to ≡ some c.home
+  after_ends : {scope : Scope this} {labels : ℕ → ℕ} {before : Now} {locals : Locals} {s : State}
+      (c : AtCall this scope touched t before.memory locals s) (to : ℕ) → this.plan.home to ≡ some c.home
       → (vs : Stack) (rest : Code) (g : ℕ) → g ≤ limit
       → {o : Outcome}
       → Ends this.setting this.image this.places (answers before (invocation_of this scope touched t c))
@@ -365,9 +368,10 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
   after_ends c to is_home vs rest g within A.runs_out = spent refl
   after_ends c to is_home vs rest g within (A.may_fault mir) = may_fault (call_faults (call_root _ _) mir)
   after_ends c to is_home vs rest g within (A.traps mir) = stops (call_aborts (call_root _ _) mir) refl
+  after_ends c to is_home vs rest g within (A.halts mir) = halts (call_stops (call_root _ _) mir) refl
   after_ends {scope} {labels} {before} {locals} {s} c to is_home vs rest g within
         (A.gives {later = later} {s = sc} {word = w} {value = v} mir exit) =
-      called h wasm target answers (Stands this scope touched t) (Gives scope) limit (call_root _ _) mir
+      called h wasm platform answers (Stands this scope touched t) (Gives scope) limit (call_root _ _) mir
         (subst (λ tree. ThenIn scope labels later tree vs rest
             (run h wasm g (record s { store = sc.store }) (i64_of w ∷ vs)
               (kept_code h wasm this scope touched t helps stack_limit c.home then rest)))
@@ -376,11 +380,11 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
 
   -- What the call's code does, as MIR's call node says.
   after_through : Callees
-      → {scope : Scope this} {labels : ℕ → ℕ} {before : Memory} {locals : Locals} {s : State}
-      (c : AtCall this scope touched t before locals s) (to : ℕ) → this.plan.home to ≡ some c.home
+      → {scope : Scope this} {labels : ℕ → ℕ} {before : Now} {locals : Locals} {s : State}
+      (c : AtCall this scope touched t before.memory locals s) (to : ℕ) → this.plan.home to ≡ some c.home
       → (vs : Stack) (rest : Code) (fuel : ℕ) → fuel ≤ limit
       → {o : Outcome}
-      → Through h wasm answers IsFor before s (invocation_of this scope touched t c)
+      → Through h wasm answers IsFor before.memory s (invocation_of this scope touched t c)
           (params_of this scope touched t c) vs
           (kept_code h wasm this scope touched t helps stack_limit c.home then rest) fuel o
       → ThenIn scope labels before
@@ -388,12 +392,12 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
             >>= finish_with this.context (local_types this.f) locals to)
           vs rest o
   after_through _ c to is_home vs rest fuel within short = spent refl
-  after_through _ c to is_home vs rest fuel within (faults_anyway answer) =
-      may_fault (call_faults (call_root _ _) answer)
+  after_through _ {before = before} c to is_home vs rest fuel within (faults_anyway answer) =
+      let it = answer before.trace in may_fault {after = it.0} (call_faults (call_root _ _) it.1)
   after_through callees {scope = scope} {before = before} {s = s} c to is_home vs rest fuel within
         (enters {g = g} {g' = g'} x f is_for le le') =
       after_ends c to is_home vs rest g' (omega only (le', within))
-        (callees x f (invocation_of this scope touched t c) before s.store (params_of this scope touched t c) g
+        (callees x f (invocation_of this scope touched t c) before.memory before.trace s.store (params_of this scope touched t c) g
           is_for (entry_of this scope touched t c) (omega only (le, within)))
 
   -- ---- The call's code
@@ -407,8 +411,8 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
       → (writes : Code) → command_code cf t laid.command ≡ some writes
       → this.plan.limit + 8 * (length laid.passed - 6) ≤ this.plan.size
       → (how : Code) → call_target cf stack_limit word (length laid.passed) ≡ some how
-      → (rest : Code) (fuel : ℕ) (before : Memory) (locals : Locals) (s : State) (vs : Stack)
-      → Stands this scope touched t before locals s → fuel ≤ limit
+      → (rest : Code) (fuel : ℕ) (before : Now) (locals : Locals) (s : State) (vs : Stack)
+      → Stands this scope touched t before.memory locals s → fuel ≤ limit
       → (callee : Callee) → read_callee this.context locals name ≡ some callee
       → (values : List Value) → traverse (read this.context locals) arguments ≡ some values
       → ThenIn scope labels before
@@ -426,7 +430,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
   runs_call calling callees {scope} {labels} to name arguments top at_top home is_home word is_word_code
         laid is_laid writes is_writes fits how is_how rest fuel before locals s vs st within callee
         is_callee values are_read =
-      let hp : Heap = record { memory = before; touched = touched } in
+      let hp : Heap = record { memory = before.memory; touched = touched } in
       let rights = rights_in this hp in
       let order = is_ordered this in
       let facts = home_facts this to home is_home in
@@ -440,7 +444,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
           (command_runs h wasm (the_frame this) this.fits rights helps t laid.command) in
       let did = does st.bytes st.well_formed.has_bytes laid_ok.can_run s st.shows st.room vs in
       let bytes1 = after (the_frame this) laid.command st.bytes in
-      let st1 : Stands this scope touched t before locals did.state = record {
+      let st1 : Stands this scope touched t before.memory locals did.state = record {
         bytes = bytes1;
         well_formed =
             stays_well_formed bytes1 st.well_formed laid_ok.are_bytes λ a. elim (laid_ok.changes a) [
@@ -463,13 +467,13 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
           dropped_fits vs in
       let st2 = spilt.stands in
       let s2 = spilt.state in
-      let c : AtCall this scope touched t before locals s2 = record {
+      let c : AtCall this scope touched t before.memory locals s2 = record {
         st = st2;
         callee = callee;
         values = values;
         passed = laid.passed;
         home = home;
-        are_passed = still_passed this scope before values laid.passed spilt.same_above laid_ok.passed;
+        are_passed = still_passed this scope before.memory values laid.passed spilt.same_above laid_ok.passed;
         spills = λ j it found.
             spilt.holds j it found
             ∙ sym (same_word this it (inside_at this (drop 6 laid.passed) dropped_inside j it found)
@@ -509,7 +513,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
             (leads_then h wasm spilt.leads
               (leads_then h wasm push_frame (leads_then h wasm push_result push_words)))) in
       -- The call.
-      let by = calling scope before locals s2 st2 name word is_word_code in
+      let by = calling scope before.memory locals s2 st2 name word is_word_code in
       let how_ok : call_target cf stack_limit word (length values) ≡ some how =
         subst (λ n. call_target cf stack_limit word n ≡ some how) count is_how in
       let length_ok : length (params_of this scope touched t c) ≡ 8 =
@@ -536,7 +540,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
   -- ---- The call statement
 
   pub calls_ok : Calling → Callees → (to : ℕ) (name : FunctionRef) (arguments : List Operand)
-      → Proves h wasm target answers this touched t Gives limit stack_limit result (call to name arguments)
+      → Proves h wasm platform answers this touched t Gives limit stack_limit result (call to name arguments)
   unfolding B.run_statement function_call
   calls_ok calling callees to name arguments scope top depth exits labels code matches at_top found rest
         fuel before locals s vs st within =
@@ -553,7 +557,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
       let fits : this.plan.limit + 8 * (length laid.passed - 6) ≤ this.plan.size = grind_qf only room_test in
       let (_, _, is_own, is_concrete, _, _, _, _) = this.is_planned.is_home to home is_home in
       let result_is : bind (get_elem? types to) (concrete context) ≡ some home.type = rw is_own is_concrete in
-      let shallow = (calling scope before locals s st name word is_word_code).shallow in
+      let shallow = (calling scope before.memory locals s st name word is_word_code).shallow in
       let after_callee : Callee → Tree (Op ⊕ Call) Flow = λ callee.
         or_fault (traverse (read context locals) arguments) >>= λ values.
         or_fault (bind (get_elem? types to) (concrete context)) >>= λ result'.

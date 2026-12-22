@@ -16,7 +16,7 @@ from Rattle.object.types use symbol-Runtime as Runtime
 from RattleDenotation.Context use Context, concrete
 from RattleDenotation.Denotation use context_of
 from RattleDenotation.Tables use late_method
-from RattleLanguage.Options use all, bind, is_some, only_if, traverse, ◌>>=◌
+from RattleLanguage.Options use all, bind, find, is_some, only_if, traverse, ◌>>=◌
 from RattleLanguage.Syntax use
     AbortKind, Arms, Body, Function, FunctionId, FunctionRef, IntTy, Intrinsic, Operand, Rvalue,
     Statement, Ty, abort, arm, assign, atomic_load, atomic_store, block, call, compare_exchange,
@@ -47,7 +47,9 @@ from RattleMini.Words use ◌⨾◌ as ◌⨾ᶜ◌
 from RattleMini.Operands use unless_among
 from RattleMini.Numbers use of_word
 from RattleMini.Objects use as_integer, get, load_integer, set, store_integer
-from RattleLemmas.Text use codes
+from RattleCallTable.Abi.Sysno use Sysno, number
+from RattleLinux.Calls use Entry, allowed
+from RattleLinux.SystemCalls use same_name
 from Prim.Native.String use String
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, FloatTy, FunctionType, Instr, ValueTy, done, i64_of, int, ◌then◌, ◌⨾◌
@@ -63,7 +65,7 @@ from std.Option use Option, none, some
 
 pub data Host : Type 0 where
   overflows panics : Host  -- neither returns
-  calls_system : Host  -- the first eight bytes of its name, and six words
+  calls_system : Host  -- its number, and six words
   maps unmaps remaps : Host
 
 abbrev pub host_index : Host → ℕ
@@ -94,13 +96,24 @@ host_types =
 abbrev pub first_own : ℕ
 first_own = 9
 
--- A system call's name, by its first eight bytes, which is enough for those the host knows.
-unfoldable pub bytes_number : List ℕ → ℕ
-bytes_number [] = 0
-bytes_number (first ∷ rest) = first + 256 * bytes_number rest
+-- A system call goes by its number in Linux on x86-64, from Rattle's table of the calls that a
+-- program may make (`RattleLinux.Calls.allowed`). A name for one command of a call, such as
+-- `fcntl_getfl`, has the call's number, and the command is among the words, as in x86-64, where
+-- `RattleLinux.SystemCalls.name_for` tells them apart. `report` is the runtime's own: it has a
+-- number that Linux has none for. A name that is not in the table has none, and isn't compiled.
+abbrev pub report_number : ℕ
+report_number = 2 ^ 32
 
-abbrev pub name_number : String → ℕ
-name_number name = bytes_number (take 8 (codes name))
+abbrev pub call_number : String → Option ℕ
+call_number name =
+    elim (same_name "report" name) [
+      | true ↦ some report_number
+      | false ↦ bind (find (λ (it : Entry). same_name it.0 name) allowed) λ it. some (number it.1)
+    ]
+
+-- The call that the entry makes when `main` returns.
+abbrev pub exit_number : ℕ
+exit_number = number Sysno.exit_group
 
 abbrev pub stops : Host → Code
 stops h = W.call (host_index h) ⨾ W.unreachable ⨾ done
@@ -362,8 +375,9 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
         bind (plan.home to) λ home. host_call remaps [ a, b, c ] home
     special to (intrinsic (system_call name) operands) =
         bind (plan.home to) λ home. do
+          number ← call_number name
           passed ← traverse (as_word context plan) (take 6 operands)
-          some (number_code (name_number name)
+          some (number_code number
               then all_passed passed then all_passed (replicate (6 - length passed) (a_number 0))
               then W.call (host_index calls_system) ⨾ keep temporary home)
     -- There is one thread. A wait may end at once, as MIR lets it; a wake finds no one; and a new
