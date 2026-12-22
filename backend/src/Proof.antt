@@ -6,6 +6,7 @@ pub mod WordCode
 pub mod Commands
 pub mod Alone
 pub mod Reaches
+pub mod Host
 pub mod Control
 pub mod Exposed
 pub mod Frame
@@ -29,6 +30,7 @@ pub mod Returning
 pub mod Laying
 pub mod Spilling
 pub mod Returned
+pub mod HostCalls
 pub mod Calls
 pub mod CallSite
 pub mod Entering

@@ -22,8 +22,13 @@ from RattleDenotation.Operations use
     find_thread_local, for_frame, for_scope, for_tables, on_memory, on_world, remap_pages, reserve,
     spawn, wait, wake
 from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp
-from RattleDenotation.Platform use Event, SystemCall, spawn_refused
+from RattleDenotation.Platform use
+    Buffer, Event, Exchange, OpenCall, SystemCall, SystemRequest, replied, requested, spawn_refused
 from RattleMachine.World use refusals
+from RattleDenotation.Operations use system_call
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Target use signed_word
+from RattleLanguage.Value use fits
 from Prim.Native.String use String
 from std.List use List, [], ◌++◌, ◌∷◌
 from RattleLanguage.Syntax use AbortKind, Ordering, StaticId, stack_overflow, table_overflow
@@ -32,8 +37,9 @@ from RattleLanguage.Value use Pointer, Value
 from RattleMemory.Memory use Memory, MemoryChoice, perform_memory
 from RattleMemory.ThreadLocals use own_copy
 from Prim.Native.Nat use ℕ
-from std.Bool use Bool, false
-from WasmBackend.Proof.Alone use atomic_alone, futex_word, main_thread, remap_alone
+from std.Bool use Bool, false, true
+from WasmBackend.Proof.Alone use
+    atomic_alone, exchange_of, fill_alone, futex_word, main_thread, remap_alone, start_call_alone
 from RattleMemory.Result use done, undefined
 from RattleTrees.Node use Arity, Choice, Node, choose, fault, graft, op, ret, ◌⊕◌
 from RattleTrees.Proofs.Tree use root-bind, root_injective
@@ -206,6 +212,50 @@ pub data Reaches (platform : Platform) (answers : Answers) {A : Type 0}
       → remap_alone platform.target pointer size new_size choice m.memory ≡ undefined
       → Reaches platform answers m t m faulted
 
+  -- ---- System calls (`RattleMachine.Machine`'s `calls_platform` and `await_reply`, thread 0)
+  -- The platform replies as the call's row allows, after the request is in the trace.
+  replies : {m m' : Now} {middle : Memory} {t : Tree (Op ⊕ Call) A} {end : End A} {name : String}
+      {operands : List Value} {next : ℤ → Tree (Op ⊕ Call) A} {row : SystemCall} {opened : OpenCall}
+      {junk : ℕ → ℕ} {received : List (List ℕ)} {result : ℤ}
+      → root t ≡ op (inl (system_call name operands)) next
+      → platform.system_calls name ≡ some row
+      → start_call_alone platform.target (some row) name operands junk m.memory ≡ done opened
+      → row.exits ≡ false
+      → fill_alone platform.target opened.filled received m.memory ≡ done middle
+      → fits (signed_word platform.target) result ≡ true
+      → row.allows (m.trace ++ [ requested main_thread opened.request ]) (exchange_of opened received result)
+        ≡ true
+      → Reaches platform answers
+          (now_of middle
+            (m.trace ++ [ requested main_thread opened.request,
+              replied main_thread (exchange_of opened received result) ]))
+          (next result) m' end
+      → Reaches platform answers m t m' end
+  -- A call that exits ends the program once it is asked.
+  exits_program : {m : Now} {t : Tree (Op ⊕ Call) A} {name : String} {operands : List Value}
+      {next : ℤ → Tree (Op ⊕ Call) A} {row : SystemCall} {opened : OpenCall} {junk : ℕ → ℕ}
+      → root t ≡ op (inl (system_call name operands)) next
+      → platform.system_calls name ≡ some row
+      → start_call_alone platform.target (some row) name operands junk m.memory ≡ done opened
+      → row.exits ≡ true
+      → Reaches platform answers m t (now_of m.memory (m.trace ++ [ requested main_thread opened.request ]))
+          stopped
+  call_misuses : {m : Now} {t : Tree (Op ⊕ Call) A} {name : String} {operands : List Value}
+      {next : ℤ → Tree (Op ⊕ Call) A} {junk : ℕ → ℕ}
+      → root t ≡ op (inl (system_call name operands)) next
+      → start_call_alone platform.target (platform.system_calls name) name operands junk m.memory ≡ undefined
+      → Reaches platform answers m t m faulted
+  -- A reply that MIR can't write.
+  fill_misuses : {m : Now} {t : Tree (Op ⊕ Call) A} {name : String} {operands : List Value}
+      {next : ℤ → Tree (Op ⊕ Call) A} {row : SystemCall} {opened : OpenCall} {junk : ℕ → ℕ}
+      {received : List (List ℕ)}
+      → root t ≡ op (inl (system_call name operands)) next
+      → platform.system_calls name ≡ some row
+      → start_call_alone platform.target (some row) name operands junk m.memory ≡ done opened
+      → row.exits ≡ false
+      → fill_alone platform.target opened.filled received m.memory ≡ undefined
+      → Reaches platform answers m t m faulted
+
 mod _ {platform : Platform} {answers : Answers} {A B : Type 0} (f : A → Tree (Op ⊕ Call) B) where
   abbrev grafted : Node (Op ⊕ Call) A (Tree (Op ⊕ Call) A) → Node (Op ⊕ Call) B (Tree (Op ⊕ Call) B)
   grafted n = graft (λ a. root (f a)) (λ u. u >>= f) n
@@ -244,6 +294,11 @@ mod _ {platform : Platform} {answers : Answers} {A B : Type 0} (f : A → Tree (
       finds_local {address = address} {next = λ c. after c >>= f} (begins is) does (reaches-bind rest next)
   reaches-bind (remaps {choice = choice} {next = after} is does rest) next =
       remaps {choice = choice} {next = λ c. after c >>= f} (begins is) does (reaches-bind rest next)
+  reaches-bind
+      (replies {next = after} {junk = junk} {received = received} is row started goes filled fit allowed rest)
+      next =
+      replies {next = λ c. after c >>= f} {junk = junk} {received = received} (begins is) row started goes
+        filled fit allowed (reaches-bind rest next)
 
   pub faults-bind : {m m' : Now} {t : Tree (Op ⊕ Call) A}
       → Reaches platform answers m t m' faulted
@@ -280,6 +335,15 @@ mod _ {platform : Platform} {answers : Answers} {A B : Type 0} (f : A → Tree (
       remaps {choice = choice} {next = λ c. after c >>= f} (begins is) does (faults-bind rest)
   faults-bind (remap_misuses {choice = choice} {next = after} is does) =
       remap_misuses {choice = choice} {next = λ c. after c >>= f} (begins is) does
+  faults-bind
+      (replies {next = after} {junk = junk} {received = received} is row started goes filled fit allowed rest) =
+      replies {next = λ c. after c >>= f} {junk = junk} {received = received} (begins is) row started goes
+        filled fit allowed (faults-bind rest)
+  faults-bind (call_misuses {next = after} {junk = junk} is does) =
+      call_misuses {next = λ c. after c >>= f} {junk = junk} (begins is) does
+  faults-bind (fill_misuses {next = after} {junk = junk} {received = received} is row started goes does) =
+      fill_misuses {next = λ c. after c >>= f} {junk = junk} {received = received} (begins is) row started goes
+        does
 
   pub aborts-bind : {m m' : Now} {t : Tree (Op ⊕ Call) A} {kind : AbortKind}
       → Reaches platform answers m t m' (aborted kind)
@@ -310,6 +374,10 @@ mod _ {platform : Platform} {answers : Answers} {A B : Type 0} (f : A → Tree (
   aborts-bind (local_runs_out {next = after} is) = local_runs_out {next = λ c. after c >>= f} (begins is)
   aborts-bind (remaps {choice = choice} {next = after} is does rest) =
       remaps {choice = choice} {next = λ c. after c >>= f} (begins is) does (aborts-bind rest)
+  aborts-bind
+      (replies {next = after} {junk = junk} {received = received} is row started goes filled fit allowed rest) =
+      replies {next = λ c. after c >>= f} {junk = junk} {received = received} (begins is) row started goes
+        filled fit allowed (aborts-bind rest)
 
   pub stops-bind : {m m' : Now} {t : Tree (Op ⊕ Call) A}
       → Reaches platform answers m t m' stopped
@@ -335,6 +403,12 @@ mod _ {platform : Platform} {answers : Answers} {A B : Type 0} (f : A → Tree (
       finds_local {address = address} {next = λ c. after c >>= f} (begins is) does (stops-bind rest)
   stops-bind (remaps {choice = choice} {next = after} is does rest) =
       remaps {choice = choice} {next = λ c. after c >>= f} (begins is) does (stops-bind rest)
+  stops-bind
+      (replies {next = after} {junk = junk} {received = received} is row started goes filled fit allowed rest) =
+      replies {next = λ c. after c >>= f} {junk = junk} {received = received} (begins is) row started goes
+        filled fit allowed (stops-bind rest)
+  stops-bind (exits_program {next = after} {junk = junk} is row started exits) =
+      exits_program {next = λ c. after c >>= f} {junk = junk} (begins is) row started exits
 
 -- A request to the world that goes on, as one of the rules above has it: every run from `t` that
 -- takes it goes on from `t'`.
@@ -419,3 +493,9 @@ widen (local_misuses {address = address} is does) = local_misuses {address = add
 widen (local_runs_out is) = local_runs_out is
 widen (remaps {choice = choice} is does rest) = remaps {choice = choice} is does (widen rest)
 widen (remap_misuses {choice = choice} is does) = remap_misuses {choice = choice} is does
+widen (replies {junk = junk} {received = received} is row started goes filled fit allowed rest) =
+    replies {junk = junk} {received = received} is row started goes filled fit allowed (widen rest)
+widen (exits_program {junk = junk} is row started exits) = exits_program {junk = junk} is row started exits
+widen (call_misuses {junk = junk} is does) = call_misuses {junk = junk} is does
+widen (fill_misuses {junk = junk} {received = received} is row started goes does) =
+    fill_misuses {junk = junk} {received = received} is row started goes does
