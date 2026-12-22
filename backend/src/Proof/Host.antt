@@ -56,6 +56,11 @@ abbrev pub call_arguments : (number : ℕ) (words : List ℕ) → List Wasm.Synt
 call_arguments number words =
     reverse_aux (map i64_of (take 6 (words ++ replicate 6 0))) [ i64_of (number % 2 ^ 64) ]
 
+-- At store `t` the host, asked by the hook that the module calls to end the program for `kind`
+-- (`Bodies.trap_host`), with no arguments, gave no reply: so the call trapped there.
+abbrev pub Declined : Host → AbortKind → WS.Store → Type 0
+Declined h kind t = h t.history (host_index (trap_host kind)) [] t.memory ≡ none
+
 -- ---- Memory
 
 -- A fresh mapping of `size` bytes at `address`: at a page, past the memory that the host was given,

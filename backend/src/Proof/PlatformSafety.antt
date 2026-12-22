@@ -21,7 +21,7 @@
 -- may, and the host has seen its calls (`RunsOut`); termination is open.
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌<◌, ◌^◌
-from RattleBehavior.Behavior use Status, exited, has_aborted, has_exited, has_returned, status_for
+from RattleBehavior.Behavior use Status, exited, has_aborted, has_exited, has_returned, overflowed, panicked, status_for
 use RattleBehavior.Behavior as B
 from WasmBackend.Proof.PlatformEnds use EndsAsClaimed
 from RattleDenotation.Operations use Invocation
@@ -30,7 +30,7 @@ from RattleDenotation.Program use Program, enter
 from RattleFunction.Processor use Setting
 from RattleGuarantees.Guarantee use Claim, IsCorrect, main_call
 from RattleIntegers.Integer use pos
-from RattleLanguage.Syntax use AbortKind, u8
+from RattleLanguage.Syntax use AbortKind, heap_overflow, stack_overflow, table_overflow, type_overflow, u8, user_abort
 from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use Value, int
 from RattleMachine.Machine use MayEnd, MayHaveTrace, Outcome, aborted, faulted, halted, returned, stopped
@@ -45,7 +45,7 @@ from WasmBackend.Program use Layout, entry, image, module_of, places_in
 from WasmBackend.Proof.Convention use HoldsIn
 from RattleMiniProof.Host use Describes
 from Rattle.x64_refinement.specs.Convention use word_bytes
-from WasmBackend.Proof.Host use HostContract
+from WasmBackend.Proof.Host use Declined, HostContract
 from WasmBackend.Proof.PlatformSolo use MachineEnds, solo_ends_on
 from WasmBackend.Proof.PlatformTrace use exit_code
 from WasmBackend.Proof.HostHistory use AskedExit, Seen
@@ -64,7 +64,7 @@ from Prim.Native.Nat use zero
 from Wasm.Interpreter use after_host
 use Wasm.Syntax as Syn
 from Wasm.Syntax use done, ◌then◌, ◌⨾◌
-from WasmBackend.Bodies use calls_system, host_index, host_type, host_types
+from WasmBackend.Bodies use calls_system, host_index, host_type, host_types, trap_host
 from WasmBackend.Proof.Host use call_arguments
 from WasmBackend.Proof.Linking use module_hosts
 from WasmBackend.Proof.Runs use after_it, begins
@@ -77,6 +77,22 @@ from WasmBackend.Proof.Kept use Spends, straight
 abbrev zeros : Syn.Code
 zeros =
     number_code 0 then number_code 0 then number_code 0 then number_code 0 then number_code 0
+
+-- What the host reports for each hook that ends the program: `portable/host.mjs` ends with
+-- "overflowed" for hook 0 (`Bodies.overflows`) and "panicked" for hook 1 (`Bodies.panics`), and the
+-- other hosts run it.
+abbrev pub hook_status : ℕ → Status
+hook_status (suc zero) = panicked
+hook_status _ = overflowed
+
+-- The hook that the module calls for each kind of abort is the one that reports the status that
+-- the claim names for it.
+pub reported : (kind : AbortKind) → hook_status (host_index (trap_host kind)) ≡ status_for kind
+reported user_abort = refl
+reported stack_overflow = refl
+reported heap_overflow = refl
+reported type_overflow = refl
+reported table_overflow = refl
 
 abbrev pub asked_with : ℕ → WS.Stack
 asked_with word = call_arguments exit_number [ word ]
@@ -206,6 +222,8 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     aborts : {kind : AbortKind} {trace : List Event} {t : WS.Store}
         → MayEnd program main (aborted kind) trace
         → Seen platform t.history (calls_in trace)
+        -- The module called the hook for `kind`, which gave no reply.
+        → Declined h kind t
         → EndsAs (trapping t)
     -- A system call that exits: the host, asked for it, gives no reply.
     calls_exit : {earlier : List Event} {request : SystemRequest} {t : WS.Store}
@@ -258,7 +276,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
       → W.ProgramEnds h m platform (Mir depth) (Gives contract) o → EndsAs o
   ends_as _ depth (W.ProgramEnds.runs_out it heard) = runs_out (solo depth it) heard
   ends_as _ depth (W.ProgramEnds.may_fault it) = let (trace, ends) = solo depth it in faults trace ends
-  ends_as _ depth (W.ProgramEnds.traps it heard) = aborts (solo depth it) heard
+  ends_as _ depth (W.ProgramEnds.traps it heard asked) = aborts (solo depth it) heard asked
   ends_as _ depth (W.ProgramEnds.calls_exit it ex) =
       calls_exit (subst (MayEnd program main stopped) ex.is_trace (solo depth it)) ex.heard ex.asked
   ends_as contract depth (W.ProgramEnds.exits {later = later} {word = word} {s = s} it gives heard _) =
@@ -278,6 +296,10 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     aborts : {kind : AbortKind} {trace : List Event} {t : WS.Store} → MayEnd program main (aborted kind) trace
         -- The host has seen MIR's requests and replies.
         → Seen platform t.history (calls_in trace)
+        -- The run trapped at `t` as the module called the hook for `kind`, which gave no reply
+        → Declined h kind t
+        -- and which reports the status that the claim names.
+        → hook_status (host_index (trap_host kind)) ≡ status_for kind
         → WasmShows (trapping t) (status_for kind) (calls_in trace)
     calls_exit : {t : WS.Store} {earlier : List Event} {last : SystemRequest} {code : ℕ}
         → last.arguments ≡ [ code ]
@@ -300,7 +322,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
   pub shows_mir : {o : I.Outcome} {status : Status} {shown : List Event} → WasmShows o status shown
       → (outcome : Outcome) × (trace : List Event) × MayEnd program main outcome trace
         × B.Shows (halted outcome trace) status shown
-  shows_mir (aborts {kind} {trace} ends _) = (aborted kind, trace, ends, has_aborted)
+  shows_mir (aborts {kind} {trace} ends _ _ _) = (aborted kind, trace, ends, has_aborted)
   shows_mir (calls_exit {earlier} {last} has_code ends _ _) =
       (stopped, earlier ++ [ requested main_thread last ], ends, has_exited earlier main_thread last has_code)
   shows_mir (exits {code} {trace} _ _ ends _ _) = (returned (int u8 (pos code)), trace, ends, has_returned)
@@ -325,7 +347,8 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     is_safe (runs_out {trace} {t} had heard) = inl (t, refl, trace, had, heard)
     is_safe (faults trace ends) =
         absurd (∥∥₁_elim (correct.ends_well faulted trace ends) ⊥_prop λ never. never.lower)
-    is_safe (aborts {kind} {trace} ends heard) = inr ∣ (status_for kind, calls_in trace, aborts ends heard) ∣₁
+    is_safe (aborts {kind} {trace} ends heard asked) =
+        inr ∣ (status_for kind, calls_in trace, aborts ends heard asked (reported kind)) ∣₁
     is_safe (calls_exit {earlier} {request} ends heard asked) =
         inr (∥∥₁_map (correct.ends_well stopped (earlier ++ [ requested main_thread request ]) ends)
           λ (earlier', last, code, same, exit, _).

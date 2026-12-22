@@ -41,7 +41,7 @@ from WasmBackend.Proof.Reaches use End, Now, Platform, aborted, faulted, now_of,
 from WasmBackend.Proof.HostHistory use Exited, Seen
 from RattleDenotation.Platform use calls_in
 from WasmBackend.Proof.Linking use at_index, module_helps, module_hosts, one_tree, placed, places_fit
-from WasmBackend.Proof.Host use HostContract
+from WasmBackend.Proof.Host use Declined, HostContract
 from WasmBackend.Proof.Entering use Stops
 from WasmBackend.Proof.SystemCalls use host_traps
 from WasmBackend.Proof.Linking use host_function
@@ -106,6 +106,7 @@ pub data ProgramEnds (h : Host) (m : Module) (platform : Platform) (Mir : Now �
   -- MIR aborts: the run traps, and the host has seen MIR's calls.
   traps : {later : Now} {kind : RattleLanguage.Syntax.AbortKind} {t : Store} → Mir later (aborted kind)
       → Seen platform t.history (calls_in later.trace)
+      → Declined h kind t
       → ProgramEnds h m platform Mir Gives (trapping t)
   -- MIR's program exits through a system call (`RattleMachine.Machine.stopped`): the host gives no
   -- reply, so the run traps. The host has seen MIR's calls before it, and was asked for it.
@@ -153,10 +154,14 @@ plain_stops table_overflow = refl
 pub contract_stops : {h : Host} {m : Module} {setting : Setting} → HostContract h setting
     → m.imports ≡ host_types → Stops h m
 contract_stops {h} {m} contract imports kind rest fuel s vs =
-    host_traps h m {s = s} {vs = vs} (host_index (trap_host kind)) W.plain [] vs
-      ((W.unreachable ⨾ W.done) then rest) fuel
-      (host_function m imports (trap_host kind) ∙ ap (λ t. some (W.host t)) (plain_stops kind))
-      refl (contract.stops s.store.history s.store.memory kind)
+    let declined = contract.stops s.store.history s.store.memory kind in
+    elim (host_traps h m {s = s} {vs = vs} (host_index (trap_host kind)) W.plain [] vs
+        ((W.unreachable ⨾ W.done) then rest) fuel
+        (host_function m imports (trap_host kind) ∙ ap (λ t. some (W.host t)) (plain_stops kind))
+        refl declined) [
+      | inl ran_out ↦ inl ran_out
+      | inr trapped ↦ inr (trapped, declined)
+    ]
 
 -- ---- The theorem
 
@@ -363,7 +368,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
       unfolding after_call
       after_main (Ends.runs_out it heard) = ProgramEnds.runs_out it heard
       after_main (Ends.may_fault it) = ProgramEnds.may_fault it
-      after_main (Ends.traps it heard) = ProgramEnds.traps it heard
+      after_main (Ends.traps it heard asked) = ProgramEnds.traps it heard asked
       after_main (Ends.halts it exited) = ProgramEnds.calls_exit it exited
       after_main (Ends.gives it exit heard) =
           ProgramEnds.exits it (from_word (is_word result) exit.has_result) heard exit.small

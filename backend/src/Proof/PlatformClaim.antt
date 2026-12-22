@@ -173,7 +173,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
   -- What a run shows is a trace that MIR may have.
   shown_trace : {o : I.Outcome} {status : Status} {shown : List Event} → WasmShows o status shown
       → (trace : List Event) × MayHaveTrace program main trace × (calls_in trace ≡ shown)
-  shown_trace (S.WasmShows.aborts {trace = trace} ends _) = (trace, ended_with program main ends, refl)
+  shown_trace (S.WasmShows.aborts {trace = trace} ends _ _ _) = (trace, ended_with program main ends, refl)
   shown_trace (S.WasmShows.calls_exit {earlier = earlier} _ ends _ _) = (earlier, before_stop program main ends, refl)
   shown_trace (S.WasmShows.exits {trace = trace} _ _ ends _ _) = (trace, ended_with program main ends, refl)
 
@@ -182,7 +182,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     ends_well : {o : I.Outcome} {status : Status} {shown : List Event} → WasmShows o status shown
         → ∥ ((status ≡ panicked → claim.may_panic ≡ true)
             × ((code : ℕ) → status ≡ exited code → claim.ensures code shown)) ∥₁
-    ends_well (S.WasmShows.aborts {kind} {trace} ends _) =
+    ends_well (S.WasmShows.aborts {kind} {trace} ends _ _ _) =
         ∥∥₁_map (correct.ends_well (aborted kind) trace ends) λ it.
           (λ panics.
             (subst (λ k. EndsAs claim (aborted k) trace) (only_user kind panics) it).lower,
@@ -208,7 +208,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
 
     has_not_crashed : {o : I.Outcome} {status : Status} {shown : List Event} → WasmShows o status shown
         → ¬ (status ≡ crashed)
-    has_not_crashed (S.WasmShows.aborts {kind} _ _) = never_crashes kind
+    has_not_crashed (S.WasmShows.aborts {kind} _ _ _ _) = never_crashes kind
     has_not_crashed (S.WasmShows.calls_exit _ _ _ _) = λ never. cc only never
     has_not_crashed (S.WasmShows.exits _ _ _ _ _) = λ never. cc only never
 
@@ -216,7 +216,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
     panic_is : {o : I.Outcome} {status : Status} {shown : List Event} → WasmShows o status shown
         → status ≡ panicked
         → (trace : List Event) × MayEnd program main (aborted user_abort) trace
-    panic_is (S.WasmShows.aborts {kind} {trace} ends _) panics =
+    panic_is (S.WasmShows.aborts {kind} {trace} ends _ _ _) panics =
         (trace, subst (λ k. MayEnd program main (aborted k) trace) (only_user kind panics) ends)
     panic_is (S.WasmShows.calls_exit _ _ _ _) never = absurd (cc only never)
     panic_is (S.WasmShows.exits _ _ _ _ _) never = absurd (cc only never)
