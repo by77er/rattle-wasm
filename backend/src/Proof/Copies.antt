@@ -390,7 +390,10 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap} {byt
           is_laid_out = record {
             in_frame = in_frame_later;
             has_result_address = now.frame.is_laid_out.has_result_address;
-            exposed_are_real = fresh_keeps_real changed refl now.frame.is_laid_out.exposed_are_real;
+            exposed_are_real =
+                fresh_keeps_real changed refl
+                  (λ _. grind_qf only (copy_is_real this.setting this.image this.places ready id area none_yet))
+                  now.frame.is_laid_out.exposed_are_real;
             locals_ready = copy_ready this.setting this.image this.places ready id area none_yet;
           };
           has_values = λ local value is_set.

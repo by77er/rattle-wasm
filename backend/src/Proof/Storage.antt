@@ -395,8 +395,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           grows,
           subst (Shrinks this.setting m2) is_set (killed_shrinks this.setting m2 other old points.1),
           subst ExposedAreReal is_set
-            (set_keeps_real m2 other old _ points.1 (λ is_exposed. real other old points.1 is_exposed)
-              real),
+            (set_keeps_real m2 other old _ points.1 (λ is_exposed. (real other old points.1).0 is_exposed)
+              (λ is_live. absurd (cc only is_live)) real),
           subst (λ m. Ready this.setting this.image this.places m bytes) is_set
             (ready_set this.setting this.image this.places other old (record old { live = false }) ready
               points.1 refl refl (λ _ never. absurd (cc only never)) λ _. inl refl))
@@ -622,7 +622,10 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
               is_laid_out = record {
                 in_frame = in_frame;
                 has_result_address = st.frame.is_laid_out.has_result_address;
-                exposed_are_real = fresh_keeps_real changes refl st.frame.is_laid_out.exposed_are_real;
+                exposed_are_real =
+                    fresh_keeps_real changes refl
+                      (λ _. omega only (st.well_formed.is_mapped address (grind_qf only inside)).0)
+                      st.frame.is_laid_out.exposed_are_real;
                 locals_ready =
                     ready_added this.setting this.image this.places st.frame.is_laid_out.locals_ready
                       changes is_fresh (λ _ _ is. absurd (cc only is)) λ a it.
