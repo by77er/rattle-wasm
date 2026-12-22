@@ -4,14 +4,29 @@
 -- backend needs besides: a reservation goes on, or aborts as Rattle's machine says
 -- (`RattleMachine.Machine.runs_out`, Apache-2.0, Anthropic PBC). A call runs as `answers` says: the
 -- proof of calls ties `answers` to the callee's own tree, one level of calls deeper each time.
+--
+-- The other requests are answered as Rattle's machine (`RattleMachine.Machine`, `RattleMachine.World`,
+-- Apache-2.0, Anthropic PBC) answers them when the program has one thread: `Alone.antt` says what
+-- each does to memory. An atomic is a load and maybe a store; a fence does nothing to memory; a
+-- wait reads its word and may return at once (the machine may wake a sleeper for no reason,
+-- `Step.wakes_up`); a wake finds no one; a thread may always fail to start (`StepBy.spawn_fails`);
+-- a thread local is found or made (`ThreadLocals.own_copy`) or runs out of stack
+-- (`Machine.runs_out`); pages move where the machine chooses. Reaches keeps no trace, so a refused
+-- spawn's event is not kept. System calls have no rule yet.
 
 from RattleDenotation.Operations use
-    Call, Invocation, Op, Room, abort, end_of_scope, for_frame, for_scope, for_tables, on_memory, reserve
+    AtomicAnswer, AtomicOp, Call, Invocation, Op, Room, abort, atomic, end_of_scope, fence,
+    find_thread_local, for_frame, for_scope, for_tables, on_memory, on_world, remap_pages, reserve,
+    spawn, wait, wake
 from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp
-from RattleLanguage.Syntax use AbortKind, stack_overflow, table_overflow
+from RattleLanguage.Syntax use AbortKind, Ordering, StaticId, stack_overflow, table_overflow
 from RattleLanguage.Target use Target
-from RattleLanguage.Value use Value
+from RattleLanguage.Value use Pointer, Value
 from RattleMemory.Memory use Memory, MemoryChoice, perform_memory
+from RattleMemory.ThreadLocals use own_copy
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, false
+from WasmBackend.Proof.Alone use atomic_alone, futex_word, main_thread, remap_alone
 from RattleMemory.Result use done, undefined
 from RattleTrees.Node use Arity, Choice, Node, choose, fault, graft, op, ret, ◌⊕◌
 from RattleTrees.Proofs.Tree use root-bind, root_injective
@@ -87,6 +102,76 @@ pub data Reaches (target : Target) (answers : Answers) {A : Type 0}
       → root t ≡ op (inr i) next
       → answers m i m' (aborted kind)
       → Reaches target answers m t m' (aborted kind)
+  -- ---- Requests to the world, with one thread (`Alone.antt`)
+  atomics : {m middle m' : Memory} {t : Tree (Op ⊕ Call) A} {end : End A} {order : Ordering}
+      {o : AtomicOp} {pointer : Pointer} {size : ℕ} {next : AtomicAnswer o → Tree (Op ⊕ Call) A}
+      {answer : AtomicAnswer o}
+      → root t ≡ op (inl (on_world (atomic order o pointer size))) next
+      → atomic_alone target o pointer size m ≡ done (answer, middle)
+      → Reaches target answers middle (next answer) m' end
+      → Reaches target answers m t m' end
+  atomic_misuses : {m : Memory} {t : Tree (Op ⊕ Call) A} {order : Ordering} {o : AtomicOp}
+      {pointer : Pointer} {size : ℕ} {next : AtomicAnswer o → Tree (Op ⊕ Call) A}
+      → root t ≡ op (inl (on_world (atomic order o pointer size))) next
+      → atomic_alone target o pointer size m ≡ undefined
+      → Reaches target answers m t m faulted
+  fences : {m m' : Memory} {t : Tree (Op ⊕ Call) A} {end : End A}
+      {next : Unit {0} → Tree (Op ⊕ Call) A}
+      → root t ≡ op (inl (on_world fence)) next
+      → Reaches target answers m (next tt) m' end
+      → Reaches target answers m t m' end
+  -- The thread may sleep, but nothing keeps the machine from waking it at once.
+  waits : {m m' : Memory} {t : Tree (Op ⊕ Call) A} {end : End A} {pointer : Pointer}
+      {expected : ℕ} {has_timeout : Bool} {next : Unit {0} → Tree (Op ⊕ Call) A} {held : ℕ}
+      → root t ≡ op (inl (on_world (wait pointer expected has_timeout))) next
+      → futex_word target pointer m ≡ done held
+      → Reaches target answers m (next tt) m' end
+      → Reaches target answers m t m' end
+  wait_misuses : {m : Memory} {t : Tree (Op ⊕ Call) A} {pointer : Pointer} {expected : ℕ}
+      {has_timeout : Bool} {next : Unit {0} → Tree (Op ⊕ Call) A}
+      → root t ≡ op (inl (on_world (wait pointer expected has_timeout))) next
+      → futex_word target pointer m ≡ undefined
+      → Reaches target answers m t m faulted
+  -- No other thread sleeps.
+  wakes : {m m' : Memory} {t : Tree (Op ⊕ Call) A} {end : End A} {address : ℕ}
+      {count : Option ℕ} {next : Unit {0} → Tree (Op ⊕ Call) A}
+      → root t ≡ op (inl (on_world (wake address count))) next
+      → Reaches target answers m (next tt) m' end
+      → Reaches target answers m t m' end
+  spawn_fails : {m m' : Memory} {t : Tree (Op ⊕ Call) A} {end : End A} {i : Invocation}
+      {stack_size : ℕ} {next : Bool → Tree (Op ⊕ Call) A}
+      → root t ≡ op (inl (spawn i stack_size)) next
+      → Reaches target answers m (next false) m' end
+      → Reaches target answers m t m' end
+  -- The machine picks the address of a new copy.
+  finds_local : {m middle m' : Memory} {t : Tree (Op ⊕ Call) A} {end : End A} {id : StaticId}
+      {size align address : ℕ} {next : Pointer → Tree (Op ⊕ Call) A} {found : Pointer}
+      → root t ≡ op (inl (on_world (find_thread_local id size align))) next
+      → own_copy target main_thread id size align address m ≡ done (found, middle)
+      → Reaches target answers middle (next found) m' end
+      → Reaches target answers m t m' end
+  local_misuses : {m : Memory} {t : Tree (Op ⊕ Call) A} {id : StaticId} {size align address : ℕ}
+      {next : Pointer → Tree (Op ⊕ Call) A}
+      → root t ≡ op (inl (on_world (find_thread_local id size align))) next
+      → own_copy target main_thread id size align address m ≡ undefined
+      → Reaches target answers m t m faulted
+  local_runs_out : {m : Memory} {t : Tree (Op ⊕ Call) A} {id : StaticId} {size align : ℕ}
+      {next : Pointer → Tree (Op ⊕ Call) A}
+      → root t ≡ op (inl (on_world (find_thread_local id size align))) next
+      → Reaches target answers m t m (aborted stack_overflow)
+  -- The machine picks the new address, or refuses.
+  remaps : {m middle m' : Memory} {t : Tree (Op ⊕ Call) A} {end : End A} {pointer : Pointer}
+      {size new_size : ℕ} {choice : Option ℕ} {next : Option Pointer → Tree (Op ⊕ Call) A}
+      {answer : Option Pointer}
+      → root t ≡ op (inl (on_world (remap_pages pointer size new_size))) next
+      → remap_alone target pointer size new_size choice m ≡ done (answer, middle)
+      → Reaches target answers middle (next answer) m' end
+      → Reaches target answers m t m' end
+  remap_misuses : {m : Memory} {t : Tree (Op ⊕ Call) A} {pointer : Pointer} {size new_size : ℕ}
+      {choice : Option ℕ} {next : Option Pointer → Tree (Op ⊕ Call) A}
+      → root t ≡ op (inl (on_world (remap_pages pointer size new_size))) next
+      → remap_alone target pointer size new_size choice m ≡ undefined
+      → Reaches target answers m t m faulted
 
 mod _ {target : Target} {answers : Answers} {A B : Type 0} (f : A → Tree (Op ⊕ Call) B) where
   abbrev grafted : Node (Op ⊕ Call) A (Tree (Op ⊕ Call) A) → Node (Op ⊕ Call) B (Tree (Op ⊕ Call) B)
@@ -112,6 +197,20 @@ mod _ {target : Target} {answers : Answers} {A B : Type 0} (f : A → Tree (Op �
       reserves {room = room} {next = λ c. after c >>= f} (begins is) (reaches-bind rest next)
   reaches-bind (calls {next = after} is answer rest) next =
       calls {next = λ c. after c >>= f} (begins is) answer (reaches-bind rest next)
+  reaches-bind (atomics {next = after} is does rest) next =
+      atomics {next = λ c. after c >>= f} (begins is) does (reaches-bind rest next)
+  reaches-bind (fences {next = after} is rest) next =
+      fences {next = λ c. after c >>= f} (begins is) (reaches-bind rest next)
+  reaches-bind (waits {next = after} is held rest) next =
+      waits {next = λ c. after c >>= f} (begins is) held (reaches-bind rest next)
+  reaches-bind (wakes {next = after} is rest) next =
+      wakes {next = λ c. after c >>= f} (begins is) (reaches-bind rest next)
+  reaches-bind (spawn_fails {next = after} is rest) next =
+      spawn_fails {next = λ c. after c >>= f} (begins is) (reaches-bind rest next)
+  reaches-bind (finds_local {address = address} {next = after} is does rest) next =
+      finds_local {address = address} {next = λ c. after c >>= f} (begins is) does (reaches-bind rest next)
+  reaches-bind (remaps {choice = choice} {next = after} is does rest) next =
+      remaps {choice = choice} {next = λ c. after c >>= f} (begins is) does (reaches-bind rest next)
 
   pub faults-bind : {m m' : Memory} {t : Tree (Op ⊕ Call) A}
       → Reaches target answers m t m' faulted
@@ -129,6 +228,25 @@ mod _ {target : Target} {answers : Answers} {A B : Type 0} (f : A → Tree (Op �
   faults-bind (calls {next = after} is answer rest) =
       calls {next = λ c. after c >>= f} (begins is) answer (faults-bind rest)
   faults-bind (call_faults {next = after} is answer) = call_faults {next = λ c. after c >>= f} (begins is) answer
+  faults-bind (atomics {next = after} is does rest) =
+      atomics {next = λ c. after c >>= f} (begins is) does (faults-bind rest)
+  faults-bind (atomic_misuses {next = after} is does) =
+      atomic_misuses {next = λ c. after c >>= f} (begins is) does
+  faults-bind (fences {next = after} is rest) = fences {next = λ c. after c >>= f} (begins is) (faults-bind rest)
+  faults-bind (waits {next = after} is held rest) =
+      waits {next = λ c. after c >>= f} (begins is) held (faults-bind rest)
+  faults-bind (wait_misuses {next = after} is does) = wait_misuses {next = λ c. after c >>= f} (begins is) does
+  faults-bind (wakes {next = after} is rest) = wakes {next = λ c. after c >>= f} (begins is) (faults-bind rest)
+  faults-bind (spawn_fails {next = after} is rest) =
+      spawn_fails {next = λ c. after c >>= f} (begins is) (faults-bind rest)
+  faults-bind (finds_local {address = address} {next = after} is does rest) =
+      finds_local {address = address} {next = λ c. after c >>= f} (begins is) does (faults-bind rest)
+  faults-bind (local_misuses {address = address} {next = after} is does) =
+      local_misuses {address = address} {next = λ c. after c >>= f} (begins is) does
+  faults-bind (remaps {choice = choice} {next = after} is does rest) =
+      remaps {choice = choice} {next = λ c. after c >>= f} (begins is) does (faults-bind rest)
+  faults-bind (remap_misuses {choice = choice} {next = after} is does) =
+      remap_misuses {choice = choice} {next = λ c. after c >>= f} (begins is) does
 
   pub aborts-bind : {m m' : Memory} {t : Tree (Op ⊕ Call) A} {kind : AbortKind}
       → Reaches target answers m t m' (aborted kind)
@@ -146,6 +264,19 @@ mod _ {target : Target} {answers : Answers} {A B : Type 0} (f : A → Tree (Op �
   aborts-bind (call_aborts {next = after} is answer) = call_aborts {next = λ c. after c >>= f} (begins is) answer
   aborts-bind (runs_out {room = room} {next = after} is short) =
       runs_out {room = room} {next = λ c. after c >>= f} (begins is) short
+  aborts-bind (atomics {next = after} is does rest) =
+      atomics {next = λ c. after c >>= f} (begins is) does (aborts-bind rest)
+  aborts-bind (fences {next = after} is rest) = fences {next = λ c. after c >>= f} (begins is) (aborts-bind rest)
+  aborts-bind (waits {next = after} is held rest) =
+      waits {next = λ c. after c >>= f} (begins is) held (aborts-bind rest)
+  aborts-bind (wakes {next = after} is rest) = wakes {next = λ c. after c >>= f} (begins is) (aborts-bind rest)
+  aborts-bind (spawn_fails {next = after} is rest) =
+      spawn_fails {next = λ c. after c >>= f} (begins is) (aborts-bind rest)
+  aborts-bind (finds_local {address = address} {next = after} is does rest) =
+      finds_local {address = address} {next = λ c. after c >>= f} (begins is) does (aborts-bind rest)
+  aborts-bind (local_runs_out {next = after} is) = local_runs_out {next = λ c. after c >>= f} (begins is)
+  aborts-bind (remaps {choice = choice} {next = after} is does rest) =
+      remaps {choice = choice} {next = λ c. after c >>= f} (begins is) does (aborts-bind rest)
 
 -- Code that calls nothing: no call has an answer.
 abbrev pub nowhere : Answers
@@ -166,3 +297,15 @@ widen (runs_out is short) = runs_out is short
 widen (calls _ never _) = elim never [ ]
 widen (call_faults _ never) = elim never [ ]
 widen (call_aborts _ never) = elim never [ ]
+widen (atomics is does rest) = atomics is does (widen rest)
+widen (atomic_misuses is does) = atomic_misuses is does
+widen (fences is rest) = fences is (widen rest)
+widen (waits is held rest) = waits is held (widen rest)
+widen (wait_misuses is does) = wait_misuses is does
+widen (wakes is rest) = wakes is (widen rest)
+widen (spawn_fails is rest) = spawn_fails is (widen rest)
+widen (finds_local {address = address} is does rest) = finds_local {address = address} is does (widen rest)
+widen (local_misuses {address = address} is does) = local_misuses {address = address} is does
+widen (local_runs_out is) = local_runs_out is
+widen (remaps {choice = choice} is does rest) = remaps {choice = choice} is does (widen rest)
+widen (remap_misuses {choice = choice} is does) = remap_misuses {choice = choice} is does
