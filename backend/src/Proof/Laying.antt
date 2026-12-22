@@ -118,6 +118,9 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} (h : Heap)
         → frame_pointer this ≤ address + top
         → after (the_frame this) laid.command bytes address ≡ bytes address
     pub are_bytes : (address : ℕ) → after (the_frame this) laid.command bytes address < 256
+    -- What it writes is the scope's scratch.
+    pub changes : (address : ℕ)
+        → (after (the_frame this) laid.command bytes address ≡ bytes address) ⊎ IsScratch this scope address
     pub frame : IsFrame this scope locals h.memory (after (the_frame this) laid.command bytes)
     pub passed :
         ArePassed this scope h.memory (after (the_frame this) laid.command bytes) values laid.passed
@@ -165,6 +168,7 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} (h : Heap)
           can_run = tt;
           keeps = λ _ _. refl;
           are_bytes = are_bytes;
+          changes = λ _. inl refl;
           frame = frame;
           passed = tt;
         })
@@ -188,6 +192,7 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} (h : Heap)
         can_run = it.can_run;
         keeps = it.keeps;
         are_bytes = it.are_bytes;
+        changes = it.changes;
         frame = it.frame;
         passed = (own _ it.frame it.are_bytes, it.passed);
       }
@@ -319,6 +324,13 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} (h : Heap)
                     absurd (omega only (inside, above, bounds, order.has_frame, order.has_plan))
               ];
               are_bytes = it.are_bytes;
+              changes = λ a. elim (it.changes a) [
+                | inl same ↦ elim (cases a) [
+                  | inl kept ↦ inl (same ∙ kept)
+                  | inr inside ↦ inr (is_ours a inside.0 (omega only inside))
+                ]
+                | inr scratch ↦ inr scratch
+              ];
               frame = it.frame;
               passed = ((bounds.1,
                     rw is_not (record {
