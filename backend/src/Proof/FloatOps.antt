@@ -78,7 +78,7 @@ from WasmBackend.Proof.Homes use
 from WasmBackend.Proof.Moves use
     At, Computation, arrives, giving, if_found, no_action, picking, reached
 from WasmBackend.Proof.Passing use context_is_for_x86, pushes_passed, word_for, word_found
-from WasmBackend.Proof.Reaches use Answers, faults
+from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers, faults
 from WasmBackend.Proof.Returned use keeps_word, stored_has_bytes, stored_in, stored_same
 from WasmBackend.Proof.Returning use passed_is_small
 use WasmBackend.Proof.Returning as Returning
@@ -819,11 +819,14 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (scope : Scope this) (touch
 
 -- ---- The statements
 
-mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : Activation) (scope : Scope this)
+mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation) (scope : Scope this)
     (touched : List History.Access) (t : ℕ) (helps : Helps h wasm) (Gives : Memory → V.Value → State → Stack → Type 0)
     (limit stack_limit : ℕ) where
-  abbrev Then : (labels : ℕ → ℕ) → Memory → Computation → Stack → Code → Outcome → Type 0
-  Then = After h wasm target answers (Stands this scope touched t) Gives limit
+  abbrev target : Target
+  target = platform.target
+
+  abbrev Then : (labels : ℕ → ℕ) → Now → Computation → Stack → Code → Outcome → Type 0
+  Then = After h wasm platform answers (Stands this scope touched t) Gives limit
 
   abbrev Keeps : State → Stack → Home → Code → ℕ → Type 0
   Keeps s vs home code word =
@@ -838,18 +841,18 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
       × (t' ≡ finish_with this.context (local_types this.f) locals to v) × Keeps s vs home code word
 
   -- The code keeps the word, and MIR writes the value.
-  finish_word : {labels : ℕ → ℕ} {before : Memory} {locals : Locals} {s : State} {vs : Stack}
+  finish_word : {labels : ℕ → ℕ} {before : Memory} {trace : Trace} {locals : Locals} {s : State} {vs : Stack}
       (st : Stands this scope touched t before locals s) (rest : Code) (fuel : ℕ) (within : fuel ≤ limit)
       (to : ℕ) (home : Home) (is_home : this.plan.home to ≡ some home) (code : Code)
       (v : V.Value) (word : ℕ) (rep : Represents (IsPublic (Described this) before) word v)
       (joins : Keeps s vs home code word)
-      → Then labels before (finish_with this.context (local_types this.f) locals to v) vs rest
+      → Then labels (now_of before trace) (finish_with this.context (local_types this.f) locals to v) vs rest
           (run h wasm fuel s vs (code then rest))
-  finish_word {labels} {before} {locals} {s} {vs} st rest fuel within to home is_home code v word rep joins =
+  finish_word {labels} {before} {trace} {locals} {s} {vs} st rest fuel within to home is_home code v word rep joins =
       by_write (Den.write this.context (local_types this.f) locals to v) refl
     where
       by_write : (o : Option Locals) → Den.write this.context (local_types this.f) locals to v ≡ o
-          → Then labels before (or_fault (bind o λ changed. some (normally changed))) vs rest
+          → Then labels (now_of before trace) (or_fault (bind o λ changed. some (normally changed))) vs rest
               (run h wasm fuel s vs (code then rest))
       by_write none _ = may_fault (faults (root-node _))
       by_write (some changed) found =
@@ -865,31 +868,32 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
             | inl ran_out ↦ spent ran_out
             | inr (more, more_le, is) ↦
                 goes_on {fuel = more}
-                  (returns h wasm target answers (Stands this scope touched t) Gives limit (normally changed))
+                  (returns h wasm platform answers (Stands this scope touched t) Gives limit (normally changed))
                   (subst (λ l. Stands this scope touched t before l s') is_changed st')
                   (omega only (more_le, within))
                   is
           ]
 
-  finish_at : {labels : ℕ → ℕ} {before : Memory} {locals : Locals} {s : State} {vs : Stack}
+  finish_at : {labels : ℕ → ℕ} {before : Memory} {trace : Trace} {locals : Locals} {s : State} {vs : Stack}
       (st : Stands this scope touched t before locals s) (rest : Code) (fuel : ℕ) (within : fuel ≤ limit)
       (to : ℕ) (home : Home) (is_home : this.plan.home to ≡ some home) (code : Code) (tree : Computation)
       → At target (Ends before locals s vs to home code) before tree
-      → Then labels before tree vs rest (run h wasm fuel s vs (code then rest))
-  finish_at {labels} {before} {locals} {s} {vs} st rest fuel within to home is_home code tree at =
-      reached h wasm target answers (Stands this scope touched t) Gives limit at λ m' t' goal.
+      → Then labels (now_of before trace) tree vs rest (run h wasm fuel s vs (code then rest))
+  finish_at {labels} {before} {trace} {locals} {s} {vs} st rest fuel within to home is_home code tree at =
+      reached h wasm platform answers (Stands this scope touched t) Gives limit at λ m' t' goal trace'.
         let (is_m, v, word, rep, is_t, joins) = goal in
-        subst (λ m. Then labels m t' vs rest (run h wasm fuel s vs (code then rest))) (sym is_m)
-          (subst (λ tr. Then labels before tr vs rest (run h wasm fuel s vs (code then rest))) (sym is_t)
+        subst (λ m. Then labels (now_of m trace') t' vs rest (run h wasm fuel s vs (code then rest))) (sym is_m)
+          (subst (λ tr. Then labels (now_of before trace') tr vs rest (run h wasm fuel s vs (code then rest))) (sym is_t)
             (finish_word st rest fuel within to home is_home code v word rep joins))
 
   pub binary_follows : (labels : ℕ → ℕ) (to : ℕ) (op : BinaryOp) (ty : Ty) (a b : Operand) (code : Code)
       → B.special (code_frame (the_frame this)) stack_limit this.context this.plan t to (Syn.binary op ty a b)
         ≡ some code
-      → Follows h wasm target answers (Stands this scope touched t) Gives limit labels
+      → Follows h wasm platform answers (Stands this scope touched t) Gives limit labels
           (λ locals. Den.run_statement this.context (local_types this.f) (assign to (Syn.binary op ty a b)) locals)
           code
-  binary_follows labels to op ty a b code found rest fuel before locals s vs st within =
+  binary_follows labels to op ty a b code found rest fuel here locals s vs st within =
+      let before = here.memory in
       let (home, is_home, found1) = bind_found (this.plan.home to) _ found in
       let (f, is_f, found2) = bind_found (bind (concrete this.context ty) B.float_type) _ found1 in
       let (own, is_own, own_f) = bind_found (concrete this.context ty) B.float_type is_f in
@@ -937,11 +941,12 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
   pub cast_follows : (labels : ℕ → ℕ) (to : ℕ) (mode : Mode) (old new : Ty) (a : Operand) (code : Code)
       → B.special (code_frame (the_frame this)) stack_limit this.context this.plan t to
           (Syn.rounding_cast mode old new a) ≡ some code
-      → Follows h wasm target answers (Stands this scope touched t) Gives limit labels
+      → Follows h wasm platform answers (Stands this scope touched t) Gives limit labels
           (λ locals.
             Den.run_statement this.context (local_types this.f) (assign to (Syn.rounding_cast mode old new a)) locals)
           code
-  cast_follows labels to mode old new a code found rest fuel before locals s vs st within =
+  cast_follows labels to mode old new a code found rest fuel here locals s vs st within =
+      let before = here.memory in
       let (home, is_home, found1) = bind_found (this.plan.home to) _ found in
       let (from, is_from, found2) = bind_found (bind (concrete this.context old) B.float_type) _ found1 in
       let (own, is_own, own_f) = bind_found (concrete this.context old) B.float_type is_from in
@@ -1003,6 +1008,9 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
     (is_for_x86 : setting.program.declarations.target ≡ x86_64)
     (target_is : target ≡ x86_64)
     (touched : List History.Access) (this : Activation) (t depth : ℕ) (result : Concrete) where
+  abbrev platform : Platform
+  platform = F.platform_of target setting
+
   abbrev answers : ℕ → Answers
   answers =
       F.answers h wasm helps stops target setting image places thread stack_limit low_limit small_limit
@@ -1012,23 +1020,23 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
       (a b : Operand) (code : Code)
       → B.special (code_frame (the_frame this)) stack_limit this.context this.plan t to (Syn.binary op ty a b)
         ≡ some code
-      → Follows h wasm target (answers (suc depth)) (Stands this scope touched t)
+      → Follows h wasm platform (answers (suc depth)) (Stands this scope touched t)
           (Returning.Gives this result scope) (suc depth) labels
           (λ locals. Den.run_statement this.context (local_types this.f) (assign to (Syn.binary op ty a b)) locals)
           code
   follows_binary scope =
-      binary_follows h wasm target (answers (suc depth)) this scope touched t helps (Returning.Gives this result scope)
+      binary_follows h wasm platform (answers (suc depth)) this scope touched t helps (Returning.Gives this result scope)
         (suc depth) stack_limit
 
   pub follows_rounding_cast : (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (mode : Mode) (old new : Ty)
       (a : Operand) (code : Code)
       → B.special (code_frame (the_frame this)) stack_limit this.context this.plan t to
           (Syn.rounding_cast mode old new a) ≡ some code
-      → Follows h wasm target (answers (suc depth)) (Stands this scope touched t)
+      → Follows h wasm platform (answers (suc depth)) (Stands this scope touched t)
           (Returning.Gives this result scope) (suc depth) labels
           (λ locals.
             Den.run_statement this.context (local_types this.f) (assign to (Syn.rounding_cast mode old new a)) locals)
           code
   follows_rounding_cast scope =
-      cast_follows h wasm target (answers (suc depth)) this scope touched t helps (Returning.Gives this result scope)
+      cast_follows h wasm platform (answers (suc depth)) this scope touched t helps (Returning.Gives this result scope)
         (suc depth) stack_limit

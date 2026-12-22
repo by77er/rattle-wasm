@@ -50,7 +50,7 @@ from WasmBackend.Proof.Calls use CallsBy, Through, enters, short
 from WasmBackend.Proof.Commands use Pushes, words_run
 from WasmBackend.Proof.Direct use Linked, Others
 from WasmBackend.Proof.Frame use Activation, Scope, Stands, rights_in, the_frame
-from WasmBackend.Proof.Reaches use Answers
+from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers
 from WasmBackend.Proof.Runs use begins
 from WasmBackend.Proof.Statements use from_some
 from WasmBackend.Proof.WordCode use Helps, code_frame
@@ -187,7 +187,7 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap}
 
 -- ---- The calls
 
-mod _ (h : Host) (wasm : Module) (target : RattleLanguage.Target.Target) (answers : Answers)
+mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
     (this : Activation) (touched : List History.Access) (t : ℕ) (helps : Helps h wasm)
     (Gives : Scope this → Memory → Value → State → Stack → Type 0) (limit : ℕ) (stack_limit : ℕ)
     (result : Concrete) (IsFor : ℕ → W.Function → Invocation → Type 0) where
@@ -231,13 +231,13 @@ mod _ (h : Host) (wasm : Module) (target : RattleLanguage.Target.Target) (answer
         (enters {g = g} {g' = suc g} x f is_for (omega only) (omega only))
 
   -- A method of a known witness is called by its function item.
-  known_method : Linked h wasm target answers this touched t helps Gives limit stack_limit result IsFor
+  known_method : Linked h wasm platform answers this touched t helps Gives limit stack_limit result IsFor
       → {scope : Scope this} {memory : Memory} {locals : Locals} {s : State}
         (st : Stands this scope touched t memory locals s) (witness trait index : ℕ)
         (more : List GenericArg) (word : Word)
       → callee_code this.context this.plan this.places (method (known witness) trait index more)
         ≡ some word
-      → CallsBy h wasm target answers this touched t helps Gives limit stack_limit result IsFor st
+      → CallsBy h wasm platform answers this touched t helps Gives limit stack_limit result IsFor st
           (method (known witness) trait index more) word
   unfolding callee_code item_address call_target
   known_method linked {scope} {memory} {locals} {s} st witness trait index more word is_word =
@@ -321,14 +321,14 @@ mod _ (h : Host) (wasm : Module) (target : RattleLanguage.Target.Target) (answer
   same_types _ = refl
 
   -- A callee behind a pointer is called through the table.
-  by_pointer : Linked h wasm target answers this touched t helps Gives limit stack_limit result IsFor
+  by_pointer : Linked h wasm platform answers this touched t helps Gives limit stack_limit result IsFor
       → Tabled
       → {scope : Scope this} {memory : Memory} {locals : Locals} {s : State}
         (st : Stands this scope touched t memory locals s) (name : FunctionRef) (word : Word)
       → read_pointee this.context locals name ≡ read_callee this.context locals name
       → bind (callee_pointer this.context this.plan this.places name) (λ it. some (code_behind it))
         ≡ some word
-      → CallsBy h wasm target answers this touched t helps Gives limit stack_limit result IsFor st
+      → CallsBy h wasm platform answers this touched t helps Gives limit stack_limit result IsFor st
           name word
   unfolding call_target
   by_pointer linked tabled {scope} {memory} {locals} {s} st name word same is_word =
@@ -385,9 +385,9 @@ mod _ (h : Host) (wasm : Module) (target : RattleLanguage.Target.Target) (answer
       }
 
   -- The calls that are not direct, given the link step's table.
-  pub others_hold : Linked h wasm target answers this touched t helps Gives limit stack_limit result IsFor
+  pub others_hold : Linked h wasm platform answers this touched t helps Gives limit stack_limit result IsFor
       → Tabled
-      → Others h wasm target answers this touched t helps Gives limit stack_limit result IsFor
+      → Others h wasm platform answers this touched t helps Gives limit stack_limit result IsFor
   unfolding callee_code callee_pointer
   others_hold _ _ _ _ _ _ _ (function _ _) _ _ not_direct = absurd (cc only not_direct)
   others_hold linked _ scope memory locals s st (method (known witness) trait index more) word is_word _ =

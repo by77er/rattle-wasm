@@ -61,7 +61,7 @@ from WasmBackend.Proof.Claims use sets_home
 from WasmBackend.Proof.Commands use command_runs, reshow
 from WasmBackend.Proof.Control use
     After, Follows, Matches, goes_on, hands_back, leaves, may_fault, prefixed, returns, spent,
-    stops, strays
+    stops, strays, halts
 from WasmBackend.Proof.Convention use HoldsIn, Shown
 from WasmBackend.Proof.Frame use
     Activation, Described, IsFrame, Scope, Stands, frame_pointer, is_readable_in, scene_of,
@@ -69,8 +69,8 @@ from WasmBackend.Proof.Frame use
 from WasmBackend.Proof.Homes use home_facts, still_has_value
 from WasmBackend.Proof.Moves use Computation
 from WasmBackend.Proof.Reaches use
-    Answers, Reaches, aborts-bind, faulted, faults, faults-bind, misuses, reaches-bind, remembers,
-    returned
+    Now, Platform, Trace, now_of, Answers, Reaches, aborts-bind, faulted, faults, faults-bind, misuses, reaches-bind, remembers,
+    returned, stops-bind
 from WasmBackend.Proof.Returning use Gives, Returned
 from WasmBackend.Proof.Stack use
     Shrinks, added_formed, all_at, append_nil, clear_misses, is_found, killed_shrinks, readable_before,
@@ -301,14 +301,17 @@ moved_result {this} grows false it = holds_later {this = this} grows it
 
 -- ## The proof
 
-mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : Activation)
+mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation)
     (touched : List History.Access) (t : ℕ) (helps : Helps h wasm) (limit stack_limit : ℕ)
-    (result : Concrete) (is_x86 : target ≡ x86_64) where
+    (result : Concrete) (is_x86 : platform.target ≡ x86_64) where
+  abbrev target : Target
+  target = platform.target
+
   abbrev Fits : Scope this → Memory → Locals → State → Type 0
   Fits scope = Stands this scope touched t
 
-  abbrev ThenIn : Scope this → (ℕ → ℕ) → Memory → Computation → Stack → Code → Outcome → Type 0
-  ThenIn scope = After h wasm target answers (Fits scope) (Gives this result scope) limit
+  abbrev ThenIn : Scope this → (ℕ → ℕ) → Now → Computation → Stack → Code → Outcome → Type 0
+  ThenIn scope = After h wasm platform answers (Fits scope) (Gives this result scope) limit
 
   -- MIR frees the block, then goes on with how the body ended.
   abbrev end_tree : Pointer → ℕ → Flow → Computation
@@ -335,11 +338,13 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
     freeing_op = free_stack the_pointer slot.size
 
     -- The free is one step of MIR's memory, and it may fault but not be impossible.
-    freeing : {m2 : Memory} (flow : Flow) {Wanted : Type 0}
-        → (Reaches target answers m2 (end_tree the_pointer slot.size flow) m2 faulted → Wanted)
+    freeing : {m2 : Memory} {trace : Trace} (flow : Flow) {Wanted : Type 0}
+        → (Reaches platform answers (now_of m2 trace) (end_tree the_pointer slot.size flow) (now_of m2 trace) faulted
+            → Wanted)
         → ((a : Unit {0}) (m3 : Memory)
             → perform_memory target freeing_op tt m2 ≡ done (a, m3)
-            → Reaches target answers m2 (end_tree the_pointer slot.size flow) m3 (returned flow)
+            → Reaches platform answers (now_of m2 trace) (end_tree the_pointer slot.size flow) (now_of m3 trace)
+                (returned flow)
             → Wanted)
         → Wanted
     freeing {m2} flow {Wanted} fails next =
@@ -448,13 +453,14 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
         }
 
     -- However the body ends, the block is freed and the frame is the outer scope's again.
-    ended : {labels : ℕ → ℕ} {m : Memory} {tree : Computation} {vs : Stack} {rest : Code}
+    ended : {labels : ℕ → ℕ} {m : Now} {tree : Computation} {vs : Stack} {rest : Code}
         {out : Outcome}
         → ThenIn inner labels m tree vs rest out
         → ThenIn scope labels m (tree >>= end_tree the_pointer slot.size) vs rest out
     ended (spent is) = spent is
     ended (may_fault it) = may_fault (faults-bind (end_tree the_pointer slot.size) it)
     ended (stops it is) = stops (aborts-bind (end_tree the_pointer slot.size) it) is
+    ended (halts it is) = halts (stops-bind (end_tree the_pointer slot.size) it) is
     ended (goes_on {locals = locals} {fuel = fuel} it st within is) =
         freeing (RattleDenotation.Denotation.normally locals)
           (λ fails. may_fault (reaches-bind (end_tree the_pointer slot.size) it fails))
@@ -483,13 +489,13 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
   -- in a scope that has the block; MIR allocates it there, writes the local, runs the body and frees
   -- it.
   pub storage_ok : (pointer : ℕ) (ty : Ty) (body : Body)
-      → ProvesBody h wasm target answers this touched t (Gives this result) limit stack_limit result
+      → ProvesBody h wasm platform answers this touched t (Gives this result) limit stack_limit result
           body
-      → Proves h wasm target answers this touched t (Gives this result) limit stack_limit result
+      → Proves h wasm platform answers this touched t (Gives this result) limit stack_limit result
           (with_storage pointer ty body)
   unfolding run_statement B.begin_storage
   storage_ok pointer ty body body_ok scope top depth exits labels code matches at_top found =
-      let c = cframe h wasm target answers this touched t (Gives this result) limit stack_limit result in
+      let c = cframe h wasm platform answers this touched t (Gives this result) limit stack_limit result in
       let declarations = this.context.declarations in
       let (begun, is_begun, r1) =
         bind_found (B.begin_storage c stack_limit this.context this.plan t pointer ty top) _ found in
@@ -542,12 +548,13 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
           ≡ performs (on_memory (free_stack q size)) (λ _. some unit) =
         λ _. rw type_is in
       subst
-        (λ cd. Follows h wasm target answers (Fits scope) (Gives this result scope) limit labels
+        (λ cd. Follows h wasm platform answers (Fits scope) (Gives this result scope) limit labels
           (λ locals. Den.run_statement this.context (local_types this.f) (with_storage pointer ty body)
             locals)
           cd)
         (ap (λ (b : Code × ℕ). b.0 then inner_code) (sym is_begun') ∙ some-injective _ _ is_code)
-        λ rest fuel before locals s vs st within.
+        λ rest fuel here locals s vs st within.
+          let before = here.memory in
           -- MIR allocates the block where the code put it.
           let (id, m1, is_done, is_fresh, changes, grows, in_frame) =
             frame_after_allocation st.frame.is_laid_out.in_frame st.well_formed address size
@@ -650,15 +657,15 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
               Den.run_body this.context (local_types this.f) body changed >>= λ flow.
                 run_action (Mir.end_storage this.context ty made) >>= λ _. pure flow in
           let allocated :
-              Reaches target answers before
+              Reaches platform answers here
                 (run_action (performs (on_memory (allocate_stack size layout.align)) λ q. some (ptr q)))
-                m1 (returned (ptr the_pointer)) =
+                (now_of m1 here.trace) (returned (ptr the_pointer)) =
             remembers {o = allocate_stack size layout.align} {choice = address}
               {answer = the_pointer} (root-node _) does (WasmBackend.Proof.Reaches.ends (root-node _)) in
           -- The body, after the command, in the inner scope.
           let runs : (changed : Locals)
               → write this.context (local_types this.f) locals pointer (ptr the_pointer) ≡ some changed
-              → ThenIn inner labels m1 (Den.run_body this.context (local_types this.f) body changed) vs rest
+              → ThenIn inner labels (now_of m1 here.trace) (Den.run_body this.context (local_types this.f) body changed) vs rest
                   (run h wasm fuel s vs (code0 then (inner_code then rest))) =
             λ changed written.
               let owed : IsOwed this inner command changed hp st.bytes =
@@ -684,22 +691,22 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
                       shows = reshow h wasm (the_frame this) this.fits rights helps did.shows;
                       room = did.room;
                     } in
-                    subst (λ o. ThenIn inner labels m1 (Den.run_body this.context (local_types this.f) body changed) vs rest o)
+                    subst (λ o. ThenIn inner labels (now_of m1 here.trace) (Den.run_body this.context (local_types this.f) body changed) vs rest o)
                       (sym is)
                       (body_ok inner at.0 depth exits labels inner_code matches (omega) is_inner rest
-                        more m1 changed did.state vs st1 (omega only (more_le, within)))
+                        more (now_of m1 here.trace) changed did.state vs st1 (omega only (more_le, within)))
               ] in
-          let wrote : ThenIn scope labels m1 (K (ptr the_pointer)) vs rest
+          let wrote : ThenIn scope labels (now_of m1 here.trace) (K (ptr the_pointer)) vs rest
               (run h wasm fuel s vs (code0 then (inner_code then rest))) =
             (elim (write this.context (local_types this.f) locals pointer (ptr the_pointer))
               as (λ w. write this.context (local_types this.f) locals pointer (ptr the_pointer) ≡ w
-                → ThenIn scope labels m1 (or_fault w >>= K2) vs rest
+                → ThenIn scope labels (now_of m1 here.trace) (or_fault w >>= K2) vs rest
                     (run h wasm fuel s vs (code0 then (inner_code then rest)))) [
                 | none ↦ λ _. may_fault (faults-bind K2 (faults (root-node _)))
                 | some changed ↦ λ written.
-                    prefixed h wasm target answers (Fits scope) (Gives this result scope) limit
+                    prefixed h wasm platform answers (Fits scope) (Gives this result scope) limit
                       (WasmBackend.Proof.Reaches.ends (root-node _))
-                      (subst (λ tr. ThenIn scope labels m1 tr vs rest
+                      (subst (λ tr. ThenIn scope labels (now_of m1 here.trace) tr vs rest
                           (run h wasm fuel s vs (code0 then (inner_code then rest))))
                         (sym (ap (λ (e : Flow → Computation).
                             Den.run_body this.context (local_types this.f) body changed >>= e)
@@ -707,12 +714,12 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (this : A
                             ap (λ a. run_action a >>= λ _. pure flow) (is_end the_pointer))))
                         (ended slot (runs changed written)))
               ]) refl in
-          subst (λ cd. ThenIn scope labels before
+          subst (λ cd. ThenIn scope labels here
               (Den.run_statement this.context (local_types this.f) (with_storage pointer ty body) locals)
               vs rest (run h wasm fuel s vs cd))
             (sym (then-then code0 inner_code rest))
-            (subst (λ a. ThenIn scope labels before (run_action a >>= K) vs rest
+            (subst (λ a. ThenIn scope labels here (run_action a >>= K) vs rest
                 (run h wasm fuel s vs (code0 then (inner_code then rest))))
               (sym is_begin)
-              (prefixed h wasm target answers (Fits scope) (Gives this result scope) limit allocated
+              (prefixed h wasm platform answers (Fits scope) (Gives this result scope) limit allocated
                 wrote))

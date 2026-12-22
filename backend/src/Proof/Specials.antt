@@ -126,6 +126,9 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
     (is_for_x86 : setting.program.declarations.target ≡ RattleLanguage.Target.x86_64)
     (target_is : target ≡ RattleLanguage.Target.x86_64)
     (touched : List History.Access) where
+  abbrev platform : WasmBackend.Proof.Reaches.Platform
+  platform = F.platform_of target setting
+
   abbrev answers : ℕ → WasmBackend.Proof.Reaches.Answers
   answers =
       F.answers h wasm helps stops target setting image places thread stack_limit low_limit small_limit
@@ -140,7 +143,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
   abbrev pub Assigns : (this : Activation) (t depth : ℕ) (result : Concrete) (scope : Scope this)
       (labels : ℕ → ℕ) (to : ℕ) (rvalue : Rvalue) (code : Code) → Type 0
   Assigns this t depth result scope labels to rvalue code =
-      Follows h wasm target (answers (suc depth)) (Stands this scope touched t) (Gives this result scope)
+      Follows h wasm platform (answers (suc depth)) (Stands this scope touched t) (Gives this result scope)
         (suc depth) labels
         (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
 
@@ -191,13 +194,13 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
     specials scope labels to (intrinsic (system_call name) operands) code found =
         assumed.system_calls scope labels to name operands code found
     specials scope labels to (intrinsic Intrinsic.wait operands) code found =
-        follows_wait h wasm target (answers (suc depth)) this scope touched t helps (Gives this result scope)
+        follows_wait h wasm platform (answers (suc depth)) this scope touched t helps (Gives this result scope)
           (suc depth) stack_limit labels to operands code found
     specials scope labels to (intrinsic Intrinsic.wake operands) code found =
-        follows_wake h wasm target (answers (suc depth)) this scope touched t helps (Gives this result scope)
+        follows_wake h wasm platform (answers (suc depth)) this scope touched t helps (Gives this result scope)
           (suc depth) stack_limit labels to operands code found
     specials scope labels to (intrinsic Intrinsic.spawn operands) code found =
-        follows_spawn h wasm target (answers (suc depth)) this scope touched t helps (Gives this result scope)
+        follows_spawn h wasm platform (answers (suc depth)) this scope touched t helps (Gives this result scope)
           (suc depth) stack_limit labels to operands code found
     specials scope labels to (intrinsic name operands) code found =
         let (command, is_command, coded) = elim_some (B.atomic cf stack_limit this.context this.plan t name operands to)

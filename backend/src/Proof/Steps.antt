@@ -40,7 +40,7 @@ from WasmBackend.Proof.Moves use along, faulting, remembering, unless_fault
 from RattleMiniProof.Encodings.Laws use holds_of_decode
 from RattleMiniProof.Host use runner_of
 from RattleMiniProof.Invariant use Heap
-from WasmBackend.Proof.Reaches use misuses
+from WasmBackend.Proof.Moves use misuses
 from WasmBackend.Proof.Assigning use SameRights, same_rights
 from WasmBackend.Proof.Frame use Activation, Described, IsFrame, PublicIn, Scope, encoding_in
 from WasmBackend.Proof.Moves use At, Computation

@@ -22,8 +22,19 @@ from Wasm.Interpreter use Host, Outcome
 from Wasm.Step use Stack, State
 from Wasm.Syntax use Code, Module
 from WasmBackend.Proof.Control use
-    After, goes_on, hands_back, leaves, may_fault, spent, stops, strays
-from WasmBackend.Proof.Reaches use Answers, Reaches, WorldStep, world-step, chooses, faulted, faults, nowhere, remembers, widen
+    After, goes_on, hands_back, leaves, may_fault, spent, stops, strays, halts
+from WasmBackend.Proof.Reaches use
+    Answers, Now, Platform, now_of, Reaches, WorldStep, world-step, chooses, faulted, faults, remembers, step_trace
+use WasmBackend.Proof.Reaches as R
+from WasmBackend.Proof.Alone use atomic_alone, futex_word, main_thread, remap_alone
+from RattleDenotation.Operations use AtomicAnswer, AtomicOp, atomic, find_thread_local, on_world, remap_pages, wait
+from RattleDenotation.Platform use Event
+from RattleLanguage.Syntax use Ordering, StaticId
+from RattleLanguage.Value use Pointer
+from RattleMachine.World use refusals
+from RattleMemory.Result use undefined
+from RattleMemory.ThreadLocals use own_copy
+from std.List use List
 from std.Bool use Bool, cond, false, true
 from std.Logic use inl
 from std.Option use Option, none, some
@@ -33,9 +44,38 @@ abbrev pub Computation : Type 0
 Computation = Tree (Op ⊕ Call) Flow
 
 mod _ (target : Target) where
+  -- Where a run from `t` faults at once, whatever the trace and the calls (`Reaches`' rules that fault).
+  pub data Faults : Memory → Computation → Type 0 where
+    faults_at : {m : Memory} {t : Computation} → root t ≡ fault → Faults m t
+    misuses : {m : Memory} {t : Computation} {o : MemoryOp} {next : MemoryAnswer o → Computation}
+        {choice : MemoryChoice o}
+        → root t ≡ op (inl (on_memory o)) next
+        → perform_memory target o choice m ≡ undefined
+        → Faults m t
+    atomic_misuses : {m : Memory} {t : Computation} {order : Ordering} {o : AtomicOp}
+        {pointer : Pointer} {size : ℕ} {next : AtomicAnswer o → Computation}
+        → root t ≡ op (inl (on_world (atomic order o pointer size))) next
+        → atomic_alone target o pointer size m ≡ undefined
+        → Faults m t
+    wait_misuses : {m : Memory} {t : Computation} {pointer : Pointer} {expected : ℕ}
+        {has_timeout : Bool} {next : Unit {0} → Computation}
+        → root t ≡ op (inl (on_world (wait pointer expected has_timeout))) next
+        → futex_word target pointer m ≡ undefined
+        → Faults m t
+    local_misuses : {m : Memory} {t : Computation} {id : StaticId} {size align address : ℕ}
+        {next : Pointer → Computation}
+        → root t ≡ op (inl (on_world (find_thread_local id size align))) next
+        → own_copy target main_thread id size align address m ≡ undefined
+        → Faults m t
+    remap_misuses : {m : Memory} {t : Computation} {pointer : Pointer} {size new_size : ℕ}
+        {choice : Option ℕ} {next : Option Pointer → Computation}
+        → root t ≡ op (inl (on_world (remap_pages pointer size new_size))) next
+        → remap_alone target pointer size new_size choice m ≡ undefined
+        → Faults m t
+
   pub data At (Goal : Memory → Computation → Type 0) : Memory → Computation → Type 0 where
     arrives : {m : Memory} {t : Computation} → Goal m t → At Goal m t
-    faulting : {m m' : Memory} {t : Computation} → Reaches target nowhere m t m' faulted → At Goal m t
+    faulting : {m : Memory} {t : Computation} → Faults m t → At Goal m t
     choosing : {m : Memory} {t : Computation} {arity : Arity} {next : Choice arity → Computation}
         → root t ≡ choose arity next
         → (choice : Choice arity)
@@ -58,7 +98,7 @@ mod _ (target : Target) where
     along {tree} {same} equal rest = subst⁻¹ (λ t. At Goal m t) equal rest
 
     pub at_fault : At Goal m (node fault)
-    at_fault = faulting {m' = m} (faults (root-node _))
+    at_fault = faulting (faults_at (root-node _))
 
     pub regrouped :
         {A B : Type 0} (t : Tree (Op ⊕ Call) A) (f : A → Tree (Op ⊕ Call) B) (next : B → Computation)
@@ -107,12 +147,22 @@ mod _ (target : Target) where
             (unless_fault (result choice) rest))
 
 -- What the code does from where MIR's moves end, it does from where they start.
-mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (Fits : Memory → Locals → State → Type 0)
+mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (Fits : Memory → Locals → State → Type 0)
     (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) where
-  abbrev Then : (labels : ℕ → ℕ) → Memory → Computation → Stack → Code → Outcome → Type 0
-  Then = After h wasm target answers Fits Gives limit
+  abbrev Then : (labels : ℕ → ℕ) → Now → Computation → Stack → Code → Outcome → Type 0
+  Then = After h wasm platform answers Fits Gives limit
 
-  chosen : {labels : ℕ → ℕ} {m : Memory} {t : Computation} {arity : Arity}
+  -- A run that faults at once, from anywhere.
+  faulted_at : {m : Memory} {trace : List Event} {t : Computation}
+      → Faults platform.target m t → Reaches platform answers (now_of m trace) t (now_of m trace) faulted
+  faulted_at (faults_at is) = faults is
+  faulted_at (misuses {choice = c} is does) = R.misuses {choice = c} is does
+  faulted_at (atomic_misuses is does) = R.atomic_misuses is does
+  faulted_at (wait_misuses is does) = R.wait_misuses is does
+  faulted_at (local_misuses {address = address} is does) = R.local_misuses {address = address} is does
+  faulted_at (remap_misuses {choice = c} is does) = R.remap_misuses {choice = c} is does
+
+  chosen : {labels : ℕ → ℕ} {m : Now} {t : Computation} {arity : Arity}
       {next : Choice arity → Computation} {vs : Stack} {rest : Code} {o : Outcome}
       → root t ≡ choose arity next
       → (choice : Choice arity)
@@ -121,21 +171,23 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (Fits : M
   chosen _ _ (spent is) = spent is
   chosen is choice (may_fault it) = may_fault (chooses is choice it)
   chosen is choice (stops it e) = stops (chooses is choice it) e
+  chosen is choice (halts it e) = halts (chooses is choice it) e
   chosen is choice (goes_on {fuel = fuel} it fits w e) = goes_on {fuel = fuel} (chooses is choice it) fits w e
   chosen is choice (leaves {depth = depth} it fits e) = leaves {depth = depth} (chooses is choice it) fits e
   chosen is choice (hands_back it gives e) = hands_back (chooses is choice it) gives e
   chosen is choice (strays it gives) = strays (chooses is choice it) gives
 
-  remembered : {labels : ℕ → ℕ} {m middle : Memory} {t : Computation} {o : MemoryOp}
+  remembered : {labels : ℕ → ℕ} {m middle : Memory} {trace : List Event} {t : Computation} {o : MemoryOp}
       {next : MemoryAnswer o → Computation} {choice : MemoryChoice o} {answer : MemoryAnswer o}
       {vs : Stack} {rest : Code} {out : Outcome}
       → root t ≡ op (inl (on_memory o)) next
-      → perform_memory target o choice m ≡ done (answer, middle)
-      → Then labels middle (next answer) vs rest out
-      → Then labels m t vs rest out
+      → perform_memory platform.target o choice m ≡ done (answer, middle)
+      → Then labels (now_of middle (refusals o answer trace)) (next answer) vs rest out
+      → Then labels (now_of m trace) t vs rest out
   remembered _ _ (spent is) = spent is
   remembered {choice = c} is does (may_fault it) = may_fault (remembers {choice = c} is does it)
   remembered {choice = c} is does (stops it e) = stops (remembers {choice = c} is does it) e
+  remembered {choice = c} is does (halts it e) = halts (remembers {choice = c} is does it) e
   remembered {choice = c} is does (goes_on {fuel = fuel} it fits w e) =
       goes_on {fuel = fuel} (remembers {choice = c} is does it) fits w e
   remembered {choice = c} is does (leaves {depth = depth} it fits e) =
@@ -144,26 +196,30 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (Fits : M
       hands_back (remembers {choice = c} is does it) gives e
   remembered {choice = c} is does (strays it gives) = strays (remembers {choice = c} is does it) gives
 
-  stepped : {labels : ℕ → ℕ} {m middle : Memory} {t t' : Computation} {vs : Stack} {rest : Code}
-      {out : Outcome}
-      → WorldStep target m t middle t'
-      → Then labels middle t' vs rest out
-      → Then labels m t vs rest out
+  stepped : {labels : ℕ → ℕ} {m middle : Memory} {trace : List Event} {t t' : Computation} {vs : Stack}
+      {rest : Code} {out : Outcome}
+      → (step : WorldStep platform.target m t middle t')
+      → Then labels (now_of middle (step_trace step trace)) t' vs rest out
+      → Then labels (now_of m trace) t vs rest out
   stepped _ (spent is) = spent is
   stepped step (may_fault it) = may_fault (world-step step it)
   stepped step (stops it e) = stops (world-step step it) e
+  stepped step (halts it e) = halts (world-step step it) e
   stepped step (goes_on {fuel = fuel} it fits w e) = goes_on {fuel = fuel} (world-step step it) fits w e
   stepped step (leaves {depth = depth} it fits e) = leaves {depth = depth} (world-step step it) fits e
   stepped step (hands_back it gives e) = hands_back (world-step step it) gives e
   stepped step (strays it gives) = strays (world-step step it) gives
 
+  -- MIR's moves add nothing to the trace but a refused mapping or spawn, so the goal holds at any
+  -- trace.
   pub reached : {Goal : Memory → Computation → Type 0} {labels : ℕ → ℕ} {m : Memory}
-      {t : Computation} {vs : Stack} {rest : Code} {o : Outcome}
-      → At target Goal m t
-      → ((m' : Memory) (t' : Computation) → Goal m' t' → Then labels m' t' vs rest o)
-      → Then labels m t vs rest o
-  reached (arrives {m = m'} {t = t'} goal) next = next m' t' goal
-  reached (faulting it) _ = may_fault (widen it)
+      {trace : List Event} {t : Computation} {vs : Stack} {rest : Code} {o : Outcome}
+      → At platform.target Goal m t
+      → ((m' : Memory) (t' : Computation) → Goal m' t' → (trace' : List Event)
+          → Then labels (now_of m' trace') t' vs rest o)
+      → Then labels (now_of m trace) t vs rest o
+  reached {trace = trace} (arrives {m = m'} {t = t'} goal) next = next m' t' goal trace
+  reached (faulting it) _ = may_fault (faulted_at it)
   reached (choosing is choice more) next = chosen is choice (reached more next)
   reached (remembering {choice = c} is does more) next = remembered {choice = c} is does (reached more next)
   reached (stepping step more) next = stepped step (reached more next)

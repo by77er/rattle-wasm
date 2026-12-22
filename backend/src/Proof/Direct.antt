@@ -30,7 +30,7 @@ from WasmBackend.Proof.CallSite use append_nil, reverse_reverse_aux, split_pushe
 from WasmBackend.Proof.Calls use Calling, CallsBy, Through, enters, short
 from std.Bool use Bool, false, true
 from WasmBackend.Proof.Frame use Activation, Scope, Stands, the_frame
-from WasmBackend.Proof.Reaches use Answers
+from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers
 from WasmBackend.Proof.Runs use after_it, begins
 from WasmBackend.Proof.WordCode use Helps, code_frame
 from WasmBackend.Words use one
@@ -55,7 +55,7 @@ mod _ (context : Context) (one_way other : Locals) where
       → read_callee context one_way (function id arguments) ≡ read_callee context other (function id arguments)
   same_callee id arguments = rw (same_arguments arguments) refl
 
-mod _ (h : Host) (wasm : Module) (target : RattleLanguage.Target.Target) (answers : Answers)
+mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
     (this : Activation) (touched : List History.Access) (t : ℕ) (helps : Helps h wasm)
     (Gives : Scope this → Memory → Value → State → Stack → Type 0) (limit : ℕ) (stack_limit : ℕ)
     (result : Concrete) (IsFor : ℕ → W.Function → Invocation → Type 0) where
@@ -102,7 +102,7 @@ mod _ (h : Host) (wasm : Module) (target : RattleLanguage.Target.Target) (answer
         (st : Stands this scope touched t memory locals s) (id : ℕ) (arguments : List GenericArg)
         (word : Word)
       → callee_code this.context this.plan this.places (function id arguments) ≡ some word
-      → CallsBy h wasm target answers this touched t helps Gives limit stack_limit result IsFor st
+      → CallsBy h wasm platform answers this touched t helps Gives limit stack_limit result IsFor st
           (function id arguments) word
   unfolding callee_code RattleMini.Operands.item_address call_target
   direct linked {scope} {memory} {locals} {s} st id arguments word is_word = record {
@@ -139,10 +139,10 @@ mod _ (h : Host) (wasm : Module) (target : RattleLanguage.Target.Target) (answer
       (st : Stands this scope touched t memory locals s) (name : FunctionRef) (word : Word)
       → callee_code this.context this.plan this.places name ≡ some word
       → is_direct name ≡ false
-      → CallsBy h wasm target answers this touched t helps Gives limit stack_limit result IsFor st name word
+      → CallsBy h wasm platform answers this touched t helps Gives limit stack_limit result IsFor st name word
 
   pub calling_by : Linked → Others
-      → Calling h wasm target answers this touched t helps Gives limit stack_limit result IsFor
+      → Calling h wasm platform answers this touched t helps Gives limit stack_limit result IsFor
   calling_by linked _ scope memory locals s st (function id arguments) word is_word =
       direct linked st id arguments word is_word
   calling_by _ others scope memory locals s st (method a b c d) word is_word =

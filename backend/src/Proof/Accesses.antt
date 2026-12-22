@@ -37,7 +37,7 @@ from WasmBackend.Proof.Frame use Activation, Described, IsFrame, IsLaidOut, Publ
 from WasmBackend.Proof.Assigning use SameRights, stays_well_formed
 from WasmBackend.Proof.Homes use IsOwn, IsScratch, is_ordered, is_unreachable, with_others_changes, with_scratch
 from WasmBackend.Proof.Moves use At, Computation, faulting, remembering
-from WasmBackend.Proof.Reaches use misuses
+from WasmBackend.Proof.Moves use misuses
 from native.Bool use eqb
 from native.List use get_elem?, set
 from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌

@@ -13,6 +13,7 @@
     "Rattle.x64_refinement": "../../ext/rattle/rattle/build/mounts/x64_refinement",
     "Rattle.x86_processor": "../../ext/rattle/rattle/build/mounts/x86_processor",
     "RattleBehavior": "../../ext/rattle/rattle/compiler/backend/refinement/behavior",
+    "RattleCallTable": "../../ext/rattle/rattle/logic/linux/table",
     "RattleDenotation": "../../ext/rattle/rattle/logic/semantics/denotation",
     "RattleFunction": "../../ext/rattle/rattle/compiler/backend/refinement/function",
     "RattleGuarantees": "../../ext/rattle/rattle/logic/guarantees",

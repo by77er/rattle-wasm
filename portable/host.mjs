@@ -18,12 +18,10 @@ class Stop extends Error {
   }
 }
 
-// The first eight bytes of a name, as the backend passes it.
-function nameOf(number) {
-  let name = '';
-  for (let n = BigInt.asUintN(64, number); n > 0n; n >>= 8n) name += String.fromCharCode(Number(n & 255n));
-  return name;
-}
+// The calls that it knows, by their numbers in Linux on x86-64, as the backend passes them
+// (WasmBackend.Bodies' `call_number`). `report` is the runtime's own, numbered past Linux's.
+const numbers = { 0: 'read', 1: 'write', 4294967296: 'report', 231: 'exit_group', 228: 'clock_gettime', 35: 'nanosleep' };
+const nameOf = (number) => numbers[BigInt.asUintN(64, number)] ?? `number ${BigInt.asUintN(64, number)}`;
 
 const errno = (code) => BigInt.asUintN(64, BigInt(-code));
 
@@ -80,15 +78,15 @@ export async function run(program, { stdin = new Uint8Array(0) } = {}) {
       err.push(slice(text, size).slice());
       return size;
     },
-    exit_gro(status) {
+    exit_group(status) {
       throw new Stop(`exited ${Number(status & 255n)}`);
     },
-    clock_ge(_clock, buffer) {
+    clock_gettime(_clock, buffer) {
       view().setBigUint64(Number(buffer), time / 1000000000n, true);
       view().setBigUint64(Number(buffer) + 8, time % 1000000000n, true);
       return 0n;
     },
-    nanoslee(asked, _left) {
+    nanosleep(asked, _left) {
       time += view().getBigUint64(Number(asked), true) * 1000000000n + view().getBigUint64(Number(asked) + 8, true);
       return 0n;
     },
@@ -103,9 +101,9 @@ export async function run(program, { stdin = new Uint8Array(0) } = {}) {
   const host = {
     0: () => { throw new Stop('overflowed'); },
     1: () => { throw new Stop('panicked'); },
-    2: (name, a, b, c, d, e, f) => {
-      const call = calls[nameOf(name)];
-      if (!call) throw new Stop(`lacks the system call ${nameOf(name)}`);
+    2: (number, a, b, c, d, e, f) => {
+      const call = calls[nameOf(number)];
+      if (!call) throw new Stop(`lacks the system call ${nameOf(number)}`);
       return call(a, b, c, d, e, f);
     },
     3: (size) => {
