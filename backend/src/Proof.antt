@@ -37,6 +37,10 @@ pub mod Direct
 pub mod Claims
 pub mod Aggregates
 pub mod Scalars
+pub mod Located
+pub mod Stores
+pub mod Steps
+pub mod Accesses
 pub mod Callees
 pub mod Tables
 pub mod Linking

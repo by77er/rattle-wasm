@@ -117,6 +117,14 @@ mod _ {this : Activation} {scope : Scope this} where
 
 
 mod _ (target : Target) (this : Activation) (scope : Scope this) where
+  -- A statement that compiles to one command. After `RattleMiniProof.Simple.Claims.IsSimple`.
+  abbrev pub IsSimple : Statement → Type 1
+  IsSimple statement =
+      (command : Command)
+      → simple this.context this.plan this.places statement ≡ some command
+      → IsDoneBy target this scope
+          (λ locals. Den.run_statement this.context (local_types this.f) statement locals) command
+
   abbrev pub Evaluates : Rvalue → Type 1
   Evaluates rvalue =
       (local : Local) (home : Home) (command : Command)
