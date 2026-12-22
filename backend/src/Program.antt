@@ -12,7 +12,7 @@ from RattleLanguage.Syntax use StaticId
 from RattleLanguage.Value use Callee
 from RattleMini.Chunks use Chunk, Datum, literal, pointer, total, zeros
 from RattleMini.Control use round_up
-from RattleMini.Data use descriptor_datum, local_contents, static_datum, table_datum
+from RattleMini.Data use local_contents, static_datum, table_datum
 from RattleMini.Item use
     Item, Places, descriptor_item, function_item, local_item, static_item, table_item
 from RattleMini.Linker.Directory use hash, same_item
@@ -86,7 +86,9 @@ word_bytes (suc count) n = n % 256 ∷ word_bytes count (n / 256)
 
 mod _ (source : Source) (statics : List StaticId) where
   unfoldable pub datum_of : Places → Item → Option Datum
-  datum_of _ (descriptor_item callee) = some (descriptor_datum callee)
+  -- A descriptor holds its function's number, which is the function's entry in the table.
+  datum_of places (descriptor_item callee) = bind (places (function_item callee)) λ index.
+      some (record { chunks = [ literal (word_bytes 8 index) ]; align = 8; is_writable = false })
   datum_of _ (table_item it) = table_datum source.declarations it
   datum_of places (static_item id) =
       source.statics id >>= static_datum source.declarations (is_among statics) places
@@ -105,9 +107,8 @@ mod _ (source : Source) (statics : List StaticId) where
       laid (at + total it.chunks) rest (insert (hash item) item at tree)
 
   mod _ (places : Places) where
-    -- A function is its number, and anything else is its address.
+    -- An item's address. Only a descriptor points to a function, and it holds the number itself.
     abbrev pub value_of : Item → Option ℕ
-    value_of (function_item callee) = places (function_item callee)
     value_of item = bind (places item) λ offset. some (image + offset)
 
     unfoldable pub chunk_bytes : List Chunk → Option (List ℕ)
