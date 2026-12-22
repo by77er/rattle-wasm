@@ -26,6 +26,15 @@ from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from RattleFunction.Agreement use Encodes, IsPublic
+from RattleLanguage.Value use Provenance, to_c_function, to_function, to_table
+from RattleMemory.Memory use is_stack
+from RattleFunction.Processor use in_cache
+from RattleFunction.Proofs.Frame use block_found
+from WasmBackend.Proof.Areas use InArea, Ready, ready_added, ready_bytes, ready_set
+from WasmBackend.Proof.Exposed use changes_keep_real, fresh_keeps_real, set_keeps_real
+from RattleFunction.Proofs.Blocks use Changes, append_changes, by_equality
+from WasmBackend.Proof.Stack use append_nil
 from RattleFunction.Agreement use Agree, IsWellFormed, MayBecome, block_is, has_byte, is_own, is_private, is_real, own_part
 from RattleFunction.Processor use Setting
 from RattleFunction.Proofs.Blocks use any_at, any_found
@@ -306,7 +315,16 @@ mod _ (this : Activation) {memory : Memory} {bytes : ℕ → ℕ} {store : Store
     (real : ExposedAreReal memory)
     (p : Pointer) (size ns moved : ℕ) (id : BlockId) (old : Block) (c : ℕ → Byte)
     (points : PointsInto memory p size (id, old))
-    (received : WM.Memory) (fresh : Fresh store.memory received moved ns) where
+    (received : WM.Memory) (fresh : Fresh store.memory received moved ns)
+    (formed : IsWellFormed this.setting memory bytes)
+    (agree : Agree (Described this) memory bytes)
+    (ready : Ready this.setting this.image this.places memory bytes)
+    (no_cache : (a : ℕ) → in_cache this.setting.image a ≡ false)
+    (old_pages : is_pages old.kind ≡ true)
+    (c_is : (i : ℕ) → i < ns → c (moved + i) ≡ cond (ltb i size) (old.contents (p.address + i)) uninit)
+    (copied : (i : ℕ) → i < size → i < ns
+        → received.bytes (moved + i) ≡ store.memory.bytes (p.address + i))
+    (zero_tail : (i : ℕ) → size ≤ i → i < ns → received.bytes (moved + i) ≡ 0) where
   abbrev pub old_end : ℕ
   old_end = store.memory.pages * page_size
 
@@ -383,3 +401,167 @@ mod _ (this : Activation) {memory : Memory} {bytes : ℕ → ℕ} {store : Store
           ap (λ (x : Block). x.exposed) is_freed)
     | inr (inr was) ↦ inr (b, was, has, refl, refl, refl, refl, refl)
   ]
+
+  -- ---- The bytes after
+
+  abbrev pub bytes' : ℕ → ℕ
+  bytes' a = cond (in_range (range moved ns) a) (received.bytes a) (bytes a)
+
+  pub bytes_old : (a : ℕ) → a < old_end → bytes' a ≡ bytes a
+  bytes_old a low =
+      by_test (in_range (range moved ns) a)
+        (λ yes. absurd (omega only (new_high a yes, low)))
+        λ no. rw (no) refl
+
+  pub bytes_new : (i : ℕ) → i < ns → bytes' (moved + i) ≡ received.bytes (moved + i)
+  bytes_new i inside =
+      let yes : in_range (range moved ns) (moved + i) ≡ true = grind_qf only inside in
+      rw (yes) refl
+
+  -- The old block's bytes are bytes of MIR's.
+  no_hole : (r : Range) (x : ℕ) (holes : List Range)
+      → any (overlap r) holes ≡ false → in_range r x ≡ true
+      → any (λ (hole : Range). in_range hole x) holes ≡ false
+  no_hole _ _ [] _ _ = refl
+  no_hole r x (hole ∷ rest) apart inside =
+      let here : overlap r hole ≡ false = grind_qf only apart in
+      let others = no_hole r x rest (grind_qf only apart) inside in
+      grind_qf only (here, others, inside)
+
+  pub old_byte : (i : ℕ) → i < size → has_byte (p.address + i) old ≡ true
+  old_byte i inside =
+      let in_old : in_range (range p.address size) (p.address + i) ≡ true = grind_qf only inside in
+      let open_ : any (λ (hole : Range). in_range hole (p.address + i)) old.holes ≡ false =
+        no_hole (range p.address size) (p.address + i) old.holes points.3 in_old in
+      let placed = (real id old points.1).1 in
+      let live : old.live ≡ true = grind_qf only points.2 in
+      grind_qf only (points.2, open_, placed live, inside)
+
+  pub old_readable : (i : ℕ) → i < size → is_readable_in this.setting memory (p.address + i) ≡ true
+  old_readable i inside = grind_qf only (any_at (has_byte (p.address + i)) memory id old points.1 (old_byte i inside))
+
+  pub new_bytes : (i : ℕ) → i < ns
+      → received.bytes (moved + i) ≡ cond (ltb i size) (bytes (p.address + i)) 0
+  new_bytes i inside =
+      by_test (ltb i size)
+        (λ yes.
+          let less : i < size = grind_qf only yes in
+          rw (yes) (copied i less inside ∙ shown.has_bytes (p.address + i) (old_readable i less)))
+        λ no. rw (no) (zero_tail i (grind_qf only no) inside)
+
+  pub bytes'_small : (a : ℕ) → bytes' a < 256
+  bytes'_small a =
+      by_test (in_range (range moved ns) a)
+        (λ yes.
+          let i = a - moved in
+          let at : a ≡ moved + i = grind_qf only yes in
+          let inside : i < ns = grind_qf only yes in
+          let is : bytes' a ≡ cond (ltb i size) (bytes (p.address + i)) 0 = rw (yes) (ap received.bytes at ∙ new_bytes i inside) in
+          by_test (ltb i size)
+            (λ less. rw (is, less) (formed.has_bytes (p.address + i)))
+            λ more. rw (is, more) omega)
+        λ no. rw (no) (formed.has_bytes a)
+
+  -- ---- What changes, and what doesn't
+
+  pub has_byte_later : (a : ℕ) → any (has_byte a) later ≡ true
+      → (any (has_byte a) memory ≡ true) ⊎ (in_range (range moved ns) a ≡ true)
+  has_byte_later a hit =
+      let (k, b, found, has) = any_found (has_byte a) later hit in
+      elim (later_address k b a found (grind_qf only has)) [
+        | inl (_, _, inside) ↦ inr inside
+        | inr (b0, was, has0, _, _, same_addresses, _, _) ↦
+            let real0 : is_real b0 ≡ is_real b = ap (λ (r : Range). ltb 0 r.start && ltb r.start (2 ^ 63)) (sym same_addresses) in
+            inl (any_at (has_byte a) memory k b0 was (grind_qf only (has, has0, real0)))
+      ]
+
+  pub readable_later : (a : ℕ) → is_readable_in this.setting later a ≡ true
+      → (is_readable_in this.setting memory a ≡ true) ⊎ (in_range (range moved ns) a ≡ true)
+  readable_later a r =
+      by_test (any (has_byte a) later)
+        (λ yes. elim (has_byte_later a yes) [
+          | inl had ↦ inl (grind_qf only had)
+          | inr inside ↦ inr inside
+        ])
+        λ no. inl (grind_qf only (r, no))
+
+  pub later_same : (k : BlockId) → ¬ (k ≡ id) → ¬ (k ≡ length memory)
+      → get_elem? later k ≡ get_elem? memory k
+  later_same k not_id not_new =
+      get_before_last (set memory id freed) nb k (λ same. not_new (same ∙ length_later))
+      ∙ get_set_other memory id k freed not_id
+
+  own_none : (m : Memory) (k : BlockId) (b : Block) → get_elem? m k ≡ some b → is_stack b.kind ≡ false
+      → own_part this.setting m k ≡ none
+  own_none m k b found not_stack = rw (found) (grind_qf only not_stack)
+
+  own_past : (m : Memory) (k : BlockId) → get_elem? m k ≡ none → own_part this.setting m k ≡ none
+  own_past m k missing = rw (missing) refl
+
+  pub becomes : MayBecome this.setting (λ _. true) memory bytes later bytes'
+  becomes = record {
+    same_addresses = λ k b found _.
+        by_equality k id
+          (λ is.
+            let same : b ≡ old = some-injective _ _ (sym found ∙ ap (get_elem? memory) is ∙ points.1) in
+            (freed, ap (get_elem? later) is ∙ freed_later,
+              ap (λ (x : Block). x.kind) (sym same), ap (λ (x : Block). x.addresses) (sym same)))
+          λ differs. (b, kept_later k b found differs, refl, refl);
+    same_stack_blocks = λ k.
+        let not_stack : is_stack old.kind ≡ false = grind_qf only old_pages in
+        by_equality k (length memory)
+          (λ is.
+            own_none later k nb (ap (get_elem? later) is ∙ nb_later) refl
+            ∙ sym (own_past memory k (get_past memory k (omega only is))))
+          λ not_new. by_equality k id
+            (λ is.
+              own_none later k freed (ap (get_elem? later) is ∙ freed_later) not_stack
+              ∙ sym (own_none memory k old (ap (get_elem? memory) is ∙ points.1) not_stack))
+            λ not_id. rw (later_same k not_id not_new) refl;
+    same_private_bytes = λ a _ private.
+        bytes_old a (shown.readable a (grind_qf only private));
+  }
+
+  -- Whatever was public is public after.
+  pub public_later : (prov : Provenance) → IsPublic (Described this) memory prov
+      → IsPublic (Described this) later prov
+  public_later no_provenance it = it
+  public_later (to_function _ _) it = it
+  public_later (to_c_function _ _) it = it
+  public_later (to_table _ _) it = it
+  public_later (to_block k) it =
+      let (b, found, is) = block_found is_real memory k it in
+      by_equality k id
+        (λ same.
+          let is_old : b ≡ old = some-injective _ _ (sym found ∙ ap (get_elem? memory) same ∙ points.1) in
+          rw (ap (get_elem? later) same ∙ freed_later) (rw (← is_old) is))
+        λ differs. rw (kept_later k b found differs) is
+
+  pub encodes_later : (x : Byte) (n : ℕ) → Encodes (Described this) memory x n
+      → Encodes (Described this) later x n
+  encodes_later uninit _ it = it
+  encodes_later (byte m prov) n (same, public) = (same, public_later prov public)
+
+  pub agree_later : Agree (Described this) later bytes'
+  agree_later k b a found has =
+      elim (later_address k b a found (grind_qf only has)) [
+        | inl (_, is_nb, inside) ↦
+            let i = a - moved in
+            let at : a ≡ moved + i = grind_qf only inside in
+            let small : i < ns = grind_qf only inside in
+            let contents : b.contents a ≡ cond (ltb i size) (old.contents (p.address + i)) uninit =
+              ap (λ (x : Block). x.contents a) is_nb ∙ ap c at ∙ c_is i small in
+            let now : bytes' a ≡ cond (ltb i size) (bytes (p.address + i)) 0 =
+              ap bytes' at ∙ bytes_new i small ∙ new_bytes i small in
+            by_test (ltb i size)
+              (λ less.
+                rw (contents, now, less)
+                  (encodes_later _ _ (agree id old (p.address + i) points.1 (old_byte i (grind_qf only less)))))
+              λ more. rw (contents, more) tt
+        | inr (b0, was, has0, same_contents, _, same_addresses, _, _) ↦
+            let real0 : is_real b0 ≡ is_real b =
+              ap (λ (r : Range). ltb 0 r.start && ltb r.start (2 ^ 63)) (sym same_addresses) in
+            let has_byte0 : has_byte a b0 ≡ true = grind_qf only (has, has0, real0) in
+            rw (same_contents, bytes_old a (byte_low k b0 a was has_byte0))
+              (encodes_later _ _ (agree k b0 a was has_byte0))
+      ]
