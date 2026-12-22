@@ -449,6 +449,28 @@ mod _ {platform : Platform} {answers : Answers} {A B : Type 0} (f : A → Tree (
       replies {next = λ c. after c >>= f} {junk = junk} {received = received} (begins is) row started goes
         filled fit allowed (pauses-bind rest)
 
+-- A run that returns has been, so far, a run that pauses where it returns.
+pub returned_pauses : {platform : Platform} {answers : Answers} {A : Type 0} {m m' : Now}
+    {t : Tree (Op ⊕ Call) A} {a : A}
+    → Reaches platform answers m t m' (returned a) → Reaches platform answers m t m' paused
+returned_pauses (ends _) = pauses
+returned_pauses (chooses is choice rest) = chooses is choice (returned_pauses rest)
+returned_pauses (remembers {choice = choice} is does rest) =
+    remembers {choice = choice} is does (returned_pauses rest)
+returned_pauses (reserves is rest) = reserves is (returned_pauses rest)
+returned_pauses (calls is answer rest) = calls is answer (returned_pauses rest)
+returned_pauses (atomics is does rest) = atomics is does (returned_pauses rest)
+returned_pauses (fences is rest) = fences is (returned_pauses rest)
+returned_pauses (waits is held rest) = waits is held (returned_pauses rest)
+returned_pauses (wakes is rest) = wakes is (returned_pauses rest)
+returned_pauses (spawn_fails is rest) = spawn_fails is (returned_pauses rest)
+returned_pauses (finds_local {address = address} is does rest) =
+    finds_local {address = address} is does (returned_pauses rest)
+returned_pauses (remaps {choice = choice} is does rest) =
+    remaps {choice = choice} is does (returned_pauses rest)
+returned_pauses (replies {junk = junk} {received = received} is row started goes filled fit allowed rest) =
+    replies {junk = junk} {received = received} is row started goes filled fit allowed (returned_pauses rest)
+
 -- A request to the world that goes on, as one of the rules above has it: every run from `t` that
 -- takes it goes on from `t'`.
 pub data WorldStep (target : Target) {A : Type 0}
