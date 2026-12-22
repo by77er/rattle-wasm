@@ -24,7 +24,7 @@ from RattleLanguage.Syntax use FunctionId, StaticId, Ty, u8
 from RattleLanguage.Target use x86_64
 from RattleLanguage.Types use scalar
 from RattleLinux.SystemCalls use linux_calls
-from RattleLinuxInputs.Inputs use Inputs, input_statics, linux_loader
+from RattleLinuxInputs.Inputs use Inputs, linux_loader
 from RattleMachine.History use empty_history
 from RattleMachine.Machine use Starts, State, running, start
 from RattleMachine.Statics use Placement, initial_memory
@@ -34,7 +34,7 @@ from RattleMemory.Result use done
 from RattleMini.Index use Index, Indices, find, source_of
 from RattleMini.Program use statics_with
 from RattleMini.Source use Source, program_with
-from RattleMiniProof.Index use index_of, insert
+from WasmBackend.Loading use AreIndices, index_of, insert, no_inputs
 from Wasm.Interpreter use Host
 from Wasm.Syntax use Module
 from WasmBackend.Program use Layout, module_of
@@ -71,9 +71,6 @@ mod _ {X : Type 0} where
 
 -- ---- The inputs
 
--- No arguments, not even the program's name, and no environment.
-abbrev pub no_inputs : Inputs
-no_inputs = record { arguments = []; environment = [] }
 
 pub no_inputs_given : linux_loader.may_give no_inputs ≡ true
 no_inputs_given = grind_qf
@@ -113,15 +110,8 @@ mod _ (limits : CompilationConfig) (crates : List CrateCode) (it : Indices) (mai
   abbrev pub linked : Program
   linked = loaded linux_loader (link x86_64 limits linux_calls crates) main no_inputs
 
-  -- Each of these holds by computing.
-  pub record AreIndices : Type 0 where
-    pub types : it.types ≡ index_of (all_code crates).types
-    pub impls : it.impls ≡ index_of (all_code crates).impls
-    pub functions : it.functions ≡ index_of (all_code crates).functions
-    pub thread_locals : it.thread_locals ≡ index_of (all_code crates).thread_locals
-    pub statics : statics_with source ids ≡ (all_code crates).statics ++ input_statics no_inputs
 
-  pub is_loaded : AreIndices → mir ≡ linked
+  pub is_loaded : AreIndices limits crates it main ids → mir ≡ linked
   is_loaded are i = record linked {
     declarations.types = finds (all_code crates).types are.types i;
     declarations.impls = finds (all_code crates).impls are.impls i;
@@ -131,7 +121,7 @@ mod _ (limits : CompilationConfig) (crates : List CrateCode) (it : Indices) (mai
   }
 
   -- From the backend's first memory, the loaded program starts as Rattle's claim needs.
-  pub starts_loaded : AreIndices
+  pub starts_loaded : AreIndices limits crates it main ids
       → (placement : Placement mir.declarations.target) (memory : Memory)
       → initial_memory mir placement ≡ done memory
       → StartsWith linux_loader (link x86_64 limits linux_calls crates) main no_inputs
@@ -146,7 +136,7 @@ mod _ (limits : CompilationConfig) (crates : List CrateCode) (it : Indices) (mai
 
   -- What is verified of the crates holds of the program that the backend compiles.
   pub correct_here {κ μ} : {claim : Inputs → Claim {κ, μ}}
-      → AreIndices
+      → AreIndices limits crates it main ids
       → IsVerified x86_64 limits linux_calls linux_loader crates main claim
       → (placement : Placement mir.declarations.target) (memory : Memory)
       → initial_memory mir placement ≡ done memory
