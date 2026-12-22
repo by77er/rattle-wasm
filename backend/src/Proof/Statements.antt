@@ -1,0 +1,103 @@
+-- Statements, from MIR's tree to what the WebAssembly code does.
+--
+-- `Control` proves control flow over any frame invariant; here the invariant is `Frame.Stands`, and
+-- a statement that compiles to a command is done by the command's code: MIR moves (`Simple`), the
+-- command is owed, and `Commands.command_runs` runs it.
+
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Denotation use Flow, normally
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Target use Target
+from RattleLanguage.Value use Value
+from RattleMemory.Memory use Memory
+from RattleMini.Words use Command
+use RattleMachine.History
+from RattleMiniProof.Machine.Meaning use after
+from RattleTrees.Proofs.Tree use bind-pure
+from RattleTrees.Tree use pure, ◌>>=◌
+from Wasm.Interpreter use Host, Outcome, run
+from Wasm.Step use Stack, State
+from Wasm.Syntax use Code, Module, ◌then◌
+from WasmBackend.Proof.Assigning use IsDoneBy, IsOwed, Poised
+from WasmBackend.Proof.Commands use Does, command_runs, reshow
+from WasmBackend.Proof.Control use After, Follows, goes_on, returns, spent
+from WasmBackend.Proof.Frame use Activation, Scope, Stands, rights_in, the_frame
+from WasmBackend.Proof.Moves use At, Computation, arrives, reached
+from WasmBackend.Proof.Reaches use Reaches, returned
+from WasmBackend.Proof.WordCode use Helps, code_frame
+from WasmBackend.Words use command_code
+from WasmCompiler.Correct use IfSome
+from std.List use List
+from std.Logic use inl, inr
+from std.Option use Option, some
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+pub from_some : {A : Type 0} {P : A → Type 0} (o : Option A) {a : A} → o ≡ some a → IfSome o P → P a
+from_some {A = A} {P = P} (some b) {a} same it =
+    subst P (ap (λ (x : Option A). elim x [ | some y ↦ y | _ ↦ b ]) same) it
+from_some std.Option.none same _ = absurd (cc only same)
+
+mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (scope : Scope this)
+    (touched : List History.Access) (t : ℕ) (helps : Helps h wasm)
+    (Gives : Memory → Value → State → Stack → Type 0) where
+  abbrev pub heap_of : Memory → RattleMiniProof.Invariant.Heap
+  heap_of memory = record { memory = memory; touched = touched }
+
+  abbrev pub Fits : Memory → Locals → State → Type 0
+  Fits = Stands this scope touched t
+
+  abbrev pub Then : (labels : ℕ → ℕ) → Memory → Computation → Stack → Code → Outcome → Type 0
+  Then = After h wasm target Fits Gives
+
+  -- What the code does once MIR has run the statement and owes the command.
+  owed_runs : {labels : ℕ → ℕ} {c : Command} {code : Code}
+      → command_code (code_frame (the_frame this)) t c ≡ some code
+      → (rest : Code) (fuel : ℕ) (before : Memory) (locals : Locals) (s : State) (vs : Stack)
+      → (st : Stands this scope touched t before locals s)
+      → (changed : Locals)
+      → IsOwed this scope c changed (heap_of before) st.bytes
+      → Then labels before (pure (normally changed)) vs rest (run h wasm fuel s vs (code then rest))
+  owed_runs {labels} {c} {code} found rest fuel before locals s vs st changed owed =
+      let rights = rights_in this (heap_of before) in
+      let does =
+        from_some {P = Does h wasm (the_frame this) this.fits rights helps c t}
+          (command_code (code_frame (the_frame this)) t c) found
+          (command_runs h wasm (the_frame this) this.fits rights helps t c) in
+      let did = does st.bytes st.well_formed.has_bytes owed.can_run s st.shows st.room vs in
+      elim (did.leads.goes rest fuel) [
+        | inl ran_out ↦ spent ran_out
+        | inr (more, is) ↦
+            goes_on {fuel = more} (returns h wasm target Fits Gives (normally changed))
+              (record {
+                bytes = after (the_frame this) c st.bytes;
+                well_formed = owed.well_formed;
+                frame = owed.gives;
+                shows = reshow h wasm (the_frame this) this.fits rights helps did.shows;
+                room = did.room;
+              })
+              is
+      ]
+
+  -- A statement that its command does: the command's code follows the statement's tree.
+  pub done_by : {labels : ℕ → ℕ} {tree : Locals → Computation} {c : Command} {code : Code}
+      → IsDoneBy target this scope tree c
+      → command_code (code_frame (the_frame this)) t c ≡ some code
+      → Follows h wasm target Fits Gives labels tree code
+  done_by {labels} {tree} {c} {code} done found rest fuel before locals s vs st =
+      let hp = heap_of before in
+      let now : Poised this scope locals hp st.bytes =
+        record { frame = st.frame; well_formed = st.well_formed } in
+      let Goal : Memory → Computation → Type 0 = λ m' t'.
+        (m' ≡ before) × (changed : Locals) × (t' ≡ pure (normally changed))
+        × IsOwed this scope c changed hp st.bytes in
+      let at : At target Goal before (tree locals >>= λ flow. pure flow) =
+        done Goal locals hp st.bytes (λ flow. pure flow) now
+          λ changed owed. arrives (refl, changed, refl, owed) in
+      subst (λ tr. Then labels before tr vs rest (run h wasm fuel s vs (code then rest)))
+        (bind-pure (tree locals))
+        (reached h wasm target Fits Gives at λ m' t' goal.
+          let (same, changed, is_tree, owed) = goal in
+          subst (λ m. Then labels m t' vs rest (run h wasm fuel s vs (code then rest))) (sym same)
+            (subst (λ tr. Then labels before tr vs rest (run h wasm fuel s vs (code then rest)))
+              (sym is_tree)
+              (owed_runs found rest fuel before locals s vs st changed owed)))

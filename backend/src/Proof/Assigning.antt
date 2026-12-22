@@ -3,7 +3,8 @@
 -- After the bootstrap's `RattleMiniProof.Activation.Assigning` (Apache-2.0, Anthropic PBC). Where the
 -- bootstrap carries an x86-64 core, this carries the frame's bytes, and where MIR's moves end in a
 -- state of Rattle's machine, they end at any goal (`WasmBackend.Proof.Moves`). A command that is owed
--- leaves the frame in exactly the bytes that the command's meaning gives.
+-- leaves the frame in exactly the bytes that the command's meaning gives. For now MIR's memory is
+-- as it was when the command runs: so it is for the statements proved so far.
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.x64_refinement.specs.Convention use padded
@@ -216,9 +217,9 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) where
       (Goal : Memory → Computation → Type 0) (locals : Locals) (h : Heap) (bytes : ℕ → ℕ)
       (next : Value → Computation)
       → Poised this scope locals h bytes
-      → ((value : Value) (later : Heap) (now : Poised this scope locals later bytes)
+      → ((value : Value) (now : Poised this scope locals h bytes)
           → WritesHome now command it value
-          → At target Goal later.memory (next value))
+          → At target Goal h.memory (next value))
       → At target Goal h.memory (tree locals >>= next)
 
   -- The claim about a statement that compiles to a command. It mentions no instruction.
@@ -227,9 +228,9 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) where
       (Goal : Memory → Computation → Type 0) (locals : Locals) (h : Heap) (bytes : ℕ → ℕ)
       (rest : Flow → Computation)
       → Poised this scope locals h bytes
-      → ((changed : Locals) (later : Heap)
-          → IsOwed this scope command changed later bytes
-          → At target Goal later.memory (rest (normally changed)))
+      → ((changed : Locals)
+          → IsOwed this scope command changed h bytes
+          → At target Goal h.memory (rest (normally changed)))
       → At target Goal h.memory (tree locals >>= rest)
 
   pub assigns :
@@ -240,6 +241,5 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) where
           command
   assigns tree command local it is_home yields Goal locals h bytes rest now next =
       regrouped target _ _ rest (
-        yields Goal locals h bytes _ now λ value later still writes.
-          finishes {target = target} still local it command value rest is_home writes
-            λ changed owed. next changed later owed)
+        yields Goal locals h bytes _ now λ value still writes.
+          finishes {target = target} still local it command value rest is_home writes next)
