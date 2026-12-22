@@ -62,6 +62,8 @@ from WasmBackend.Proof.Moves use At, along, arrives, faulting, if_found, if_pass
 from WasmBackend.Proof.HostCalls use HostExit, host_returns_sized, leads_host
 from WasmBackend.Proof.Reaches use Trace, call_misuses, exits_program, fill_misuses
 from WasmBackend.Proof.Linking use host_function
+from WasmBackend.Proof.Control use Follows
+from RattleLanguage.Target use has_intrinsic
 from WasmBackend.Proof.CallSite use split_append
 from WasmBackend.Proof.Runs use leads_as
 use Wasm.Memory as WM
@@ -1235,3 +1237,37 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                                 (leads_then h wasm n_leads (leads_then h wasm pushed
                                   (leads_then h wasm z_leads (leads_then h wasm calls kept))))
                                 (subst (λ it. Stands this scope touched t middle it s') same_u st')))
+
+  pub follows_system_call : (labels : ℕ → ℕ) (to : ℕ) (name : String) (operands : List Operand) (code : Code)
+      → B.special sf stack_limit this.context this.plan t to (Syn.intrinsic (Syn.system_call name) operands)
+        ≡ some code
+      → Follows h wasm platform answers (Stands this scope touched t) Gives limit labels
+          (Statement_of to (Syn.intrinsic (Syn.system_call name) operands)) code
+  follows_system_call labels to name operands code found rest fuel here locals s vs st within =
+      let before = here.memory in
+      let (home, is_home, f1) = bind_found (this.plan.home to) _ found in
+      let (number, is_number, f2) = bind_found (B.call_number name) _ f1 in
+      let (passed, is_passed, f3) =
+        bind_found (traverse (B.call_word sf stack_limit this.context this.plan t) (take 6 operands)) _ f2 in
+      let main = call_code number passed home in
+      let same_code : main ≡ code = some-injective _ _ f3 in
+      let tree = Statement_of to (Syn.intrinsic (Syn.system_call name) operands) locals in
+      let Goal : Memory → Computation → Type 0 = λ m' t'.
+        (m' ≡ before) × (values : List Value)
+        × (traverse (Meaning.read this.context locals) operands ≡ some values)
+        × (t' ≡ run_action (intrinsic_action this.context (Syn.system_call name) values) >>= k_of locals to) in
+      let at : At target Goal before (tree >>= λ flow. pure flow) =
+        regrouped target _ _ (λ flow. pure flow) (
+          if_passes target (k_of locals to)
+            (has_intrinsic this.context.declarations.target (Syn.system_call name)) _ λ _.
+          if_found target (k_of locals to) (traverse (Meaning.read this.context locals) operands) _
+            λ values read. arrives (refl, values, read, refl)) in
+      subst (λ c. Then_ labels here tree vs rest (run h wasm fuel s vs (c then rest))) same_code
+        (subst (λ tr. Then_ labels here tr vs rest (run h wasm fuel s vs (main then rest))) (bind-pure tree)
+          (reached h wasm platform answers (Stands this scope touched t) Gives limit at
+            λ m' t' goal trace'.
+              let (is_m, values, read, same_t) = goal in
+              subst (λ m. Then_ labels (now_of m trace') t' vs rest (run h wasm fuel s vs (main then rest)))
+                (sym is_m)
+                (calling st labels to name operands values home number passed trace' t' vs rest fuel within
+                  is_home is_number is_passed read same_t)))
