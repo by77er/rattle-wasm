@@ -21,7 +21,7 @@ from Rattle.assembler.specs.Lemmas.Bytes use load-stored
 from RattleMiniProof.Activation.Changes use same_load
 from RattleMiniProof.Control.Passing use stored_elsewhere
 from RattleMini.Frames use spare_depth
-from WasmBackend.Bodies use argument_local, keep_arguments
+from WasmBackend.Bodies use argument_local, keep_arguments, result_local
 from WasmBackend.Words use Frame as CodeFrame
 from Rattle.assembler.specs.Machine use stored
 from RattleMini.Frames use image_depth
@@ -425,3 +425,31 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (this : Activation)
           keeps_all frame stack_limit context plan temporary (suc index) count (omega only six)
             (omega only inside) s1 opened1 vs in
         (s2, leads_then h wasm leads1 leads2, subst (λ k. Opened k s2) (omega only) opened2)
+
+    -- The prologue's first store: the result's address.
+    pub opens : (are : (address : ℕ) → this.start.bytes address < 256) (s : State)
+        → Shows (scene_of this hp this.start.bytes are) s → s.locals ≡ locals
+        → get_elem? locals result_local ≡ some (i64_of this.result) → this.result < 2 ^ 64
+        → (vs : Stack)
+        → Leads h wasm s vs
+            ((W.local_get fp_local ⨾ number_code result_depth then W.binary W.i64 W.sub ⨾ as_address)
+              then (W.local_get result_local ⨾ W.store W.i64 W.bits64 0 ⨾ done))
+            (stored_in s (frame_pointer this - result_depth) 8 this.result) vs
+          × Opened 0 (stored_in s (frame_pointer this - result_depth) 8 this.result)
+    opens are s shows same_locals has_result small vs =
+        let address = frame_pointer this - result_depth in
+        let order = is_ordered this in
+        let is_deep : 64 ≤ frame_pointer this = omega only (order.has_frame, order.has_plan) in
+        let (leads, shows1) =
+          stores_below this.start.bytes are s shows result_depth omega omega result_local this.result
+            (rw same_locals has_result) small vs in
+        (leads, record {
+          bytes = stored 8 address this.result this.start.bytes;
+          are = stored_has_bytes 8 address this.result this.start.bytes are;
+          keeps = λ a outside.
+              stored_elsewhere 8 address this.result this.start.bytes a (omega only (outside, is_deep));
+          has_result = omega only (load-stored 8 address this.result this.start.bytes, small);
+          spilled = λ _ _ never. absurd (omega only never);
+          shows = shows1;
+          same_locals = same_locals;
+        })
