@@ -83,6 +83,10 @@ pub record Activation : Type 1 where
   -- Every datum's address, and the word after it, fit in the memory.
   -- The type tables that the image holds for MIR: descriptors, methods, layouts.
   pub has_tables : RattleMiniProof.Host.HasTables setting.program.declarations setting.image image places
+  -- Each static is where the image says.
+  pub static_address : (id : RattleLanguage.Syntax.StaticId) (address : ℕ)
+      → RattleMiniProof.Host.IsAt image places (RattleMini.Item.static_item id) address
+      → setting.image.static_address id ≡ address
   pub places_low : (item : Item) (offset : ℕ) → places item ≡ some offset → image + offset + 8 < 2 ^ 32
   -- The function's result type, and the caller's place for a result that is not a word, which the
   -- caller lends it.

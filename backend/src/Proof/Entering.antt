@@ -183,6 +183,9 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ) where
     pub small_thread : thread < 2 ^ 64
     pub stack_low : end_of setting.stack < 2 ^ 32
     pub image_not_null : 0 < image
+    pub static_address : (id : RattleLanguage.Syntax.StaticId) (address : ℕ)
+        → RattleMiniProof.Host.IsAt image places (RattleMini.Item.static_item id) address
+        → setting.image.static_address id ≡ address
     pub has_tables : RattleMiniProof.Host.HasTables setting.program.declarations setting.image image places
     pub places_fit : (item : Item) (offset : ℕ)
         → places item ≡ some offset
@@ -234,6 +237,7 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ) where
       stack_low = planned.stack_low;
       image_not_null = planned.image_not_null;
       has_tables = planned.has_tables;
+      static_address = planned.static_address;
       places_low = λ item offset found. (planned.places_fit item offset found).1;
       result_type = result_of i;
       has_result_type = planned.has_result_type;

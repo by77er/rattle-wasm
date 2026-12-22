@@ -46,52 +46,69 @@ from std.List use List
 from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
-from WasmBackend.Proof.Claims use Evaluates, IsAssignment, IsComputed, by_computing
+from WasmBackend.Proof.Claims use Evaluates, IsSimple, by_computing
+from WasmBackend.Proof.Scalars use
+    evaluates_align_of, evaluates_black_box, evaluates_choose_bits, evaluates_const_value,
+    evaluates_operand, evaluates_prefetch, evaluates_select, evaluates_size_of, evaluates_spin_loop,
+    evaluates_wide
+from WasmBackend.Proof.Aggregates use
+    evaluates_construct, evaluates_extract, evaluates_repeat, evaluates_transmute, evaluates_variant_of
+from WasmBackend.Proof.Tables use
+    evaluates_align_from, evaluates_function_pointer, evaluates_is_same, evaluates_size_from,
+    evaluates_table_pointer
+from WasmBackend.Proof.Memory use
+    evaluates_address_of, evaluates_load, evaluates_static_pointer, evaluates_variant_at,
+    read_constant_is_simple, store_is_simple
 
 mod _ (target : Target) (this : Activation) (scope : Scope this) where
-  -- What is proved apart, as the bootstrap does in the modules that the data piece ports.
+  -- What is not proved yet: the rvalues that find a thread local or an exposed pointer, or expose
+  -- one, and the vector and bulk statements.
   pub record Apart : Type 1 where
-    pub evaluated : (rvalue : Rvalue) → IsComputed rvalue ≡ false → Evaluates target this scope rvalue
-    pub others_done : (statement : Statement) (command : Command)
-        → IsAssignment statement ≡ false
-        → simple this.context this.plan this.places statement ≡ some command
-        → IsDoneBy target this scope
-            (λ locals. Den.run_statement this.context (local_types this.f) statement locals) command
+    pub thread_local : (id : RattleLanguage.Syntax.StaticId)
+        → Evaluates target this scope (Syn.thread_local_pointer id)
+    pub exposes : (operands : List Operand)
+        → Evaluates target this scope (Syn.intrinsic Syn.expose_provenance operands)
+    pub finds_exposed : (operands : List Operand)
+        → Evaluates target this scope (Syn.intrinsic Syn.with_exposed_provenance operands)
+    pub vectors : (local : Local) (op : _) → IsSimple target this scope (Syn.Statement.vector local op)
+    pub bulk : (local : Local) (op : _) (operands : List Operand)
+        → IsSimple target this scope (Syn.bulk local op operands)
 
   evaluates_intrinsic : Apart → (name : Intrinsic) (operands : List Operand)
       → Evaluates target this scope (Syn.intrinsic name operands)
   unfolding evaluate run_intrinsic
-  evaluates_intrinsic apart (Syn.wide op t) operands = apart.evaluated (Syn.intrinsic (Syn.wide op t) operands) refl
-  evaluates_intrinsic apart (Intrinsic.select t) operands = apart.evaluated (Syn.intrinsic (Intrinsic.select t) operands) refl
-  evaluates_intrinsic apart (Syn.black_box t) operands = apart.evaluated (Syn.intrinsic (Syn.black_box t) operands) refl
-  evaluates_intrinsic apart Syn.prefetch operands = apart.evaluated (Syn.intrinsic Syn.prefetch operands) refl
-  evaluates_intrinsic apart Syn.spin_loop operands = apart.evaluated (Syn.intrinsic Syn.spin_loop operands) refl
-  evaluates_intrinsic apart (Syn.repeat t) operands = apart.evaluated (Syn.intrinsic (Syn.repeat t) operands) refl
-  evaluates_intrinsic apart (Syn.transmute a b) operands = apart.evaluated (Syn.intrinsic (Syn.transmute a b) operands) refl
-  evaluates_intrinsic apart Syn.expose_provenance operands = apart.evaluated (Syn.intrinsic Syn.expose_provenance operands) refl
-  evaluates_intrinsic apart Syn.with_exposed_provenance operands = apart.evaluated (Syn.intrinsic Syn.with_exposed_provenance operands) refl
+  evaluates_intrinsic _ (Syn.wide op t) operands = evaluates_wide target this scope op t operands
+  evaluates_intrinsic _ (Intrinsic.select t) operands = evaluates_select target this scope t operands
+  evaluates_intrinsic _ (Syn.black_box t) operands = evaluates_black_box target this scope t operands
+  evaluates_intrinsic _ Syn.prefetch operands = evaluates_prefetch target this scope operands
+  evaluates_intrinsic _ Syn.spin_loop operands = evaluates_spin_loop target this scope operands
+  evaluates_intrinsic _ (Syn.repeat t) operands = evaluates_repeat target this scope t operands
+  evaluates_intrinsic _ (Syn.transmute a b) operands =
+      evaluates_transmute target this scope a b operands
+  evaluates_intrinsic apart Syn.expose_provenance operands = apart.exposes operands
+  evaluates_intrinsic apart Syn.with_exposed_provenance operands = apart.finds_exposed operands
   evaluates_intrinsic _ name operands = by_computing target this scope (Syn.intrinsic name operands)
 
   pub evaluates : Apart → (rvalue : Rvalue) → Evaluates target this scope rvalue
   unfolding evaluate
-  evaluates apart (Syn.operand a) = apart.evaluated (Syn.operand a) refl
-  evaluates apart (Syn.choose_bits f a) = apart.evaluated (Syn.choose_bits f a) refl
-  evaluates apart (Syn.size_of t) = apart.evaluated (Syn.size_of t) refl
-  evaluates apart (Syn.align_of t) = apart.evaluated (Syn.align_of t) refl
-  evaluates apart (Syn.const_value t) = apart.evaluated (Syn.const_value t) refl
-  evaluates apart (Syn.construct t v o) = apart.evaluated (Syn.construct t v o) refl
-  evaluates apart (Syn.extract a v i) = apart.evaluated (Syn.extract a v i) refl
-  evaluates apart (Syn.variant_of a) = apart.evaluated (Syn.variant_of a) refl
-  evaluates apart (Syn.load p) = apart.evaluated (Syn.load p) refl
-  evaluates apart (Syn.address_of p) = apart.evaluated (Syn.address_of p) refl
-  evaluates apart (Syn.variant_at p) = apart.evaluated (Syn.variant_at p) refl
-  evaluates apart (Syn.static_pointer id) = apart.evaluated (Syn.static_pointer id) refl
-  evaluates apart (Syn.thread_local_pointer id) = apart.evaluated (Syn.thread_local_pointer id) refl
-  evaluates apart (Syn.size_from t) = apart.evaluated (Syn.size_from t) refl
-  evaluates apart (Syn.align_from t) = apart.evaluated (Syn.align_from t) refl
-  evaluates apart (Syn.is_same a b) = apart.evaluated (Syn.is_same a b) refl
-  evaluates apart (Syn.function_pointer n) = apart.evaluated (Syn.function_pointer n) refl
-  evaluates apart (Syn.table_pointer t) = apart.evaluated (Syn.table_pointer t) refl
+  evaluates _ (Syn.operand a) = evaluates_operand target this scope a
+  evaluates _ (Syn.choose_bits f a) = evaluates_choose_bits target this scope f a
+  evaluates _ (Syn.size_of t) = evaluates_size_of target this scope t
+  evaluates _ (Syn.align_of t) = evaluates_align_of target this scope t
+  evaluates _ (Syn.const_value t) = evaluates_const_value target this scope t
+  evaluates _ (Syn.construct t v o) = evaluates_construct target this scope t v o
+  evaluates _ (Syn.extract a v i) = evaluates_extract target this scope a v i
+  evaluates _ (Syn.variant_of a) = evaluates_variant_of target this scope a
+  evaluates _ (Syn.load p) = evaluates_load target this scope p
+  evaluates _ (Syn.address_of p) = evaluates_address_of target this scope p
+  evaluates _ (Syn.variant_at p) = evaluates_variant_at target this scope p
+  evaluates _ (Syn.static_pointer id) = evaluates_static_pointer target this scope id
+  evaluates apart (Syn.thread_local_pointer id) = apart.thread_local id
+  evaluates _ (Syn.size_from t) = evaluates_size_from target this scope t
+  evaluates _ (Syn.align_from t) = evaluates_align_from target this scope t
+  evaluates _ (Syn.is_same a b) = evaluates_is_same target this scope a b
+  evaluates _ (Syn.function_pointer n) = evaluates_function_pointer target this scope n
+  evaluates _ (Syn.table_pointer t) = evaluates_table_pointer target this scope t
   evaluates apart (Syn.intrinsic name operands) = evaluates_intrinsic apart name operands
   evaluates _ rvalue = by_computing target this scope rvalue
 
@@ -125,4 +142,10 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) where
           along target (ap (λ tr. tr >>= next) (is_action rvalue local _ command compiled _)) (
             evaluates apart rvalue local home command is_home compiled Goal locals h bytes next now
               rest)
-  simple_is_done apart statement command found = apart.others_done statement command refl found
+  simple_is_done _ (Syn.store to a) command found = store_is_simple target this scope to a command found
+  simple_is_done apart (Syn.Statement.vector local op) command found = apart.vectors local op command found
+  simple_is_done apart (Syn.bulk local op operands) command found =
+      apart.bulk local op operands command found
+  simple_is_done _ (Syn.read_constant local witness trait index) command found =
+      read_constant_is_simple target this scope local witness trait index command found
+  simple_is_done _ _ command found = absurd (none-ne-some command found)

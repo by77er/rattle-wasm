@@ -234,7 +234,8 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
     (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ)
     (stack_limit : ℕ) (low_limit : setting.stack.start ≤ stack_limit) (small_limit : stack_limit < 2 ^ 32)
     (small_thread : thread < 2 ^ 64) (stack_low : RattleLanguage.Bytes.end_of setting.stack < 2 ^ 32)
-    (image_not_null : 0 < image) (has_tables : RattleMiniProof.Host.HasTables setting.program.declarations setting.image image places)
+    (image_not_null : 0 < image) (static_address : (id : RattleLanguage.Syntax.StaticId) (address : ℕ) → RattleMiniProof.Host.IsAt image places (RattleMini.Item.static_item id) address → setting.image.static_address id ≡ address)
+    (has_tables : RattleMiniProof.Host.HasTables setting.program.declarations setting.image image places)
     (places_fit : (item : RattleMini.Item.Item) (offset : ℕ) → places item ≡ some offset
         → offset < 2 ^ 31 × image + offset + 8 < 2 ^ 32)
     (is_for_x86 : setting.program.declarations.target ≡ RattleLanguage.Target.x86_64)
@@ -434,6 +435,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
             stack_low = stack_low;
             image_not_null = image_not_null;
             has_tables = has_tables;
+            static_address = static_address;
             places_fit = places_fit;
           }
 
