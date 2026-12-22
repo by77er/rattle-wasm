@@ -18,7 +18,7 @@ from RattleTrees.Node use fault, fin, ◌⊕◌
 from RattleTrees.Proofs.Tree use again, iterate_unfold, root-node
 from RattleTrees.Tree use Tree, iterate, node, pure, step, ◌>>=◌
 from Wasm.Interpreter use
-    Host, Outcome, after_label, branching, compute, finished, out_of_fuel, perform, run, stuck, trapping
+    Host, Outcome, Spent, Trapped, after_label, branching, compute, finished, out_of_fuel, perform, run, stuck, trapping
 from Wasm.Step use Stack, State, split
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Instr, Module, done, i32_of, ◌then◌, ◌⨾◌
@@ -41,16 +41,16 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
   -- `labels` gives the WebAssembly label for each of MIR's exits.
   pub data After (labels : ℕ → ℕ) (before : Now) (t : Tree (Op ⊕ Call) Flow) (vs : Stack)
       (rest : Code) (o : Outcome) : Type 0 where
-    spent : o ≡ out_of_fuel → After labels before t vs rest o
+    spent : Spent o → After labels before t vs rest o
     may_fault : {after : Now} → Reaches platform answers before t after faulted → After labels before t vs rest o
     stops : {after : Now} {kind : AbortKind}
         → Reaches platform answers before t after (aborted kind)
-        → o ≡ trapping
+        → Trapped o
         → After labels before t vs rest o
     -- A system call exited: the host gave no reply, so the code traps.
     halts : {after : Now}
         → Reaches platform answers before t after stopped
-        → o ≡ trapping
+        → Trapped o
         → After labels before t vs rest o
     goes_on : {after : Now} {locals : Locals} {s : State} {fuel : ℕ}
         → Reaches platform answers before t after (returned (normally locals))
@@ -154,9 +154,9 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
       by_outcome (finished _ _) = refl
       by_outcome (branching _ _ _) = refl
       by_outcome (Outcome.returning _ _) = refl
-      by_outcome trapping = refl
+      by_outcome (trapping _) = refl
       by_outcome stuck = refl
-      by_outcome out_of_fuel = refl
+      by_outcome (out_of_fuel _) = refl
 
   -- What a block without a result makes of its body's outcome.
   abbrev block_end : Stack → Outcome → Outcome
@@ -180,9 +180,9 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
       by_outcome (branching zero _ _) = refl
       by_outcome (branching (suc _) _ _) = refl
       by_outcome (Outcome.returning _ _) = refl
-      by_outcome trapping = refl
+      by_outcome (trapping _) = refl
       by_outcome stuck = refl
-      by_outcome out_of_fuel = refl
+      by_outcome (out_of_fuel _) = refl
 
   abbrev loop_end : (again : State → Outcome) → Stack → Outcome → Outcome
   loop_end again _ (branching zero s _) = again s
@@ -203,9 +203,9 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
       by_outcome (branching zero _ _) = refl
       by_outcome (branching (suc _) _ _) = refl
       by_outcome (Outcome.returning _ _) = refl
-      by_outcome trapping = refl
+      by_outcome (trapping _) = refl
       by_outcome stuck = refl
-      by_outcome out_of_fuel = refl
+      by_outcome (out_of_fuel _) = refl
 
   -- How a body that ran inside a label of its own ends, seen from outside.
   abbrev outside : (fuel : ℕ) (vs : Stack) → Code → Outcome → Outcome
@@ -217,9 +217,9 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
       After labels before t vs rest (outside fuel vs rest o)
 
   nothing_left : (fuel : ℕ) (s : State) (vs : Stack)
-      → (run h m fuel s vs done ≡ out_of_fuel) ⊎ (run h m fuel s vs done ≡ finished s vs)
+      → Spent (run h m fuel s vs done) ⊎ (run h m fuel s vs done ≡ finished s vs)
   unfolding run
-  nothing_left zero _ _ = inl refl
+  nothing_left zero _ _ = inl (_, refl)
   nothing_left (suc _) _ _ = inr refl
 
   mod _ (labels : ℕ → ℕ) (vs : Stack) (rest : Code) where
@@ -227,12 +227,12 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
         → After (under labels) before t [] done o
         → Labelled labels before (t >>= λ flow. pure (after_block flow)) vs rest fuel o
     unfolding after_label
-    leaves_block fuel _ (spent is) = spent (ap (outside fuel vs rest) is)
+    leaves_block fuel _ (spent is) = spent (is.0, ap (outside fuel vs rest) is.1)
     leaves_block fuel _ (may_fault it) = may_fault (faults-bind _ it)
-    leaves_block fuel _ (stops it is) = stops (aborts-bind _ it) (ap (outside fuel vs rest) is)
-    leaves_block fuel _ (halts it is) = halts (stops-bind _ it) (ap (outside fuel vs rest) is)
+    leaves_block fuel _ (stops it is) = stops (aborts-bind _ it) (is.0, ap (outside fuel vs rest) is.1)
+    leaves_block fuel _ (halts it is) = halts (stops-bind _ it) (is.0, ap (outside fuel vs rest) is.1)
     leaves_block fuel within (goes_on {s = s'} {fuel = fuel'} it fits _ is) = elim (nothing_left fuel' s' []) [
-      | inl ended ↦ spent (ap (outside fuel vs rest) (is ∙ ended))
+      | inl ended ↦ spent (ended.0, ap (outside fuel vs rest) (is ∙ ended.1))
       | inr ended ↦
           goes_on {fuel = fuel} (reaches-bind _ it (returns _)) fits within
             (ap (outside fuel vs rest) (is ∙ ended))
@@ -250,12 +250,12 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
         → After (λ depth. suc (labels depth)) before t [] done o
         → Labelled labels before t vs rest fuel o
     unfolding after_label
-    leaves_if fuel _ (spent is) = spent (ap (outside fuel vs rest) is)
+    leaves_if fuel _ (spent is) = spent (is.0, ap (outside fuel vs rest) is.1)
     leaves_if fuel _ (may_fault it) = may_fault it
-    leaves_if fuel _ (stops it is) = stops it (ap (outside fuel vs rest) is)
-    leaves_if fuel _ (halts it is) = halts it (ap (outside fuel vs rest) is)
+    leaves_if fuel _ (stops it is) = stops it (is.0, ap (outside fuel vs rest) is.1)
+    leaves_if fuel _ (halts it is) = halts it (is.0, ap (outside fuel vs rest) is.1)
     leaves_if fuel within (goes_on {s = s'} {fuel = fuel'} it fits _ is) = elim (nothing_left fuel' s' []) [
-      | inl ended ↦ spent (ap (outside fuel vs rest) (is ∙ ended))
+      | inl ended ↦ spent (ended.0, ap (outside fuel vs rest) (is ∙ ended.1))
       | inr ended ↦ goes_on {fuel = fuel} it fits within (ap (outside fuel vs rest) (is ∙ ended))
     ]
     leaves_if fuel _ (leaves {depth = depth} it fits is) =
@@ -275,8 +275,8 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
       → Follows labels (λ locals. tree locals >>= λ flow. pure (after_block flow))
           (W.block W.plain code ⨾ done)
   unfolding run perform
-  block_ok body_ok rest zero before locals s vs fits within = spent refl
-  block_ok body_ok rest (suc zero) before locals s vs fits within = spent refl
+  block_ok body_ok rest zero before locals s vs fits within = spent (_, refl)
+  block_ok body_ok rest (suc zero) before locals s vs fits within = spent (_, refl)
   block_ok {labels} {tree} {code} body_ok rest (suc (suc fuel)) before locals s vs fits within =
       subst (After labels before (tree locals >>= λ flow. pure (after_block flow)) vs rest)
         (sym (
@@ -306,9 +306,9 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
       → (rest : Code) (fuel : ℕ) (vs : Stack) → fuel ≤ limit
       → After labels before t vs rest (run h m fuel s (i32_of c ∷ vs) (W.if W.plain a b ⨾ rest))
   unfolding run perform
-  choose_here c a b here rest zero vs _ = spent refl
-  choose_here c a b here rest (suc zero) vs _ = spent refl
-  choose_here c a b here rest (suc (suc zero)) vs _ = spent refl
+  choose_here c a b here rest zero vs _ = spent (_, refl)
+  choose_here c a b here rest (suc zero) vs _ = spent (_, refl)
+  choose_here c a b here rest (suc (suc zero)) vs _ = spent (_, refl)
   choose_here {labels} {before} {t} {s} c a b here rest (suc (suc (suc fuel))) vs within =
       subst (After labels before t vs rest)
         (sym (
@@ -337,10 +337,10 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
   around code = W.loop W.plain (code then W.br 0 ⨾ done)
 
   back : (fuel : ℕ) (s : State) (vs : Stack)
-      → (run h m fuel s vs (W.br 0 ⨾ done) ≡ out_of_fuel) ⊎ (run h m fuel s vs (W.br 0 ⨾ done) ≡ branching 0 s vs)
+      → Spent (run h m fuel s vs (W.br 0 ⨾ done)) ⊎ (run h m fuel s vs (W.br 0 ⨾ done) ≡ branching 0 s vs)
   unfolding run perform compute
-  back zero _ _ = inl refl
-  back (suc zero) _ _ = inl refl
+  back zero _ _ = inl (_, refl)
+  back (suc zero) _ _ = inl (_, refl)
   back (suc (suc _)) _ _ = inr refl
 
   mod _ (labels : ℕ → ℕ) (tree : Locals → Tree (Op ⊕ Call) Flow) (code : Code)
@@ -388,7 +388,7 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
 
     loops : (fuel : ℕ) → Loops fuel
     unfolding Loops perform after_label
-    loops zero _ _ _ _ _ = spent refl
+    loops zero _ _ _ _ _ = spent (_, refl)
     loops (suc fuel) before locals s fits within =
         subst (After labels before (iterate (round tree) locals) vs rest)
           (sym (ap (after_it left vs rest) (loops_perform fuel s vs (code then W.br 0 ⨾ done))))
@@ -398,14 +398,14 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
             → {o : Outcome}
             → After (under labels) before (tree locals) [] (W.br 0 ⨾ done) o
             → After labels before (iterate (round tree) locals) vs rest (seen fuel o)
-        once_round later (spent is) = spent (ap (seen fuel) is)
+        once_round later (spent is) = spent (is.0, ap (seen fuel) is.1)
         once_round later (may_fault it) = may_fault (unrolled (faults-bind _ (faults-bind _ it)))
         once_round later (stops it is) =
-            stops (unrolled (aborts-bind _ (aborts-bind _ it))) (ap (seen fuel) is)
+            stops (unrolled (aborts-bind _ (aborts-bind _ it))) (is.0, ap (seen fuel) is.1)
         once_round later (halts it is) =
-            halts (unrolled (stops-bind _ (stops-bind _ it))) (ap (seen fuel) is)
+            halts (unrolled (stops-bind _ (stops-bind _ it))) (is.0, ap (seen fuel) is.1)
         once_round later (goes_on {s = s'} {fuel = fuel'} it fits' _ is) = elim (back fuel' s' []) [
-          | inl ended ↦ spent (ap (seen fuel) (is ∙ ended))
+          | inl ended ↦ spent (ended.0, ap (seen fuel) (is ∙ ended.1))
           | inr ended ↦
               goes_round fuel (omega only within) later (reaches-bind _ it (returns _)) fits'
                 (ap (seen fuel) (is ∙ ended))
@@ -427,7 +427,7 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
       → Follows (under labels) tree code
       → Follows labels (iterate (round tree)) (around code ⨾ done)
   unfolding run Loops
-  loop_ok body_ok rest zero before locals s vs fits _ = spent refl
+  loop_ok body_ok rest zero before locals s vs fits _ = spent (_, refl)
   loop_ok {labels} {tree} {code} body_ok rest (suc fuel) before locals s vs fits within =
       subst (After labels before (iterate (round tree) locals) vs rest)
         (sym (starts fuel s vs (around code) rest))
@@ -436,8 +436,8 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
   pub exit_ok : {labels : ℕ → ℕ} (depth : ℕ)
       → Follows labels (λ locals. pure (exiting depth locals)) (W.br (labels depth) ⨾ done)
   unfolding run perform compute
-  exit_ok _ _ zero _ _ _ _ _ _ = spent refl
-  exit_ok _ _ (suc zero) _ _ _ _ _ _ = spent refl
+  exit_ok _ _ zero _ _ _ _ _ _ = spent (_, refl)
+  exit_ok _ _ (suc zero) _ _ _ _ _ _ = spent (_, refl)
   exit_ok depth _ (suc (suc _)) _ _ _ _ fits _ = leaves {depth = depth} (returns _) fits refl
 
   -- ---- Code that stops the program
@@ -445,13 +445,13 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
   -- The code traps, unless the fuel runs out first.
   abbrev pub Traps : Code → Type 0
   Traps code = (rest : Code) (fuel : ℕ) (s : State) (vs : Stack)
-      → (run h m fuel s vs (code then rest) ≡ out_of_fuel) ⊎ (run h m fuel s vs (code then rest) ≡ trapping)
+      → Spent (run h m fuel s vs (code then rest)) ⊎ Trapped (run h m fuel s vs (code then rest))
 
   pub unreachable_traps : Traps (W.unreachable ⨾ done)
   unfolding run perform compute
-  unreachable_traps rest zero s vs = inl refl
-  unreachable_traps rest (suc zero) s vs = inl refl
-  unreachable_traps rest (suc (suc fuel)) s vs = inr refl
+  unreachable_traps rest zero s vs = inl (_, refl)
+  unreachable_traps rest (suc zero) s vs = inl (_, refl)
+  unreachable_traps rest (suc (suc fuel)) s vs = inr (_, refl)
 
   -- Whatever the code does, where MIR's tree faults.
   pub fault_ok : {labels : ℕ → ℕ} {tree : Locals → Tree (Op ⊕ Call) Flow} {code : Code}

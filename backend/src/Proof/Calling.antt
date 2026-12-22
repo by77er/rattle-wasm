@@ -1,7 +1,7 @@
 -- Calling one of the module's own functions: the call leads where its body ends.
 
 from Prim.Native.Nat use suc, zero, ℕ
-from Wasm.Interpreter use Host, Outcome, after_call, finished, out_of_fuel, perform, run
+from Wasm.Interpreter use Spent, Trapped, Host, Outcome, after_call, finished, out_of_fuel, perform, run
 from Wasm.Step use Stack, State, Store, entered, split
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, done, function_in, own, ◌then◌, ◌⨾◌
@@ -23,7 +23,7 @@ mod _ (h : Host) (m : Module) where
   -- From `s`, the body ends so, unless the fuel runs out first.
   pub record Returns (s : State) (body : Code) (count : ℕ) (store : Store) (results : Stack) : Type 0 where
     pub goes : (fuel : ℕ)
-        → (run h m fuel s [] body ≡ out_of_fuel) ⊎ Ending count (run h m fuel s [] body) store results
+        → Spent (run h m fuel s [] body) ⊎ Ending count (run h m fuel s [] body) store results
 
   pub leads_call : {s : State} {vs args : Stack} {x : ℕ} {f : W.Function} {store : Store}
       {results : Stack}
@@ -47,13 +47,13 @@ mod _ (h : Host) (m : Module) where
           → Goes h m (suc (suc fuel)) (after_it h m (suc fuel) rest (perform h m (suc fuel) s (args ++ vs) (W.call x)))
               (record s { store = store }) (results ++ vs) rest
       ends fuel rest = rw (performs fuel) (elim (body.goes fuel) [
-        | inl ran_out ↦ inl (rw ran_out refl)
+        | inl ran_out ↦ inl (ran_out.0, rw ran_out.1 refl)
         | inr ending ↦ inr (suc fuel, omega, rw (ending s vs) refl)
       ])
 
       goes : (rest : Code) (fuel : ℕ)
           → Goes h m fuel (run h m fuel s (args ++ vs) ((W.call x ⨾ done) then rest))
               (record s { store = store }) (results ++ vs) rest
-      goes rest zero = inl refl
-      goes rest (suc zero) = inl refl
+      goes rest zero = inl (_, refl)
+      goes rest (suc zero) = inl (_, refl)
       goes rest (suc (suc fuel)) = rw (begins h m (suc fuel) s (args ++ vs) (W.call x) rest) (ends fuel rest)

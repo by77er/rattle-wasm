@@ -4,7 +4,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
 from Wasm.Interpreter use
-    Host, Outcome, after_label, branching, compute, finished, out_of_fuel, perform, returning, run, stuck,
+    Host, Outcome, Spent, after_label, branching, compute, finished, out_of_fuel, perform, returning, run, stuck,
     trapping
 from Wasm.Step use Stack, State, split
 use Wasm.Syntax as W
@@ -82,9 +82,9 @@ mod _ (h : Host) (m : Module) where
       by_outcome (finished _ _) = refl
       by_outcome (branching _ _ _) = refl
       by_outcome (returning _ _) = refl
-      by_outcome trapping = refl
+      by_outcome (trapping _) = refl
       by_outcome stuck = refl
-      by_outcome out_of_fuel = refl
+      by_outcome (out_of_fuel _) = refl
 
   -- What a label that gives `results` makes of its body's outcome.
   abbrev pub label_end : List ValueTy → Stack → Outcome → Outcome
@@ -112,9 +112,9 @@ mod _ (h : Host) (m : Module) where
       by_outcome (branching zero _ _) = refl
       by_outcome (branching (suc _) _ _) = refl
       by_outcome (returning _ _) = refl
-      by_outcome trapping = refl
+      by_outcome (trapping _) = refl
       by_outcome stuck = refl
-      by_outcome out_of_fuel = refl
+      by_outcome (out_of_fuel _) = refl
 
   pub if_performs : (fuel : ℕ) (s : State) (vs : Stack) (c : ℕ) (results : List ValueTy)
       (on_true on_false : Code)
@@ -127,14 +127,14 @@ mod _ (h : Host) (m : Module) where
   -- A body that leads from an empty stack to `inner` ends so, or runs out of fuel.
   pub ends_so : {s s' : State} {inner : Stack} {body : Code}
       → Leads s [] body s' inner
-      → (fuel : ℕ) → (run h m fuel s [] body ≡ out_of_fuel) ⊎ (run h m fuel s [] body ≡ finished s' inner)
+      → (fuel : ℕ) → Spent (run h m fuel s [] body) ⊎ (run h m fuel s [] body ≡ finished s' inner)
   unfolding run
   ends_so {s} {s'} {inner} {body} it fuel = by_goes (it.goes done fuel)
     where
       by_goes : Goes h m fuel (run h m fuel s [] (body then done)) s' inner done
-          → (run h m fuel s [] body ≡ out_of_fuel) ⊎ (run h m fuel s [] body ≡ finished s' inner)
-      by_goes (inl spent) = inl (ap (run h m fuel s []) (sym (then-done body)) ∙ spent)
-      by_goes (inr (zero, _, is)) = inl (ap (run h m fuel s []) (sym (then-done body)) ∙ is)
+          → Spent (run h m fuel s [] body) ⊎ (run h m fuel s [] body ≡ finished s' inner)
+      by_goes (inl spent) = inl (spent.0, ap (run h m fuel s []) (sym (then-done body)) ∙ spent.1)
+      by_goes (inr (zero, _, is)) = inl (_, ap (run h m fuel s []) (sym (then-done body)) ∙ is)
       by_goes (inr (suc _, _, is)) = inr (ap (run h m fuel s []) (sym (then-done body)) ∙ is)
 
   block_goes : {s s' : State} {vs inner : Stack} {results : List ValueTy} {body : Code}
@@ -142,19 +142,19 @@ mod _ (h : Host) (m : Module) where
       → (rest : Code) (fuel : ℕ)
       → Goes h m fuel (run h m fuel s vs ((W.block (giving results) body ⨾ done) then rest)) s' (inner ++ vs) rest
   unfolding run perform after_label
-  block_goes {s} {s'} {vs} {inner} {results} {body} it rest zero = inl refl
-  block_goes {s} {s'} {vs} {inner} {results} {body} it rest (suc zero) = inl refl
+  block_goes {s} {s'} {vs} {inner} {results} {body} it rest zero = inl (_, refl)
+  block_goes {s} {s'} {vs} {inner} {results} {body} it rest (suc zero) = inl (_, refl)
   block_goes {s} {s'} {vs} {inner} {results} {body} it rest (suc (suc fuel)) =
       subst (λ o. Goes h m (suc (suc fuel)) o s' (inner ++ vs) rest)
         (sym (begins (suc fuel) s vs (W.block (giving results) body) rest
           ∙ ap (after_it (suc fuel) rest) (block_performs fuel s vs results body)))
         (by_end (ends_so it fuel))
     where
-      by_end : (run h m fuel s [] body ≡ out_of_fuel) ⊎ (run h m fuel s [] body ≡ finished s' inner)
+      by_end : Spent (run h m fuel s [] body) ⊎ (run h m fuel s [] body ≡ finished s' inner)
           → Goes h m (suc (suc fuel)) (after_it (suc fuel) rest (label_end results vs (run h m fuel s [] body)))
               s' (inner ++ vs) rest
       by_end (inl spent) =
-          inl (ap (λ o. after_it (suc fuel) rest (label_end results vs o)) spent)
+          inl (spent.0, ap (λ o. after_it (suc fuel) rest (label_end results vs o)) spent.1)
       by_end (inr ends) =
           inr (suc fuel, omega, ap (λ o. after_it (suc fuel) rest (label_end results vs o)) ends)
 
@@ -170,9 +170,9 @@ mod _ (h : Host) (m : Module) where
       → (rest : Code) (fuel : ℕ)
       → Goes h m fuel (run h m fuel s (i32_of c ∷ vs) ((W.if (giving results) yes no ⨾ done) then rest)) s' (inner ++ vs) rest
   unfolding run perform after_label
-  if_goes _ rest zero = inl refl
-  if_goes _ rest (suc zero) = inl refl
-  if_goes _ rest (suc (suc zero)) = inl refl
+  if_goes _ rest zero = inl (_, refl)
+  if_goes _ rest (suc zero) = inl (_, refl)
+  if_goes _ rest (suc (suc zero)) = inl (_, refl)
   if_goes {s} {s'} {vs} {inner} {c} {results} {yes} {no} it rest (suc (suc (suc fuel))) =
       subst (λ o. Goes h m (suc (suc (suc fuel))) o s' (inner ++ vs) rest)
         (sym (begins (suc (suc fuel)) s (i32_of c ∷ vs) (W.if (giving results) yes no) rest
@@ -182,11 +182,11 @@ mod _ (h : Host) (m : Module) where
       body : Code
       body = cond (eqb c 0) no yes
 
-      by_end : (run h m fuel s [] body ≡ out_of_fuel) ⊎ (run h m fuel s [] body ≡ finished s' inner)
+      by_end : Spent (run h m fuel s [] body) ⊎ (run h m fuel s [] body ≡ finished s' inner)
           → Goes h m (suc (suc (suc fuel))) (after_it (suc (suc fuel)) rest (label_end results vs (run h m fuel s [] body)))
               s' (inner ++ vs) rest
       by_end (inl spent) =
-          inl (ap (λ o. after_it (suc (suc fuel)) rest (label_end results vs o)) spent)
+          inl (spent.0, ap (λ o. after_it (suc (suc fuel)) rest (label_end results vs o)) spent.1)
       by_end (inr ends) =
           inr (suc (suc fuel), omega, ap (λ o. after_it (suc (suc fuel)) rest (label_end results vs o)) ends)
 
@@ -203,7 +203,7 @@ mod _ (h : Host) (m : Module) where
   -- after it, unless the fuel runs out first.
   pub record Exits (s : State) (vs : Stack) (code : Code) (depth : ℕ) (s' : State) (vs' : Stack) : Type 0 where
     pub goes : (rest : Code) (fuel : ℕ)
-        → (run h m fuel s vs (code then rest) ≡ out_of_fuel)
+        → Spent (run h m fuel s vs (code then rest))
           ⊎ (run h m fuel s vs (code then rest) ≡ branching depth s' vs')
 
   pub exits_br : {s : State} {vs : Stack} (depth : ℕ) → Exits s vs (W.br depth ⨾ done) depth s vs
@@ -211,10 +211,10 @@ mod _ (h : Host) (m : Module) where
   exits_br {s} {vs} depth = record { goes = by_fuel }
     where
       by_fuel : (rest : Code) (fuel : ℕ)
-          → (run h m fuel s vs (W.br depth ⨾ rest) ≡ out_of_fuel)
+          → Spent (run h m fuel s vs (W.br depth ⨾ rest))
             ⊎ (run h m fuel s vs (W.br depth ⨾ rest) ≡ branching depth s vs)
-      by_fuel rest zero = inl refl
-      by_fuel rest (suc zero) = inl refl
+      by_fuel rest zero = inl (_, refl)
+      by_fuel rest (suc zero) = inl (_, refl)
       by_fuel rest (suc (suc fuel)) = inr refl
 
   -- A `br_if` whose test is not 0 branches.
@@ -224,10 +224,10 @@ mod _ (h : Host) (m : Module) where
   exits_br_if {s} {vs} {c} depth taken = record { goes = by_fuel }
     where
       by_fuel : (rest : Code) (fuel : ℕ)
-          → (run h m fuel s (i32_of c ∷ vs) (W.br_if depth ⨾ rest) ≡ out_of_fuel)
+          → Spent (run h m fuel s (i32_of c ∷ vs) (W.br_if depth ⨾ rest))
             ⊎ (run h m fuel s (i32_of c ∷ vs) (W.br_if depth ⨾ rest) ≡ branching depth s vs)
-      by_fuel rest zero = inl refl
-      by_fuel rest (suc zero) = inl refl
+      by_fuel rest zero = inl (_, refl)
+      by_fuel rest (suc zero) = inl (_, refl)
       by_fuel rest (suc (suc fuel)) = inr (rw taken refl)
 
   -- A `br_if` whose test is 0 goes on.
@@ -237,8 +237,8 @@ mod _ (h : Host) (m : Module) where
   leads_br_if {s} {vs} {c} depth kept = record { goes = by_fuel }
     where
       by_fuel : (rest : Code) (fuel : ℕ) → Goes h m fuel (run h m fuel s (i32_of c ∷ vs) (W.br_if depth ⨾ rest)) s vs rest
-      by_fuel rest zero = inl refl
-      by_fuel rest (suc zero) = inl refl
+      by_fuel rest zero = inl (_, refl)
+      by_fuel rest (suc zero) = inl (_, refl)
       by_fuel rest (suc (suc fuel)) = inr (suc fuel, omega, rw kept refl)
 
   pub exits_after : {s s₁ s' : State} {vs vs₁ vs' : Stack} {a b : Code} {depth : ℕ}
@@ -248,21 +248,21 @@ mod _ (h : Host) (m : Module) where
   exits_after {s} {s₁} {s'} {vs} {vs₁} {vs'} {a} {b} {depth} first second = record { goes = joined }
     where
       go : (rest : Code) (fuel : ℕ) (o : Outcome) → Goes h m fuel o s₁ vs₁ (b then rest)
-          → (o ≡ out_of_fuel) ⊎ (o ≡ branching depth s' vs')
+          → Spent (o) ⊎ (o ≡ branching depth s' vs')
       go rest fuel o (inl spent) = inl spent
       go rest fuel o (inr (more, _, is)) = by_end (second.goes rest more)
         where
-          by_end : (run h m more s₁ vs₁ (b then rest) ≡ out_of_fuel)
+          by_end : Spent (run h m more s₁ vs₁ (b then rest))
                 ⊎ (run h m more s₁ vs₁ (b then rest) ≡ branching depth s' vs')
-              → (o ≡ out_of_fuel) ⊎ (o ≡ branching depth s' vs')
-          by_end (inl spent) = inl (is ∙ spent)
+              → Spent (o) ⊎ (o ≡ branching depth s' vs')
+          by_end (inl spent) = inl (spent.0, is ∙ spent.1)
           by_end (inr out) = inr (is ∙ out)
 
       joined : (rest : Code) (fuel : ℕ)
-          → (run h m fuel s vs ((a then b) then rest) ≡ out_of_fuel)
+          → Spent (run h m fuel s vs ((a then b) then rest))
             ⊎ (run h m fuel s vs ((a then b) then rest) ≡ branching depth s' vs')
       joined rest fuel =
-          subst (λ code. (run h m fuel s vs code ≡ out_of_fuel) ⊎ (run h m fuel s vs code ≡ branching depth s' vs'))
+          subst (λ code. Spent (run h m fuel s vs code) ⊎ (run h m fuel s vs code ≡ branching depth s' vs'))
             (sym (then-then a b rest))
             (go rest fuel _ (first.goes (b then rest) fuel))
 
@@ -271,10 +271,10 @@ mod _ (h : Host) (m : Module) where
   exits_before {s} {s'} {vs} {vs'} {a} {b} {depth} it = record { goes = by_fuel }
     where
       by_fuel : (rest : Code) (fuel : ℕ)
-          → (run h m fuel s vs ((a then b) then rest) ≡ out_of_fuel)
+          → Spent (run h m fuel s vs ((a then b) then rest))
             ⊎ (run h m fuel s vs ((a then b) then rest) ≡ branching depth s' vs')
       by_fuel rest fuel =
-          subst (λ code. (run h m fuel s vs code ≡ out_of_fuel) ⊎ (run h m fuel s vs code ≡ branching depth s' vs'))
+          subst (λ code. Spent (run h m fuel s vs code) ⊎ (run h m fuel s vs code ≡ branching depth s' vs'))
             (sym (then-then a b rest)) (it.goes (b then rest) fuel)
 
   -- ---- Loops
@@ -282,13 +282,13 @@ mod _ (h : Host) (m : Module) where
   -- How a body that exits ends, run by itself.
   exits_alone : {s s' : State} {body : Code} {depth : ℕ}
       → Exits s [] body depth s' [] → (fuel : ℕ)
-      → (run h m fuel s [] body ≡ out_of_fuel) ⊎ (run h m fuel s [] body ≡ branching depth s' [])
+      → Spent (run h m fuel s [] body) ⊎ (run h m fuel s [] body ≡ branching depth s' [])
   exits_alone {s} {s'} {body} {depth} it fuel = by_end (it.goes done fuel)
     where
-      by_end : (run h m fuel s [] (body then done) ≡ out_of_fuel)
+      by_end : Spent (run h m fuel s [] (body then done))
             ⊎ (run h m fuel s [] (body then done) ≡ branching depth s' [])
-          → (run h m fuel s [] body ≡ out_of_fuel) ⊎ (run h m fuel s [] body ≡ branching depth s' [])
-      by_end (inl spent) = inl (ap (run h m fuel s []) (sym (then-done body)) ∙ spent)
+          → Spent (run h m fuel s [] body) ⊎ (run h m fuel s [] body ≡ branching depth s' [])
+      by_end (inl spent) = inl (spent.0, ap (run h m fuel s []) (sym (then-done body)) ∙ spent.1)
       by_end (inr out) = inr (ap (run h m fuel s []) (sym (then-done body)) ∙ out)
 
   -- A loop of `body`, in a block of its own. What it does depends only on the body; how its rounds go
@@ -296,32 +296,32 @@ mod _ (h : Host) (m : Module) where
   mod _ (body : Code) where
     abbrev pub Ends : State → State → Type 0
     Ends s s' = (fuel : ℕ)
-        → (perform h m fuel s [] (W.loop W.plain body) ≡ out_of_fuel)
+        → Spent (perform h m fuel s [] (W.loop W.plain body))
           ⊎ (perform h m fuel s [] (W.loop W.plain body) ≡ branching 0 s' [])
 
     loop_out : (s s' : State) → Exits s [] body 1 s' [] → Ends s s'
     unfolding perform after_label
-    loop_out _ _ _ zero = inl refl
+    loop_out _ _ _ zero = inl (_, refl)
     loop_out s s' it (suc fuel) = by_end (exits_alone it fuel)
       where
-        by_end : (run h m fuel s [] body ≡ out_of_fuel) ⊎ (run h m fuel s [] body ≡ branching 1 s' [])
-            → (perform h m (suc fuel) s [] (W.loop W.plain body) ≡ out_of_fuel)
+        by_end : Spent (run h m fuel s [] body) ⊎ (run h m fuel s [] body ≡ branching 1 s' [])
+            → Spent (perform h m (suc fuel) s [] (W.loop W.plain body))
               ⊎ (perform h m (suc fuel) s [] (W.loop W.plain body) ≡ branching 0 s' [])
-        by_end (inl spent) = inl (rw spent refl)
+        by_end (inl spent) = inl (spent.0, rw spent.1 refl)
         by_end (inr is) = inr (rw is refl)
 
     loop_again : (s s₁ s' : State) → Exits s [] body 0 s₁ [] → Ends s₁ s' → Ends s s'
     unfolding perform after_label
-    loop_again _ _ _ _ _ zero = inl refl
+    loop_again _ _ _ _ _ zero = inl (_, refl)
     loop_again s s₁ s' it later (suc fuel) = by_end (exits_alone it fuel) (later fuel)
       where
-        by_end : (run h m fuel s [] body ≡ out_of_fuel) ⊎ (run h m fuel s [] body ≡ branching 0 s₁ [])
-            → (perform h m fuel s₁ [] (W.loop W.plain body) ≡ out_of_fuel)
+        by_end : Spent (run h m fuel s [] body) ⊎ (run h m fuel s [] body ≡ branching 0 s₁ [])
+            → Spent (perform h m fuel s₁ [] (W.loop W.plain body))
               ⊎ (perform h m fuel s₁ [] (W.loop W.plain body) ≡ branching 0 s' [])
-            → (perform h m (suc fuel) s [] (W.loop W.plain body) ≡ out_of_fuel)
+            → Spent (perform h m (suc fuel) s [] (W.loop W.plain body))
               ⊎ (perform h m (suc fuel) s [] (W.loop W.plain body) ≡ branching 0 s' [])
-        by_end (inl spent) _ = inl (rw spent refl)
-        by_end (inr is) (inl spent) = inl (rw is spent)
+        by_end (inl spent) _ = inl (spent.0, rw spent.1 refl)
+        by_end (inr is) (inl spent) = inl (spent.0, rw is spent.1)
         by_end (inr is) (inr ends) = inr (rw is ends)
 
     -- A loop that ends so, in a block of its own: what the backend's loops look like.
@@ -331,33 +331,33 @@ mod _ (h : Host) (m : Module) where
     leads_ending s s' ends {vs} = record { goes = by_fuel }
       where
         inner : (fuel : ℕ)
-            → (run h m fuel s [] (W.loop W.plain body ⨾ done) ≡ out_of_fuel)
+            → Spent (run h m fuel s [] (W.loop W.plain body ⨾ done))
               ⊎ (run h m fuel s [] (W.loop W.plain body ⨾ done) ≡ branching 0 s' [])
-        inner zero = inl refl
+        inner zero = inl (_, refl)
         inner (suc fuel) = by_end (ends fuel)
           where
-            by_end : (perform h m fuel s [] (W.loop W.plain body) ≡ out_of_fuel)
+            by_end : Spent (perform h m fuel s [] (W.loop W.plain body))
                   ⊎ (perform h m fuel s [] (W.loop W.plain body) ≡ branching 0 s' [])
-                → (run h m (suc fuel) s [] (W.loop W.plain body ⨾ done) ≡ out_of_fuel)
+                → Spent (run h m (suc fuel) s [] (W.loop W.plain body ⨾ done))
                   ⊎ (run h m (suc fuel) s [] (W.loop W.plain body ⨾ done) ≡ branching 0 s' [])
-            by_end (inl spent) = inl (rw spent refl)
+            by_end (inl spent) = inl (spent.0, rw spent.1 refl)
             by_end (inr is) = inr (rw is refl)
 
         by_fuel : (rest : Code) (fuel : ℕ)
             → Goes h m fuel (run h m fuel s vs (W.block W.plain (W.loop W.plain body ⨾ done) ⨾ rest)) s' vs rest
-        by_fuel rest zero = inl refl
-        by_fuel rest (suc zero) = inl refl
+        by_fuel rest zero = inl (_, refl)
+        by_fuel rest (suc zero) = inl (_, refl)
         by_fuel rest (suc (suc fuel)) =
             subst (λ o. Goes h m (suc (suc fuel)) o s' vs rest)
               (sym (begins (suc fuel) s vs (W.block W.plain (W.loop W.plain body ⨾ done)) rest
                 ∙ ap (after_it (suc fuel) rest) (block_performs fuel s vs [] (W.loop W.plain body ⨾ done))))
               (by_end (inner fuel))
           where
-            by_end : (run h m fuel s [] (W.loop W.plain body ⨾ done) ≡ out_of_fuel)
+            by_end : Spent (run h m fuel s [] (W.loop W.plain body ⨾ done))
                   ⊎ (run h m fuel s [] (W.loop W.plain body ⨾ done) ≡ branching 0 s' [])
                 → Goes h m (suc (suc fuel)) (after_it (suc fuel) rest (label_end [] vs (run h m fuel s [] (W.loop W.plain body ⨾ done))))
                     s' vs rest
-            by_end (inl spent) = inl (rw spent refl)
+            by_end (inl spent) = inl (spent.0, rw spent.1 refl)
             by_end (inr is) = inr (suc fuel, omega, rw is refl)
 
     -- A loop whose body keeps `Inv`, with one less each time it branches back, until it branches out

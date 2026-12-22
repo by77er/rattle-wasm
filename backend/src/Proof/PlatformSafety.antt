@@ -83,12 +83,12 @@ unfolding I.perform after_host native.List.replicate
 asks_now h m imports fuel word s = rw (imports) refl
 
 no_fuel : (h : Host) (m : Module) (s : WS.State) (vs : WS.Stack) (code : Syn.Code)
-    → run h m zero s vs code ≡ out_of_fuel
+    → run h m zero s vs code ≡ out_of_fuel s.store
 unfolding I.run
 no_fuel _ _ _ _ _ = refl
 
 no_perform : (h : Host) (m : Module) (s : WS.State) (vs : WS.Stack) (i : Syn.Instr)
-    → I.perform h m zero s vs i ≡ out_of_fuel
+    → I.perform h m zero s vs i ≡ out_of_fuel s.store
 unfolding I.perform
 no_perform _ _ _ _ _ = refl
 
@@ -96,7 +96,7 @@ no_perform _ _ _ _ _ = refl
 -- number and six words (`Bodies.calls_system`), as a system call that MIR makes is asked. What the
 -- run does then is the host's answer's.
 pub asks_exit : (h : Host) (m : Module) → m.imports ≡ host_types → (fuel word : ℕ) (s : WS.State)
-    → (run h m fuel s (i64_of word ∷ i64_of (exit_number % 2 ^ 64) ∷ []) W.exiting ≡ out_of_fuel)
+    → I.Spent (run h m fuel s (i64_of word ∷ i64_of (exit_number % 2 ^ 64) ∷ []) W.exiting)
       ⊎ ((more : ℕ)
         × (run h m fuel s (i64_of word ∷ i64_of (exit_number % 2 ^ 64) ∷ []) W.exiting
           ≡ after_it h m more (Syn.drop ⨾ done)
@@ -112,14 +112,14 @@ asks_exit h m imports fuel word s =
   where
     calling : (more : ℕ) → (o : I.Outcome)
         → o ≡ run h m more s (asked_with word) (Syn.call (host_index calls_system) ⨾ Syn.drop ⨾ done)
-        → (o ≡ out_of_fuel)
+        → I.Spent o
           ⊎ ((more : ℕ)
             × (o ≡ after_it h m more (Syn.drop ⨾ done)
                 (after_host m s (host_index calls_system) (host_type calls_system) (asked_with word) []
                   (h s.store.history (host_index calls_system) (asked_with word) s.store.memory))))
-    calling zero _ is = inl (is ∙ no_fuel h m s (asked_with word) _)
+    calling zero _ is = inl (s.store, is ∙ no_fuel h m s (asked_with word) _)
     calling (suc zero) _ is =
-        inl (is ∙ begins h m zero s (asked_with word) (Syn.call (host_index calls_system)) (Syn.drop ⨾ done)
+        inl (s.store, is ∙ begins h m zero s (asked_with word) (Syn.call (host_index calls_system)) (Syn.drop ⨾ done)
           ∙ ap (after_it h m zero (Syn.drop ⨾ done)) (no_perform h m s (asked_with word) (Syn.call (host_index calls_system))))
     calling (suc (suc more)) _ is =
         inr (suc more,
@@ -156,7 +156,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
 
   -- Once `main` has given back `word`, the entry asks the host for `exit_group` with it.
   pub exit_asked : (fuel word : ℕ) (s : WS.State)
-      → (run h m fuel s (i64_of word ∷ exit_name ∷ []) W.exiting ≡ out_of_fuel)
+      → I.Spent (run h m fuel s (i64_of word ∷ exit_name ∷ []) W.exiting)
         ⊎ ((more : ℕ)
           × (run h m fuel s (i64_of word ∷ exit_name ∷ []) W.exiting
             ≡ after_it h m more (Syn.drop ⨾ done)
@@ -167,14 +167,15 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
   -- ---- How a run ends
 
   pub data EndsAs : I.Outcome → Type 0 where
-    runs_out : EndsAs out_of_fuel
+    runs_out : {t : WS.Store} → EndsAs (out_of_fuel t)
     -- Undefined behaviour, after which anything goes.
     faults : {o : I.Outcome} (trace : List Event) → MayEnd program main faulted trace → EndsAs o
     -- A trap, or a call of the host's that it refuses (`Entering.Stops`).
-    aborts : {kind : AbortKind} {trace : List Event} → MayEnd program main (aborted kind) trace
-        → EndsAs trapping
+    aborts : {kind : AbortKind} {trace : List Event} {t : WS.Store}
+        → MayEnd program main (aborted kind) trace → EndsAs (trapping t)
     -- A system call that exits: the host gives no reply.
-    calls_exit : {trace : List Event} → MayEnd program main stopped trace → EndsAs trapping
+    calls_exit : {trace : List Event} {t : WS.Store} → MayEnd program main stopped trace
+        → EndsAs (trapping t)
     -- `main` returns: the entry asks the host to exit (`Whole.exiting`) with `main`'s word.
     exits : {value : Value} {trace : List Event} {word fuel : ℕ} {s : WS.State}
         → MayEnd program main (returned value) trace
@@ -229,12 +230,12 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
   -- How a run that ends looks from outside: a status, and the requests and replies of MIR's trace
   -- (to the exit, for an exit through a system call), as `RattleBehavior.Behavior.Shows` has them.
   pub data WasmShows : I.Outcome → Status → List Event → Type 0 where
-    aborts : {kind : AbortKind} {trace : List Event} → MayEnd program main (aborted kind) trace
-        → WasmShows trapping (status_for kind) (calls_in trace)
-    calls_exit : {earlier : List Event} {thread : ℕ} {last : SystemRequest} {code : ℕ}
+    aborts : {kind : AbortKind} {trace : List Event} {t : WS.Store} → MayEnd program main (aborted kind) trace
+        → WasmShows (trapping t) (status_for kind) (calls_in trace)
+    calls_exit : {t : WS.Store} {earlier : List Event} {thread : ℕ} {last : SystemRequest} {code : ℕ}
         → last.arguments ≡ [ code ]
         → MayEnd program main stopped (earlier ++ [ requested thread last ])
-        → WasmShows trapping (exited (code % 256)) (calls_in earlier)
+        → WasmShows (trapping t) (exited (code % 256)) (calls_in earlier)
     exits : {code : ℕ} {trace : List Event} {word fuel : ℕ} {s : WS.State}
         → code < 256
         → word % 256 ≡ code
@@ -253,9 +254,9 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
   mod _ {κ μ} {claim : Claim {κ, μ}} (correct : IsCorrect program source.main claim) where
     -- A run that ends shows a status and a trace as the machine's run does; none faults.
     pub is_safe : {o : I.Outcome} → EndsAs o
-        → (o ≡ out_of_fuel)
+        → I.Spent o
           ⊎ ∥ ((status : Status) × (shown : List Event) × WasmShows o status shown) ∥₁
-    is_safe runs_out = inl refl
+    is_safe (runs_out {t}) = inl (t, refl)
     is_safe (faults trace ends) =
         absurd (∥∥₁_elim (correct.ends_well faulted trace ends) ⊥_prop λ never. never.lower)
     is_safe (aborts {kind} {trace} ends) = inr ∣ (status_for kind, calls_in trace, aborts ends) ∣₁
@@ -273,6 +274,6 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
 
     -- Every run of the entry.
     pub wasm_is_safe : HostContract h setting → (fuel : ℕ)
-        → (runs fuel ≡ out_of_fuel)
+        → I.Spent (runs fuel)
           ⊎ ∥ ((status : Status) × (shown : List Event) × WasmShows (runs fuel) status shown) ∥₁
     wasm_is_safe contract fuel = is_safe (wasm_ends contract fuel)

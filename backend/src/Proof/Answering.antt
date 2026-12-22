@@ -15,7 +15,7 @@ from RattleMemory.Memory use Memory
 from RattleMini.Item use Places
 from RattleFunction.Processor use Setting
 from RattleTrees.Tree use Tree
-from Wasm.Interpreter use Host, Outcome, out_of_fuel, run, trapping
+from Wasm.Interpreter use Spent, Trapped, Host, Outcome, out_of_fuel, run, trapping
 from Wasm.Step use Stack, State, Store
 use Wasm.Syntax as W
 from Wasm.Syntax use Module, i64_of
@@ -39,11 +39,11 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) where
   pub data Ends (Mir : Now → End Value → Type 0) {i : Invocation} {memory : Memory} {store : Store}
       {params : List W.Value} (entry : Entry setting image places i memory store params)
       : Outcome → Type 0 where
-    runs_out : Ends Mir entry out_of_fuel
+    runs_out : {t : Store} → Ends Mir entry (out_of_fuel t)
     may_fault : {o : Outcome} {later : Now} → Mir later faulted → Ends Mir entry o
-    traps : {later : Now} {kind : AbortKind} → Mir later (aborted kind) → Ends Mir entry trapping
+    traps : {later : Now} {kind : AbortKind} {t : Store} → Mir later (aborted kind) → Ends Mir entry (trapping t)
     -- A system call exited the program: the host gave no reply.
-    halts : {later : Now} → Mir later stopped → Ends Mir entry trapping
+    halts : {later : Now} {t : Store} → Mir later stopped → Ends Mir entry (trapping t)
     gives : {later : Now} {s : State} {rest : Stack} {word : ℕ} {value : Value}
         → Mir later (returned value)
         → Exit setting image places entry later.memory s.store word value

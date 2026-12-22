@@ -44,7 +44,7 @@ from RattleMemory.Memory use Memory
 use RattleMachine.History
 from RattleTrees.Proofs.Tree use root-node
 from RattleTrees.Tree use ◌>>=◌
-from Wasm.Interpreter use Host, out_of_fuel, run, trapping
+from Wasm.Interpreter use Spent, Trapped, Host, out_of_fuel, run, trapping
 from Wasm.Step use Stack, State
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, done, ◌then◌, ◌⨾◌
@@ -153,8 +153,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         → ProvesBody body → Proves (with_storage pointer ty body)
     -- The hosts that stop the program: the call traps, or gives back and `unreachable` traps.
     pub ends : (stopping : B.Host) (rest : Code) (fuel : ℕ) (s : State) (vs : Stack)
-        → (run h wasm fuel s vs (stopping_code stopping then rest) ≡ out_of_fuel)
-          ⊎ (run h wasm fuel s vs (stopping_code stopping then rest) ≡ trapping)
+        → Spent (run h wasm fuel s vs (stopping_code stopping then rest))
+          ⊎ Trapped (run h wasm fuel s vs (stopping_code stopping then rest))
 
 -- `Leaves.simple_done`, from what the simple statements still take.
 pub simple_from : {target : Target} {this : Activation}

@@ -13,7 +13,7 @@ from RattleMini.Item use Places
 from RattleMini.Statements.Calls use receive_all
 use RattleMachine.History
 from RattleMiniProof.Machine.Meaning use after
-from Wasm.Interpreter use Host, out_of_fuel, run, trapping
+from Wasm.Interpreter use Spent, Trapped, Host, out_of_fuel, run, trapping
 from Wasm.Numbers use zero_of
 from Wasm.Step use Stack, State, Store
 use Wasm.Syntax as W
@@ -112,7 +112,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
 
   abbrev Result : (rest : Code) (fuel : ℕ) (vs : Stack) → Code → Type 0
   Result rest fuel vs code =
-      ((run h wasm fuel s0 vs code ≡ out_of_fuel) ⊎ (run h wasm fuel s0 vs code ≡ trapping))
+      (Spent (run h wasm fuel s0 vs code) ⊎ Trapped (run h wasm fuel s0 vs code))
       ⊎ ((s : State) × Entered s × Goes h wasm fuel (run h wasm fuel s0 vs code) s vs rest)
 
   -- After the check: the result's address, the first words, and the arguments.
@@ -244,8 +244,8 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
   pub prologue_runs : (code : Code)
       → B.prologue cf stack_limit planned.context planned.plan t count ≡ some code
       → (rest : Code) (fuel : ℕ) (vs : Stack)
-      → ((run h wasm fuel s0 vs (code then rest) ≡ out_of_fuel)
-          ⊎ (run h wasm fuel s0 vs (code then rest) ≡ trapping))
+      → (Spent (run h wasm fuel s0 vs (code then rest))
+          ⊎ Trapped (run h wasm fuel s0 vs (code then rest)))
         ⊎ ((s : State) × Entered s × Goes h wasm fuel (run h wasm fuel s0 vs (code then rest)) s vs rest)
   unfolding B.prologue
   prologue_runs code found rest fuel vs =

@@ -30,7 +30,7 @@ from RattleMini.Item use Places
 from RattleTrees.Node use op, ◌⊕◌
 from RattleTrees.Proofs.Tree use root-node
 from RattleTrees.Tree use Tree, root
-from Wasm.Interpreter use Host, Outcome, out_of_fuel, run, trapping
+from Wasm.Interpreter use Spent, Trapped, Host, Outcome, out_of_fuel, run, trapping
 from Wasm.Numbers use zero_of
 from Wasm.Step use Stack, State, Store
 use Wasm.Syntax as W
@@ -124,12 +124,12 @@ mod _ (h : Host) (wasm : Module) (stops : Stops h wasm) (target : Target) (setti
   unfolding answers_at
   stops_at_start depth {i} {memory} {trace} entry fuel s =
       let (next, is_reserve) = reserves_first i in
-      let ran = subst (λ code. (run h wasm fuel s [] code ≡ out_of_fuel) ⊎ (run h wasm fuel s [] code ≡ trapping))
+      let ran = subst (λ code. Spent (run h wasm fuel s [] code) ⊎ Trapped (run h wasm fuel s [] code))
           (then-done (stopping_code overflows)) (stops overflows done fuel s []) in
       elim ran [
-        | inl spent ↦ rw spent A.runs_out
+        | inl spent ↦ rw spent.1 A.runs_out
         | inr trapped ↦
-            rw trapped (A.traps {later = now_of memory trace} {kind = stack_overflow}
+            rw trapped.1 (A.traps {later = now_of memory trace} {kind = stack_overflow}
               (Reaches.runs_out {next = next} is_reserve refl))
       ]
 
@@ -507,14 +507,14 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
                   (one W.unreachable) o
               → Ends setting image places Mir entry o
           unfolding answers_at
-          from_after _ (After.spent is) = subst (Ends setting image places Mir entry) (sym is) A.runs_out
+          from_after _ (After.spent is) = subst (Ends setting image places Mir entry) (sym is.1) A.runs_out
           from_after _ (After.may_fault body) =
               A.may_fault (to_memory (lift (body_faults h wasm stops target setting image places {arguments = arguments} {f = mf} {context = context} typed body)))
           from_after _ (After.stops body is) =
-              subst (Ends setting image places Mir entry) (sym is)
+              subst (Ends setting image places Mir entry) (sym is.1)
                 (A.traps (to_memory (lift (body_aborts h wasm stops target setting image places {arguments = arguments} {f = mf} {context = context} typed body))))
           from_after _ (After.halts body is) =
-              subst (Ends setting image places Mir entry) (sym is)
+              subst (Ends setting image places Mir entry) (sym is.1)
                 (A.halts (to_memory (lift (body_stops h wasm stops target setting image places {arguments = arguments} {f = mf} {context = context} typed body))))
           from_after _ (After.goes_on body _ _ _) = A.may_fault (faults_after body refl)
           from_after _ (After.leaves body _ _) = A.may_fault (faults_after body refl)
@@ -583,11 +583,11 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
                 elim (prologue_runs h wasm helps stops touched setting image places thread stack_limit low_limit
                     small_limit planned entry typed c.enter_code c.is_enter (c.body_code then one W.unreachable) fuel []) [
                   | inl stopped ↦ elim stopped [
-                      | inl spent ↦ subst (Ends setting image places Mir entry) (sym spent) A.runs_out
-                      | inr trapped ↦ subst (Ends setting image places Mir entry) (sym trapped) (A.traps at_reserve)
+                      | inl spent ↦ subst (Ends setting image places Mir entry) (sym spent.1) A.runs_out
+                      | inr trapped ↦ subst (Ends setting image places Mir entry) (sym trapped.1) (A.traps at_reserve)
                     ]
                   | inr (s1, entered, goes) ↦ elim goes [
-                      | inl ran_out ↦ subst (Ends setting image places Mir entry) (sym ran_out) A.runs_out
+                      | inl ran_out ↦ subst (Ends setting image places Mir entry) (sym ran_out.1) A.runs_out
                       | inr (more, le, at) ↦
                           subst (Ends setting image places Mir entry) (sym at)
                             (after_body entered.has_room s1 entered.stands more (omega only (le, within)))

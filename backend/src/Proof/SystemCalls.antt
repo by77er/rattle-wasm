@@ -77,7 +77,7 @@ from WasmBackend.Proof.Homes use home_facts
 from WasmCompiler.Correct use then-then
 use Wasm.Syntax as W
 from Wasm.Syntax use FunctionType, function_in, host, ◌then◌, ◌⨾◌
-from Wasm.Interpreter use Outcome, after_host, out_of_fuel, perform, run, trapping
+from Wasm.Interpreter use Spent, Trapped, Outcome, after_host, out_of_fuel, perform, run, trapping
 from Wasm.Step use split
 from WasmBackend.Proof.Runs use after_it, begins
 use RattleDenotation.Operations as Ops
@@ -887,7 +887,7 @@ mod _ (h : Host) (wasm : Module) where
       → function_in wasm x ≡ some (host type)
       → split (length type.parameters) vs ≡ some (arguments, rest)
       → h s.store.history x arguments s.store.memory ≡ none
-      → perform h wasm (suc fuel) s vs (W.call x) ≡ trapping
+      → perform h wasm (suc fuel) s vs (W.call x) ≡ trapping s.store
   unfolding perform after_host
   performs_trap fuel x type arguments rest is_host is_split answers =
       grind_qf only (is_host, is_split, answers)
@@ -898,13 +898,13 @@ mod _ (h : Host) (wasm : Module) where
       → function_in wasm x ≡ some (host type)
       → split (length type.parameters) vs ≡ some (arguments, rest)
       → h s.store.history x arguments s.store.memory ≡ none
-      → (run h wasm fuel s vs (W.call x ⨾ more) ≡ out_of_fuel)
-        ⊎ (run h wasm fuel s vs (W.call x ⨾ more) ≡ trapping)
+      → Spent (run h wasm fuel s vs (W.call x ⨾ more))
+        ⊎ Trapped (run h wasm fuel s vs (W.call x ⨾ more))
   unfolding run
-  host_traps x type arguments rest more zero _ _ _ = inl refl
-  host_traps {s} {vs} x type arguments rest more (suc zero) _ _ _ = inl (begins h wasm zero s vs (W.call x) more)
+  host_traps x type arguments rest more zero _ _ _ = inl (_, refl)
+  host_traps {s} {vs} x type arguments rest more (suc zero) _ _ _ = inl (_, begins h wasm zero s vs (W.call x) more)
   host_traps {s} {vs} x type arguments rest more (suc (suc fuel)) is_host is_split answers =
-      inr (begins h wasm (suc fuel) s vs (W.call x) more
+      inr (_, begins h wasm (suc fuel) s vs (W.call x) more
         ∙ ap (after_it h wasm (suc fuel) more)
             (performs_trap fuel x type arguments rest is_host is_split answers))
 
@@ -1178,15 +1178,15 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
               by_test row.exits
                 (λ exits.
                   elim (pre.goes (call then rest) fuel) [
-                    | inl ran_out ↦ spent (regrouped_run ∙ ran_out)
+                    | inl ran_out ↦ spent (ran_out.0, regrouped_run ∙ ran_out.1)
                     | inr (more, _, is) ↦
                         elim (host_traps h wasm {s = s} {vs = args ++ vs} (B.host_index calls_system)
                             (host_type calls_system) args vs (keep sf stack_limit t home then rest) more
                             is_calls is_split (exits_none exits)) [
-                          | inl ran_out ↦ spent (regrouped_run ∙ is ∙ ran_out)
+                          | inl ran_out ↦ spent (ran_out.0, regrouped_run ∙ is ∙ ran_out.1)
                           | inr traps ↦
                               halts (exits_program {junk = s.store.memory.bytes} is_root row_p started_p exits)
-                                (regrouped_run ∙ is ∙ traps)
+                                (traps.0, regrouped_run ∙ is ∙ traps.1)
                         ]
                   ])
                 λ goes.

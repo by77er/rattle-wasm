@@ -60,9 +60,9 @@ mod _ (m : Module) where
       (dead : Code) × Steps m s vs es (going s' vs' (br depth ⨾ dead))
   Ends s vs es _ (returning s' vs') =
       (dead : Code) × Steps m s vs es (going s' vs' (return ⨾ dead))
-  Ends s vs es _ trapping = Steps m s vs es trapped
+  Ends s vs es _ (trapping _) = Steps m s vs es trapped
   Ends _ _ _ _ stuck = Unit
-  Ends _ _ _ _ out_of_fuel = Unit
+  Ends _ _ _ _ (out_of_fuel _) = Unit
 
   one : {s s' : State} {vs vs' : Stack} {es es' : Code}
       → Step m s vs es (going s' vs' es')
@@ -85,9 +85,9 @@ mod _ (m : Module) where
   after first (finished _ _) more = and_then first more
   after first (branching _ _ _) (dead, more) = (dead, and_then first more)
   after first (returning _ _) (dead, more) = (dead, and_then first more)
-  after first trapping more = and_then first more
+  after first (trapping _) more = and_then first more
   after _ stuck _ = tt
-  after _ out_of_fuel _ = tt
+  after _ (out_of_fuel _) _ = tt
 
   -- ---- Inside a label or a frame
 
@@ -125,7 +125,7 @@ mod _ (m : Module) where
       → (c : Option ℕ)
       → binary_bits op (width ty) a b ≡ c
       → Ends s (value ty b ∷ value ty a ∷ vs) (binary ty op ⨾ rest) rest
-          (elim c [ some c ↦ finished s (value ty c ∷ vs) | none ↦ trapping ])
+          (elim c [ some c ↦ finished s (value ty c ∷ vs) | none ↦ trapping s.store ])
   binary_ends (some c) is_c = one (computes (binaries is_c))
   binary_ends none is_none = ends_trapped (computes_trap (binary_traps is_none))
 
@@ -302,9 +302,9 @@ mod _ (m : Module) where
         (dead, and_then enters (and_then (in_label it) (one passes_label)))
     after_label_sound enters (returning _ _) (dead, it) =
         (dead, and_then enters (and_then (in_label it) (one returns_through)))
-    after_label_sound enters trapping it = and_then enters (traps_in_label it)
+    after_label_sound enters (trapping _) it = and_then enters (traps_in_label it)
     after_label_sound _ stuck _ = tt
-    after_label_sound _ out_of_fuel _ = tt
+    after_label_sound _ (out_of_fuel _) _ = tt
 
     reached : {es next dead : Code} {n : ℕ} {s' : State} {inner : Stack}
         → Steps m s start es (going s vs (label n next arguments body ⨾ rest))
@@ -339,9 +339,9 @@ mod _ (m : Module) where
     inner_sound enters _ _ (branching (suc depth) s' vs') it =
         after_label_sound enters (branching (suc depth) s' vs') it
     inner_sound enters _ _ (returning s' vs') it = after_label_sound enters (returning s' vs') it
-    inner_sound enters _ _ trapping it = after_label_sound enters trapping it
+    inner_sound enters _ _ (trapping t) it = after_label_sound enters (trapping t) it
     inner_sound enters _ _ stuck _ = after_label_sound enters stuck tt
-    inner_sound enters _ _ out_of_fuel _ = after_label_sound enters out_of_fuel tt
+    inner_sound enters _ _ (out_of_fuel t) _ = after_label_sound enters (out_of_fuel t) tt
 
   -- A caller, once its callee has begun.
   mod _ {s : State} {vs : Stack} {body rest : Code} {n : ℕ} {own : Stack} where
@@ -389,9 +389,9 @@ mod _ (m : Module) where
           (in_frame {s = s} (and_then (in_label it) (one returns_through)))
     call_sound (branching zero s' vs') (_, it) = falls_out (split n vs') refl it
     call_sound (branching (suc _) _ _) _ = tt
-    call_sound trapping it = traps_in_frame {s = s} (traps_in_label it)
+    call_sound (trapping _) it = traps_in_frame {s = s} (traps_in_label it)
     call_sound stuck _ = tt
-    call_sound out_of_fuel _ = tt
+    call_sound (out_of_fuel _) _ = tt
 
   -- ---- The interpreter
 
@@ -461,10 +461,10 @@ mod _ (m : Module) where
       → entry_in m i ≡ entry
       → Ends s (i32_of i ∷ vs) (call_indirect type ⨾ rest) rest (elim entry [
         | some x ↦ elim (function_in m x) [
-          | some f ↦ cond (same_type (type_of f) type) (go x) trapping
+          | some f ↦ cond (same_type (type_of f) type) (go x) (trapping s.store)
           | none ↦ stuck
         ]
-        | none ↦ trapping
+        | none ↦ trapping s.store
       ])
   entry_ends {s = s} {vs = vs} {rest = rest} {type = type} {i = i} go is_sound (some x) is_x =
       finds (function_in m x) refl
@@ -472,7 +472,7 @@ mod _ (m : Module) where
       finds : (found : Option Callee)
           → function_in m x ≡ found
           → Ends s (i32_of i ∷ vs) (call_indirect type ⨾ rest) rest (elim found [
-            | some f ↦ cond (same_type (type_of f) type) (go x) trapping
+            | some f ↦ cond (same_type (type_of f) type) (go x) (trapping s.store)
             | none ↦ stuck
           ])
       finds (some f) is_f =
@@ -490,9 +490,9 @@ mod _ (m : Module) where
   chain go is_sound (finished s' vs') it = after it (go s' vs') (is_sound s' vs')
   chain _ _ (branching _ _ _) it = it
   chain _ _ (returning _ _) it = it
-  chain _ _ trapping it = it
+  chain _ _ (trapping _) it = it
   chain _ _ stuck _ = tt
-  chain _ _ out_of_fuel _ = tt
+  chain _ _ (out_of_fuel _) _ = tt
 
   -- A block or a loop begins, if its arguments are there.
   begins : {s : State} {vs : Stack} {count n : ℕ} {i : Instr} {next body rest : Code}

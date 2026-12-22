@@ -162,7 +162,7 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
   -- What the run does: runs out of fuel, or ends showing a status and a trace that keep the claim.
   abbrev pub WasmKeeps {κ μ} : Claim {κ, μ} → I.Outcome → Type (κ ⊔ μ)
   WasmKeeps claim o =
-      (o ≡ out_of_fuel)
+      I.Spent o
       ⊎ ∥ ((status : Status) × (shown : List Event) × WasmShows o status shown
           × KeepsClaim program.system_calls claim status shown) ∥₁
 
