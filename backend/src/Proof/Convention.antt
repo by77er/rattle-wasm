@@ -29,6 +29,7 @@ use Wasm.Syntax as W
 from Wasm.Syntax use i64_of
 from WasmBackend.Proof.Frame use is_readable_in
 from WasmBackend.Proof.Exposed use ExposedAreReal
+from WasmBackend.Proof.Areas use InArea, Ready
 from native.Bool use leb
 from native.List use drop, get_elem?, length, replicate, take
 from std.Bool use Bool, false, not, true, ◌&&◌
@@ -59,6 +60,9 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) where
         → address < store.memory.pages * page_size
     pub has_bytes : (address : ℕ) → is_readable_in setting memory address ≡ true
         → store.memory.bytes address ≡ bytes address
+    -- And the thread locals' areas, which the code may always reach (`Frame.rights_in`).
+    pub locals_shown : (address : ℕ) → InArea setting.program.declarations image places address
+        → (address < store.memory.pages * page_size) × (store.memory.bytes address ≡ bytes address)
 
   -- Where a value that goes by address is, padded to whole words.
   abbrev pub place_for : Concrete → (address : ℕ) → Range
@@ -112,6 +116,7 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) where
     pub agree : Agree Described memory start.bytes
     pub shown : Shown memory start.bytes store
     pub exposed_are_real : ExposedAreReal memory
+    pub locals_ready : Ready setting image places memory start.bytes
 
   -- The callee has given back `value`, in the word `word` or at the result's address, and kept its
   -- caller's private bytes above its frame.
@@ -126,6 +131,7 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) where
     pub agree : Agree Described later bytes
     pub shown : Shown later bytes store'
     pub exposed_are_real : ExposedAreReal later
+    pub locals_ready : Ready setting image places later bytes
     pub small : word < 2 ^ 64
     pub has_result : elim (is_word (result_of i)) [
       | true ↦ HoldsIn later value (word_bytes word)

@@ -24,6 +24,7 @@ from RattleMiniProof.Objects.Claims use IsOf
 from RattleMiniProof.Objects.Layouts use has_size
 from RattleMiniProof.Objects.Typing use is_of_type, size_of_value
 from WasmBackend.Proof.Exposed use ExposedAreReal
+from WasmBackend.Proof.Areas use Ready, ready_private
 from WasmBackend.Proof.Frame use
     Activation, Described, HasValue, IsFrame, IsLaidOut, Scope, encoding_in, frame_pointer, rights_in
 from native.Bool use eqb
@@ -230,12 +231,13 @@ mod _ {this : Activation} {scope : Scope this} {memory : Memory}
   pub still_laid_out : (later : Memory) (new : ℕ → ℕ)
       → InFrame this.start (Described this) scope.blocks later new
       → ExposedAreReal later
+      → Ready this.setting this.image this.places later new
       → ((address : ℕ)
           → frame_pointer this ≤ address + result_depth
           → address < frame_pointer this + 16
           → new address ≡ bytes address)
       → IsLaidOut this scope later new
-  still_laid_out _ new in_frame real same =
+  still_laid_out _ new in_frame real ready same =
       let order = is_ordered this in
       let is_deep : 64 ≤ frame_pointer this = omega only (order.has_frame, order.has_plan) in
       record {
@@ -245,6 +247,7 @@ mod _ {this : Activation} {scope : Scope this} {memory : Memory}
               (λ a low high. same a (omega only (low, is_deep)) (omega only (high, is_deep)))
             ∙ frame.has_result_address;
         exposed_are_real = real;
+        locals_ready = ready;
       }
 
 mod _ {this : Activation} {scope : Scope this} {locals : Locals}
@@ -253,10 +256,11 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals}
       → Grows this.setting memory later
       → InFrame this.start (Described this) scope.blocks later new
       → ExposedAreReal later
+      → Ready this.setting this.image this.places later new
       → ((address : ℕ) → IsOwn this address → new address ≡ bytes address)
       → IsFrame this scope locals later new
-  with_others_changes later new grows in_frame real same = record {
-    is_laid_out = still_laid_out frame.is_laid_out later new in_frame real λ address low high.
+  with_others_changes later new grows in_frame real ready same = record {
+    is_laid_out = still_laid_out frame.is_laid_out later new in_frame real ready λ address low high.
         same address (inr (low, omega only (high, (is_ordered this).has_return)));
     has_values = λ local value is_set.
         let has = frame.has_values local value is_set in
@@ -276,6 +280,11 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals}
             | inr is_scratch ↦ inr (inr is_scratch)
           ])
           frame.is_laid_out.exposed_are_real
+          (ready_private this.setting this.image this.places frame.is_laid_out.locals_ready λ address.
+            elim (changes address) [
+              | inl same ↦ inl same
+              | inr is_scratch ↦ inr (is_unreachable frame.is_laid_out well_formed address (inr is_scratch))
+            ])
           λ address is_own. elim (changes address) [
             | inl same ↦ same
             | inr is_scratch ↦
@@ -304,6 +313,15 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals}
                     | inr (inr is_scratch) ↦ inr (inr is_scratch)
                   ])
                 frame.is_laid_out.exposed_are_real
+                (ready_private this.setting this.image this.places frame.is_laid_out.locals_ready λ address.
+                  elim (changes address) [
+                    | inl same ↦ inl same
+                    | inr (inl inside) ↦
+                        inr (is_unreachable frame.is_laid_out well_formed address
+                          (inl (inl (omega only (inside, facts.is_inside)))))
+                    | inr (inr is_scratch) ↦
+                        inr (is_unreachable frame.is_laid_out well_formed address (inr is_scratch))
+                  ])
                 λ address low high. elim (changes address) [
                   | inl same ↦ same
                   | inr other ↦
