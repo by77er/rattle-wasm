@@ -74,5 +74,7 @@ pub mod Specials
 pub mod PlatformWorld
 pub mod PlatformRequests
 pub mod PlatformSolo
+pub mod PlatformTrace
+pub mod PlatformSafety
 pub mod Whole
 pub mod Theorem

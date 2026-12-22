@@ -1,0 +1,108 @@
+-- What the host sees of a run, in the terms of MIR's claims.
+--
+-- A claim (`RattleGuarantees.Guarantee.Claim`, Apache-2.0, Anthropic PBC) speaks of the requests and
+-- replies of the system calls (`RattleDenotation.Platform.Event`) and of how the program ends
+-- (`RattleBehavior.Behavior.Status`). The host of a module sees its calls of the module's imports
+-- (`Wasm.Step.Event`). Here:
+-- - `IsCallOf`: one call of the host's, `calls_system`, is the system call that MIR made, answered
+--   with an exchange: the request that MIR makes from the call's bytes (as `Host.HostContract` has
+--   it), and the reply that the host gave.
+-- - `Seen`: the host's history, its latest call first, shows these requests and replies, the oldest
+--   first. Its other calls (mappings) show nothing: a claim sees only requests and replies
+--   (`calls_in`).
+-- - `exit_code`: `main` gives back its `u8` as a word whose low byte is the value, and the host
+--   exits with that byte (`portable/host.mjs`: `status & 255`), as Rattle's runtime does with
+--   `main`'s value (`RattleBehavior.Behavior.Shows.has_returned`).
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌<◌, ◌^◌
+from Prim.Native.String use String
+from Rattle.x64_refinement.specs.Convention use Holds, word_bytes
+from RattleDenotation.Platform use Event, Exchange, OpenCall, SystemCall, replied, requested
+from RattleFunction.Agreement use Encodes
+from RattleFunction.Processor use Setting
+from RattleIntegers.Integer use modulo, pos, ℤ
+from RattleLanguage.Layout.Scalars use int_layout
+from RattleLanguage.Options use traverse
+from RattleLanguage.Syntax use u8
+from RattleLanguage.Target use Endianness, big_endian, little_endian, x86_64
+from RattleLanguage.Types use Declarations
+from RattleLanguage.Value use Provenance, Value, int, no_provenance
+from RattleMemory.Memory use Memory
+from RattleMemory.Result use done
+use Wasm.Step as WS
+from Wasm.Syntax use i64_of
+from WasmBackend.Bodies use call_number, calls_system, host_index
+from WasmBackend.Proof.Alone use exchange_of, start_call_alone
+from WasmBackend.Proof.Host use HasBytesOf, call_arguments, word_of, written_in
+from native.List use take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The calls
+
+-- The host's record of a system call that MIR made: by its number and six words, from bytes that MIR's
+-- memory has, answered with `exchange`.
+pub record IsCallOf (setting : Setting) (event : WS.Event) (exchange : Exchange) : Type 0 where
+  pub memory : Memory
+  pub name : String
+  pub number : ℕ
+  pub operands : List Value
+  pub words : List ℕ
+  pub row : SystemCall
+  pub opened : OpenCall
+  pub received : List (List ℕ)
+  pub result : ℤ
+  pub listed : setting.program.system_calls name ≡ some row
+  pub numbered : call_number name ≡ some number
+  pub has_words : traverse word_of (take 6 operands) ≡ some words
+  pub has_bytes : HasBytesOf memory event.sent
+  pub opens : start_call_alone x86_64 (some row) name operands event.sent.bytes memory ≡ done opened
+  pub function : event.function ≡ host_index calls_system
+  pub arguments : event.arguments ≡ call_arguments number words
+  pub results : event.results ≡ [ i64_of (modulo result (2 ^ 64)) ]
+  pub writes : (a : ℕ) → event.received.bytes a ≡ written_in event.sent.bytes opened.filled received a
+  pub is_exchange : exchange ≡ exchange_of opened received result
+
+-- The history, the latest call first, shows the trace's requests and replies, the oldest first.
+-- `main` runs in thread 0.
+pub data Seen (setting : Setting) : List WS.Event → List Event → Type 0 where
+  nothing : Seen setting [] []
+  maps : {event : WS.Event} {history : List WS.Event} {trace : List Event}
+      → ¬ (event.function ≡ host_index calls_system)
+      → Seen setting history trace
+      → Seen setting (event ∷ history) trace
+  calls : {event : WS.Event} {history : List WS.Event} {trace : List Event} {exchange : Exchange}
+      → IsCallOf setting event exchange
+      → Seen setting history trace
+      → Seen setting (event ∷ history) (trace ++ [ requested 0 exchange.request, replied 0 exchange ])
+
+-- ---- The exit status
+
+-- A one-byte number's bytes, in either order.
+first_digit : (order : Endianness) (n : ℕ) (provenance : Provenance)
+    → RattleLanguage.Bytes.number_bytes order 1 n provenance 0
+      ≡ RattleLanguage.Value.Byte.byte (n % 256) provenance
+first_digit little_endian _ _ = refl
+first_digit big_endian _ _ = refl
+
+-- The word that holds a `u8` has the value as its low byte.
+pub exit_code : (declarations : Declarations) (Describes : Provenance → Type 0) (memory : Memory)
+    (code word : ℕ)
+    → code < 256
+    → Holds declarations (Encodes Describes memory) (int u8 (pos code)) (word_bytes word)
+    → word % 256 ≡ code
+exit_code declarations Describes memory code word small holds =
+    let layout = int_layout declarations.target u8 in
+    let same : holds.layout ≡ layout = some-injective _ _ (sym holds.has_layout) in
+    let encodes : layout.encode holds.nans (int u8 (pos code)) ≡ some holds.bytes =
+      subst (λ l. l.encode holds.nans (int u8 (pos code)) ≡ some holds.bytes) same holds.encodes in
+    let bits : modulo (pos code) (2 ^ 8) ≡ code = grind_qf only small in
+    let are : some (RattleLanguage.Bytes.number_bytes declarations.target.endianness 1 code no_provenance)
+        ≡ some holds.bytes =
+      grind_qf only (encodes, bits, small) in
+    let is_byte : holds.bytes 0 ≡ RattleLanguage.Value.Byte.byte (code % 256) no_provenance =
+      sym (ap (λ b. b 0) (some-injective _ _ are)) ∙ first_digit declarations.target.endianness code no_provenance in
+    let first = holds.each 0 (grind_qf only (ap (λ l. l.size) same)) in
+    let seen = subst (λ b. Encodes Describes memory b (word_bytes word 0)) is_byte first in
+    grind_qf only (seen.0, small)

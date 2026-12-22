@@ -1,0 +1,196 @@
+-- Every run of the module that ends ends as Rattle's machine may.
+--
+-- `Theorem.program_runs` says how the entry's run ends against MIR's call of `main`, and
+-- `PlatformSolo.solo_ends_on` turns MIR's call into a run of Rattle's machine (`RattleMachine.
+-- Machine`, Apache-2.0, Anthropic PBC) from its first state, with the same trace. So (`wasm_ends`):
+-- the run is out of fuel, or the machine may fault, or it aborts or exits through a system call
+-- and the run traps (the host refuses to go on), or `main` returns a value and the entry asks the
+-- host to exit with a word whose low byte is the value's.
+--
+-- With a program that is correct for its claim (`RattleGuarantees.Guarantee.IsCorrect`), no run
+-- faults, and each run that ends shows a status and a trace as `RattleBehavior.Behavior.Shows`
+-- (Apache-2.0, Anthropic PBC) does (`wasm_is_safe`, after `IsSafe`): the status of an exit is
+-- `main`'s byte, or the exit call's first argument modulo 256.
+--
+-- The trace here is MIR's: that the host's history (`PlatformTrace.Seen`) shows it is not proved
+-- yet. A run that is out of fuel says nothing yet (termination, and every prefix of a run, are open).
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌<◌, ◌^◌
+from RattleBehavior.Behavior use Status, exited, has_aborted, has_exited, has_returned, status_for
+use RattleBehavior.Behavior as B
+from RattleDenotation.Operations use Invocation
+from RattleDenotation.Platform use Event, SystemRequest, calls_in, requested
+from RattleDenotation.Program use Program, enter
+from RattleFunction.Processor use Setting
+from RattleGuarantees.Guarantee use Claim, IsCorrect, MayEndAs, main_call
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use AbortKind, u8
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Value use Value, int
+from RattleMachine.Machine use MayEnd, Outcome, aborted, faulted, halted, returned, stopped
+from RattleMini.Source use Source
+from Wasm.Interpreter use Host, out_of_fuel, run, trapping
+use Wasm.Interpreter as I
+from Wasm.Observed use initial
+from Wasm.Syntax use Module, i64_of
+use Wasm.Step as WS
+from WasmBackend.Bodies use exit_number
+from WasmBackend.Program use Layout, entry, image, module_of, places_in
+from WasmBackend.Proof.Convention use HoldsIn
+from RattleMiniProof.Host use Describes
+from Rattle.x64_refinement.specs.Convention use word_bytes
+from WasmBackend.Proof.Entering use Stops
+from WasmBackend.Proof.Host use HostContract
+from WasmBackend.Proof.PlatformSolo use MachineEnds, solo_ends_on
+from WasmBackend.Proof.PlatformTrace use exit_code
+from WasmBackend.Proof.Reaches use End, Now
+use WasmBackend.Proof.Reaches as R
+from WasmBackend.Proof.Answering use answers_at
+use WasmBackend.Proof.Theorem as T
+use WasmBackend.Proof.Whole as W
+from std.HLevel use ⊥_prop
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ∥∥₁_elim, ∥∥₁_map, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of source layout ≡ some m)
+    (h : Host) (stops : Stops h m) (is_for_x86 : source.declarations.target ≡ x86_64)
+    where
+  abbrev pub setting : Setting
+  setting = T.setting source layout m is_module h stops is_for_x86
+
+  -- MIR's program, and its call of `main` as Rattle's runtime makes it.
+  abbrev pub program : Program
+  program = setting.program
+
+  abbrev pub main : Invocation
+  main = main_call source.main
+
+  -- The module's first state.
+  abbrev pub first : WS.State
+  first = record { store = initial m; locals = [] }
+
+  abbrev pub exit_name : Wasm.Syntax.Value
+  exit_name = i64_of (exit_number % 2 ^ 64)
+
+  -- The run of the entry.
+  abbrev pub runs : ℕ → I.Outcome
+  runs fuel = run h m fuel first [] entry.body
+
+  -- `word` has `value`'s byte, if `value` is a byte.
+  abbrev pub ByteOf : Value → ℕ → Type 0
+  ByteOf value word = (code : ℕ) → code < 256 → value ≡ int u8 (pos code) → word % 256 ≡ code
+
+  -- ---- How a run ends
+
+  pub data EndsAs : I.Outcome → Type 0 where
+    runs_out : EndsAs out_of_fuel
+    -- Undefined behaviour, after which anything goes.
+    faults : {o : I.Outcome} (trace : List Event) → MayEnd program main faulted trace → EndsAs o
+    -- A trap, or a call of the host's that it refuses (`Entering.Stops`).
+    aborts : {kind : AbortKind} {trace : List Event} → MayEnd program main (aborted kind) trace
+        → EndsAs trapping
+    -- A system call that exits: the host gives no reply.
+    calls_exit : {trace : List Event} → MayEnd program main stopped trace → EndsAs trapping
+    -- `main` returns: the entry asks the host to exit (`Whole.exiting`) with `main`'s word.
+    exits : {value : Value} {trace : List Event} {word fuel : ℕ} {s : WS.State}
+        → MayEnd program main (returned value) trace
+        → ByteOf value word
+        → EndsAs (run h m fuel s (i64_of word ∷ exit_name ∷ []) W.exiting)
+
+  -- MIR's call of `main`, as `Whole` has it.
+  abbrev Mir : ℕ → Now → End Value → Type 0
+  Mir depth =
+      answers_at (record { target = x86_64; system_calls = program.system_calls }) (enter program) (suc depth)
+        (R.now_of (T.launch source layout m is_module h stops is_for_x86).memory []) main
+
+  abbrev Gives : Now → Value → ℕ → Type 0
+  Gives later value word =
+      W.Gives source layout m is_module h stops setting refl refl is_for_x86 refl
+        (T.tree source layout m is_module h stops is_for_x86) (T.end source layout m is_module h stops is_for_x86)
+        (T.is_laid source layout m is_module h stops is_for_x86) (T.launch source layout m is_module h stops is_for_x86)
+        (T.main source layout m is_module h stops is_for_x86) (T.is_main source layout m is_module h stops is_for_x86)
+        (T.result source layout m is_module h stops is_for_x86) (T.result_ok source layout m is_module h stops is_for_x86)
+        later value word
+
+  -- How MIR's call ends on the machine.
+  solo : (depth : ℕ) {later : Now} {end : End Value} → Mir depth later end
+      → MachineEnds program main end later
+  solo depth reached =
+      let launch = T.launch source layout m is_module h stops is_for_x86 in
+      solo_ends_on program x86_64 is_for_x86 launch.placement launch.is_first depth main reached
+
+  byte_of : {later : Now} {value : Value} {word : ℕ} → Gives later value word → ByteOf value word
+  byte_of {later} {value} {word} gives code small is_code =
+      let holds = gives refl in
+      exit_code program.declarations
+        (Describes image (places_in (T.tree source layout m is_module h stops is_for_x86))) later.memory code word small
+        (subst (λ v. HoldsIn setting image (places_in (T.tree source layout m is_module h stops is_for_x86))
+            later.memory v (word_bytes word)) is_code holds)
+
+  ends_as : (depth : ℕ) {o : I.Outcome} → W.ProgramEnds h m (Mir depth) Gives o → EndsAs o
+  ends_as _ W.ProgramEnds.runs_out = runs_out
+  ends_as depth (W.ProgramEnds.may_fault it) = let (trace, ends) = solo depth it in faults trace ends
+  ends_as depth (W.ProgramEnds.traps it) = aborts (solo depth it)
+  ends_as depth (W.ProgramEnds.calls_exit it) = calls_exit (solo depth it)
+  ends_as depth (W.ProgramEnds.exits {later = later} it gives _) =
+      exits (solo depth it) (byte_of {later = later} gives)
+
+  -- Every run of the entry ends as the machine may, or runs out of fuel.
+  pub wasm_ends : HostContract h setting → (fuel : ℕ) → EndsAs (runs fuel)
+  wasm_ends contract fuel =
+      ends_as fuel (T.program_runs source layout m is_module h stops is_for_x86 contract fuel)
+
+  -- ---- What a run shows
+
+  -- How a run that ends looks from outside: a status, and the requests and replies of MIR's trace
+  -- (to the exit, for an exit through a system call), as `RattleBehavior.Behavior.Shows` has them.
+  pub data WasmShows : I.Outcome → Status → List Event → Type 0 where
+    aborts : {kind : AbortKind} {trace : List Event} → MayEnd program main (aborted kind) trace
+        → WasmShows trapping (status_for kind) (calls_in trace)
+    calls_exit : {earlier : List Event} {thread : ℕ} {last : SystemRequest} {code : ℕ}
+        → last.arguments ≡ [ code ]
+        → MayEnd program main stopped (earlier ++ [ requested thread last ])
+        → WasmShows trapping (exited (code % 256)) (calls_in earlier)
+    exits : {code : ℕ} {trace : List Event} {word fuel : ℕ} {s : WS.State}
+        → code < 256
+        → word % 256 ≡ code
+        → MayEnd program main (returned (int u8 (pos code))) trace
+        → WasmShows (run h m fuel s (i64_of word ∷ exit_name ∷ []) W.exiting) (exited code) (calls_in trace)
+
+  -- What it shows is what the machine's run shows (`Behavior.Shows`).
+  pub shows_mir : {o : I.Outcome} {status : Status} {shown : List Event} → WasmShows o status shown
+      → (outcome : Outcome) × (trace : List Event) × MayEnd program main outcome trace
+        × B.Shows (halted outcome trace) status shown
+  shows_mir (aborts {kind} {trace} ends) = (aborted kind, trace, ends, has_aborted)
+  shows_mir (calls_exit {earlier} {thread} {last} has_code ends) =
+      (stopped, earlier ++ [ requested thread last ], ends, has_exited earlier thread last has_code)
+  shows_mir (exits {code} {trace} _ _ ends) = (returned (int u8 (pos code)), trace, ends, has_returned)
+
+  mod _ {κ μ} {claim : Claim {κ, μ}} (correct : IsCorrect program source.main claim) where
+    -- A run that ends shows a status and a trace as the machine's run does; none faults.
+    pub is_safe : {o : I.Outcome} → EndsAs o
+        → (o ≡ out_of_fuel)
+          ⊎ ∥ ((status : Status) × (shown : List Event) × WasmShows o status shown) ∥₁
+    is_safe runs_out = inl refl
+    is_safe (faults trace ends) =
+        absurd (∥∥₁_elim (correct.ends_well faulted trace ends) ⊥_prop λ never. never.lower)
+    is_safe (aborts {kind} {trace} ends) = inr ∣ (status_for kind, calls_in trace, aborts ends) ∣₁
+    is_safe (calls_exit {trace} ends) =
+        inr (∥∥₁_map (correct.ends_well stopped trace ends) λ (earlier, last, code, same, exit, _).
+          let is_trace : earlier ++ [ requested exit.thread exit.request ] ≡ trace =
+            ap (λ l. earlier ++ [ l ]) exit.is_it ∙ same in
+          (exited (code % 256), calls_in earlier,
+            calls_exit exit.arguments (subst (MayEnd program main stopped) (sym is_trace) ends)))
+    is_safe (exits {value} {trace} ends byte) =
+        inr (∥∥₁_map (correct.ends_well (returned value) trace ends) λ (code, small, is_value, _).
+          (exited code, calls_in trace,
+            exits small (byte code small (sym is_value))
+              (subst (λ v. MayEnd program main (returned v) trace) (sym is_value) ends)))
+
+    -- Every run of the entry.
+    pub wasm_is_safe : HostContract h setting → (fuel : ℕ)
+        → (runs fuel ≡ out_of_fuel)
+          ⊎ ∥ ((status : Status) × (shown : List Event) × WasmShows (runs fuel) status shown) ∥₁
+    wasm_is_safe contract fuel = is_safe (wasm_ends contract fuel)
