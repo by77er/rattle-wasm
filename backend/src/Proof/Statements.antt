@@ -84,7 +84,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (scope : 
       let did = does st.bytes st.well_formed.has_bytes owed.can_run s st.shows st.room vs in
       elim (did.leads.goes rest fuel) [
         | inl ran_out ↦ spent ran_out
-        | inr (more, is) ↦
+        | inr (more, _, is) ↦
             goes_on {fuel = more} (returns h wasm target Fits Gives (normally changed))
               (record {
                 bytes = after (the_frame this) c st.bytes;
@@ -144,7 +144,7 @@ mod _ (h : Host) (wasm : Module) (target : Target) (this : Activation) (scope : 
         (sym same)
         (elim (tested.goes (W.if W.plain no yes ⨾ rest) fuel) [
           | inl ran_out ↦ spent ran_out
-          | inr (more, is) ↦
+          | inr (more, _, is) ↦
               subst (Then labels before (cond b t_yes t_no) vs rest) (sym is)
                 (choose_here h wasm target Fits Gives {labels = labels} c no yes (picked b) rest more vs)
         ])

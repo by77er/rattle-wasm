@@ -752,7 +752,7 @@ mod _ (h : Host) (m : Module) (base : Declarations) (environment : Environment) 
   through {labels} {before} {tree} {vs'} {rest} code more fuel s after vs left is next =
       elim (straight h m more after left code fuel s vs is) [
         | inl ended ↦ spent ended
-        | inr (fuel', same) ↦ subst (After labels before tree vs' rest) (sym same) (next fuel')
+        | inr (fuel', _, same) ↦ subst (After labels before tree vs' rest) (sym same) (next fuel')
       ]
 
   execute-then : (a b : Code) (s s' : State) (vs vs' : Stack)

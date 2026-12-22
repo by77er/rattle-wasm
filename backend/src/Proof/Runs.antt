@@ -2,7 +2,7 @@
 -- matter here: each fact holds unless the fuel runs out first, which an engine may also do at any
 -- call, and which the model counts as running out of stack.
 
-from Prim.Native.Nat use suc, zero, ℕ
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
 from Wasm.Interpreter use
     Host, Outcome, after_label, branching, compute, finished, out_of_fuel, perform, returning, run, stuck,
     trapping
@@ -10,7 +10,7 @@ from Wasm.Step use Stack, State, split
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, FunctionType, Instr, Module, ValueTy, done, i32_of, ◌then◌, ◌⨾◌
 from WasmCompiler.Correct use then-done, then-then
-from WasmCompiler.Straight use Goes, execute, straight
+from WasmCompiler.Straight use Goes, execute, goes_within, straight
 from native.Bool use eqb
 from native.List use length
 from std.Bool use cond, false, true
@@ -27,10 +27,10 @@ mod _ (h : Host) (m : Module) where
   -- From `s` and `vs`, the code ends in `s'` and `vs'`, whatever comes after it.
   -- A record, so that the checker sees the code and the states without unfolding anything.
   pub record Leads (s : State) (vs : Stack) (code : Code) (s' : State) (vs' : Stack) : Type 0 where
-    pub goes : (rest : Code) (fuel : ℕ) → Goes h m (run h m fuel s vs (code then rest)) s' vs' rest
+    pub goes : (rest : Code) (fuel : ℕ) → Goes h m fuel (run h m fuel s vs (code then rest)) s' vs' rest
 
   pub leads_done : {s : State} {vs : Stack} → Leads s vs done s vs
-  leads_done {s} {vs} = record { goes = λ rest fuel. inr (fuel, refl) }
+  leads_done {s} {vs} = record { goes = λ rest fuel. inr (fuel, omega, refl) }
 
   pub leads_straight : {s s' : State} {vs vs' : Stack} (code : Code)
       → execute code s vs ≡ some (s', vs')
@@ -44,14 +44,16 @@ mod _ (h : Host) (m : Module) where
       → Leads s vs (a then b) s₂ vs₂
   leads_then {s} {s₁} {s₂} {vs} {vs₁} {vs₂} {a} {b} first second = record { goes = joined }
     where
-      go : (rest : Code) {o : Outcome} → Goes h m o s₁ vs₁ (b then rest) → Goes h m o s₂ vs₂ rest
-      go rest (inl spent) = inl spent
-      go rest (inr (more, is)) = subst (λ o. Goes h m o s₂ vs₂ rest) (sym is) (second.goes rest more)
+      go : (rest : Code) (fuel : ℕ) {o : Outcome} → Goes h m fuel o s₁ vs₁ (b then rest)
+          → Goes h m fuel o s₂ vs₂ rest
+      go rest fuel (inl spent) = inl spent
+      go rest fuel (inr (more, within, is)) =
+          subst (λ o. Goes h m fuel o s₂ vs₂ rest) (sym is) (goes_within within (second.goes rest more))
 
-      joined : (rest : Code) (fuel : ℕ) → Goes h m (run h m fuel s vs ((a then b) then rest)) s₂ vs₂ rest
+      joined : (rest : Code) (fuel : ℕ) → Goes h m fuel (run h m fuel s vs ((a then b) then rest)) s₂ vs₂ rest
       joined rest fuel =
-          subst (λ code. Goes h m (run h m fuel s vs code) s₂ vs₂ rest) (sym (then-then a b rest))
-            (go rest (first.goes (b then rest) fuel))
+          subst (λ code. Goes h m fuel (run h m fuel s vs code) s₂ vs₂ rest) (sym (then-then a b rest))
+            (go rest fuel (first.goes (b then rest) fuel))
 
   -- The same code, from equal states.
   pub leads_as : {s s' t' : State} {vs vs' ws' : Stack} {code : Code}
@@ -129,32 +131,32 @@ mod _ (h : Host) (m : Module) where
   unfolding run
   ends_so {s} {s'} {inner} {body} it fuel = by_goes (it.goes done fuel)
     where
-      by_goes : Goes h m (run h m fuel s [] (body then done)) s' inner done
+      by_goes : Goes h m fuel (run h m fuel s [] (body then done)) s' inner done
           → (run h m fuel s [] body ≡ out_of_fuel) ⊎ (run h m fuel s [] body ≡ finished s' inner)
       by_goes (inl spent) = inl (ap (run h m fuel s []) (sym (then-done body)) ∙ spent)
-      by_goes (inr (zero, is)) = inl (ap (run h m fuel s []) (sym (then-done body)) ∙ is)
-      by_goes (inr (suc _, is)) = inr (ap (run h m fuel s []) (sym (then-done body)) ∙ is)
+      by_goes (inr (zero, _, is)) = inl (ap (run h m fuel s []) (sym (then-done body)) ∙ is)
+      by_goes (inr (suc _, _, is)) = inr (ap (run h m fuel s []) (sym (then-done body)) ∙ is)
 
   block_goes : {s s' : State} {vs inner : Stack} {results : List ValueTy} {body : Code}
       → Leads s [] body s' inner
       → (rest : Code) (fuel : ℕ)
-      → Goes h m (run h m fuel s vs ((W.block (giving results) body ⨾ done) then rest)) s' (inner ++ vs) rest
+      → Goes h m fuel (run h m fuel s vs ((W.block (giving results) body ⨾ done) then rest)) s' (inner ++ vs) rest
   unfolding run perform after_label
   block_goes {s} {s'} {vs} {inner} {results} {body} it rest zero = inl refl
   block_goes {s} {s'} {vs} {inner} {results} {body} it rest (suc zero) = inl refl
   block_goes {s} {s'} {vs} {inner} {results} {body} it rest (suc (suc fuel)) =
-      subst (λ o. Goes h m o s' (inner ++ vs) rest)
+      subst (λ o. Goes h m (suc (suc fuel)) o s' (inner ++ vs) rest)
         (sym (begins (suc fuel) s vs (W.block (giving results) body) rest
           ∙ ap (after_it (suc fuel) rest) (block_performs fuel s vs results body)))
         (by_end (ends_so it fuel))
     where
       by_end : (run h m fuel s [] body ≡ out_of_fuel) ⊎ (run h m fuel s [] body ≡ finished s' inner)
-          → Goes h m (after_it (suc fuel) rest (label_end results vs (run h m fuel s [] body)))
+          → Goes h m (suc (suc fuel)) (after_it (suc fuel) rest (label_end results vs (run h m fuel s [] body)))
               s' (inner ++ vs) rest
       by_end (inl spent) =
           inl (ap (λ o. after_it (suc fuel) rest (label_end results vs o)) spent)
       by_end (inr ends) =
-          inr (suc fuel, ap (λ o. after_it (suc fuel) rest (label_end results vs o)) ends)
+          inr (suc fuel, omega, ap (λ o. after_it (suc fuel) rest (label_end results vs o)) ends)
 
   -- A block whose body leads from an empty stack to `inner` puts `inner` above what it found.
   pub leads_block : {s s' : State} {vs inner : Stack} {results : List ValueTy} {body : Code}
@@ -166,13 +168,13 @@ mod _ (h : Host) (m : Module) where
   if_goes : {s s' : State} {vs inner : Stack} {c : ℕ} {results : List ValueTy} {yes no : Code}
       → Leads s [] (cond (eqb c 0) no yes) s' inner
       → (rest : Code) (fuel : ℕ)
-      → Goes h m (run h m fuel s (i32_of c ∷ vs) ((W.if (giving results) yes no ⨾ done) then rest)) s' (inner ++ vs) rest
+      → Goes h m fuel (run h m fuel s (i32_of c ∷ vs) ((W.if (giving results) yes no ⨾ done) then rest)) s' (inner ++ vs) rest
   unfolding run perform after_label
   if_goes _ rest zero = inl refl
   if_goes _ rest (suc zero) = inl refl
   if_goes _ rest (suc (suc zero)) = inl refl
   if_goes {s} {s'} {vs} {inner} {c} {results} {yes} {no} it rest (suc (suc (suc fuel))) =
-      subst (λ o. Goes h m o s' (inner ++ vs) rest)
+      subst (λ o. Goes h m (suc (suc (suc fuel))) o s' (inner ++ vs) rest)
         (sym (begins (suc (suc fuel)) s (i32_of c ∷ vs) (W.if (giving results) yes no) rest
           ∙ ap (after_it (suc (suc fuel)) rest) (if_performs fuel s vs c results yes no)))
         (by_end (ends_so it fuel))
@@ -181,12 +183,12 @@ mod _ (h : Host) (m : Module) where
       body = cond (eqb c 0) no yes
 
       by_end : (run h m fuel s [] body ≡ out_of_fuel) ⊎ (run h m fuel s [] body ≡ finished s' inner)
-          → Goes h m (after_it (suc (suc fuel)) rest (label_end results vs (run h m fuel s [] body)))
+          → Goes h m (suc (suc (suc fuel))) (after_it (suc (suc fuel)) rest (label_end results vs (run h m fuel s [] body)))
               s' (inner ++ vs) rest
       by_end (inl spent) =
           inl (ap (λ o. after_it (suc (suc fuel)) rest (label_end results vs o)) spent)
       by_end (inr ends) =
-          inr (suc (suc fuel), ap (λ o. after_it (suc (suc fuel)) rest (label_end results vs o)) ends)
+          inr (suc (suc fuel), omega, ap (λ o. after_it (suc (suc fuel)) rest (label_end results vs o)) ends)
 
   -- An `if` runs the arm that its test picks, as a block.
   pub leads_if : {s s' : State} {vs inner : Stack} {c : ℕ} {results : List ValueTy} {yes no : Code}
@@ -234,10 +236,10 @@ mod _ (h : Host) (m : Module) where
   unfolding compute perform run
   leads_br_if {s} {vs} {c} depth kept = record { goes = by_fuel }
     where
-      by_fuel : (rest : Code) (fuel : ℕ) → Goes h m (run h m fuel s (i32_of c ∷ vs) (W.br_if depth ⨾ rest)) s vs rest
+      by_fuel : (rest : Code) (fuel : ℕ) → Goes h m fuel (run h m fuel s (i32_of c ∷ vs) (W.br_if depth ⨾ rest)) s vs rest
       by_fuel rest zero = inl refl
       by_fuel rest (suc zero) = inl refl
-      by_fuel rest (suc (suc fuel)) = inr (suc fuel, rw kept refl)
+      by_fuel rest (suc (suc fuel)) = inr (suc fuel, omega, rw kept refl)
 
   pub exits_after : {s s₁ s' : State} {vs vs₁ vs' : Stack} {a b : Code} {depth : ℕ}
       → Leads s vs a s₁ vs₁
@@ -245,10 +247,10 @@ mod _ (h : Host) (m : Module) where
       → Exits s vs (a then b) depth s' vs'
   exits_after {s} {s₁} {s'} {vs} {vs₁} {vs'} {a} {b} {depth} first second = record { goes = joined }
     where
-      go : (rest : Code) (o : Outcome) → Goes h m o s₁ vs₁ (b then rest)
+      go : (rest : Code) (fuel : ℕ) (o : Outcome) → Goes h m fuel o s₁ vs₁ (b then rest)
           → (o ≡ out_of_fuel) ⊎ (o ≡ branching depth s' vs')
-      go rest o (inl spent) = inl spent
-      go rest o (inr (more, is)) = by_end (second.goes rest more)
+      go rest fuel o (inl spent) = inl spent
+      go rest fuel o (inr (more, _, is)) = by_end (second.goes rest more)
         where
           by_end : (run h m more s₁ vs₁ (b then rest) ≡ out_of_fuel)
                 ⊎ (run h m more s₁ vs₁ (b then rest) ≡ branching depth s' vs')
@@ -262,7 +264,7 @@ mod _ (h : Host) (m : Module) where
       joined rest fuel =
           subst (λ code. (run h m fuel s vs code ≡ out_of_fuel) ⊎ (run h m fuel s vs code ≡ branching depth s' vs'))
             (sym (then-then a b rest))
-            (go rest _ (first.goes (b then rest) fuel))
+            (go rest fuel _ (first.goes (b then rest) fuel))
 
   pub exits_before : {s s' : State} {vs vs' : Stack} {a b : Code} {depth : ℕ}
       → Exits s vs a depth s' vs' → Exits s vs (a then b) depth s' vs'
@@ -360,18 +362,18 @@ mod _ (h : Host) (m : Module) where
             by_end (inr is) = inr (rw is refl)
 
         by_fuel : (rest : Code) (fuel : ℕ)
-            → Goes h m (run h m fuel s vs (W.block W.plain (W.loop W.plain body ⨾ done) ⨾ rest)) s' vs rest
+            → Goes h m fuel (run h m fuel s vs (W.block W.plain (W.loop W.plain body ⨾ done) ⨾ rest)) s' vs rest
         by_fuel rest zero = inl refl
         by_fuel rest (suc zero) = inl refl
         by_fuel rest (suc (suc fuel)) =
-            subst (λ o. Goes h m o s' vs rest)
+            subst (λ o. Goes h m (suc (suc fuel)) o s' vs rest)
               (sym (begins (suc fuel) s vs (W.block W.plain (W.loop W.plain body ⨾ done)) rest
                 ∙ ap (after_it (suc fuel) rest) (block_performs fuel s vs [] (W.loop W.plain body ⨾ done))))
               (by_end (inner fuel))
           where
             by_end : (run h m fuel s [] (W.loop W.plain body ⨾ done) ≡ out_of_fuel)
                   ⊎ (run h m fuel s [] (W.loop W.plain body ⨾ done) ≡ branching 0 s' [])
-                → Goes h m (after_it (suc fuel) rest (label_end [] vs (run h m fuel s [] (W.loop W.plain body ⨾ done))))
+                → Goes h m (suc (suc fuel)) (after_it (suc fuel) rest (label_end [] vs (run h m fuel s [] (W.loop W.plain body ⨾ done))))
                     s' vs rest
             by_end (inl spent) = inl (rw spent refl)
-            by_end (inr is) = inr (suc fuel, rw is refl)
+            by_end (inr is) = inr (suc fuel, omega, rw is refl)

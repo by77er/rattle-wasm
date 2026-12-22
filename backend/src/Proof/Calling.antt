@@ -44,15 +44,15 @@ mod _ (h : Host) (m : Module) where
       performs fuel = rw (is_own, is_split) refl
 
       ends : (fuel : ℕ) (rest : Code)
-          → Goes h m (after_it h m (suc fuel) rest (perform h m (suc fuel) s (args ++ vs) (W.call x)))
+          → Goes h m (suc (suc fuel)) (after_it h m (suc fuel) rest (perform h m (suc fuel) s (args ++ vs) (W.call x)))
               (record s { store = store }) (results ++ vs) rest
       ends fuel rest = rw (performs fuel) (elim (body.goes fuel) [
         | inl ran_out ↦ inl (rw ran_out refl)
-        | inr ending ↦ inr (suc fuel, rw (ending s vs) refl)
+        | inr ending ↦ inr (suc fuel, omega, rw (ending s vs) refl)
       ])
 
       goes : (rest : Code) (fuel : ℕ)
-          → Goes h m (run h m fuel s (args ++ vs) ((W.call x ⨾ done) then rest))
+          → Goes h m fuel (run h m fuel s (args ++ vs) ((W.call x ⨾ done) then rest))
               (record s { store = store }) (results ++ vs) rest
       goes rest zero = inl refl
       goes rest (suc zero) = inl refl
