@@ -26,6 +26,12 @@ from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Wasm.Interpreter use Host, Outcome, after_host, finished, out_of_fuel, perform, run
+from Wasm.Step use Stack, State, answered, is_reply, split
+use Wasm.Syntax as W
+from Wasm.Syntax use Code, FunctionType, Module, done, function_in, host, i64_of, ◌then◌, ◌⨾◌
+from WasmBackend.Proof.Runs use Leads, begins, leads_then, leads_as
+from WasmCompiler.Straight use Goes
 from RattleLanguage.Options use is_some
 from RattleLanguage.Value use ptr
 from Rattle.x64_refinement.specs.Convention use word_bytes
@@ -745,3 +751,32 @@ mod _ (this : Activation) {memory : Memory} {bytes : ℕ → ℕ} {store : Store
       holds_of_represents this.setting.program.declarations this.is_for_x86 (Described this) later moved
         (ptr (pointer_into (length memory) moved))
         (omega only (fresh.inside, fresh.small), refl, rw (nb_later) nb_real)
+
+-- ---- The host's call
+
+mod _ (h : Host) (m : Module) where
+  -- A call to an import that replies leads where the reply says.
+  pub leads_host : {s : State} {vs args results : Stack} {x : ℕ} {type : FunctionType}
+      {received : WM.Memory}
+      → function_in m x ≡ some (host type)
+      → split (length type.parameters) (args ++ vs) ≡ some (args, vs)
+      → h s.store.history x args s.store.memory ≡ some (record { results = results; received = received })
+      → is_reply m type s.store.memory results received ≡ true
+      → Leads h m s (args ++ vs) (W.call x ⨾ done) (answered s x args results received) (results ++ vs)
+  unfolding run perform after_host
+  leads_host {s} {vs} {args} {results} {x} {type} {received} is_host is_split replied is_ok =
+      record { goes = goes }
+    where
+      performs : (fuel : ℕ)
+          → perform h m (suc fuel) s (args ++ vs) (W.call x)
+            ≡ finished (answered s x args results received) (results ++ vs)
+      performs fuel = rw (is_host, is_split, replied, is_ok) refl
+
+      goes : (rest : Code) (fuel : ℕ)
+          → Goes h m fuel (run h m fuel s (args ++ vs) ((W.call x ⨾ done) then rest))
+              (answered s x args results received) (results ++ vs) rest
+      goes rest zero = inl refl
+      goes rest (suc zero) = inl refl
+      goes rest (suc (suc fuel)) =
+          rw (begins h m (suc fuel) s (args ++ vs) (W.call x) rest, performs fuel)
+            (inr (suc fuel, omega, refl))
