@@ -374,13 +374,14 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
               (record { inner = code; is_inner = is_code; same_code = refl; checks = refl })
 
     -- The homes that compiling picks are apart, in the frame, and in the function's locals.
-    pub promoted_ok : (plan : RattleMini.Frames.Plan) (count n : ℕ)
-        → (valid (B.promoted_for plan count n) && inside_homes plan.homes_end (B.promoted_for plan count n)
-            && indexed_below (first_temporary count + length (B.promoted_for plan count n)) (B.promoted_for plan count n))
+    pub promoted_ok : (plan : RattleMini.Frames.Plan) (count n : ℕ) (hot : Bool)
+        → (valid (B.promoted_for plan count n hot) && inside_homes plan.homes_end (B.promoted_for plan count n hot)
+            && indexed_below (first_temporary count + length (B.promoted_for plan count n hot))
+              (B.promoted_for plan count n hot))
           ≡ true
     unfolding valid inside_homes indexed_below
-    promoted_ok plan count n =
-        let found = B.candidates plan.home (first_temporary count) 0 n in
+    promoted_ok plan count n hot =
+        let found = cond hot [] (B.candidates plan.home (first_temporary count) 0 n []) in
         by_test (valid found && inside_homes plan.homes_end found && indexed_below (first_temporary count + length found) found)
           (λ yes. rw yes yes)
           λ no. rw no refl
@@ -399,7 +400,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
         let is_fw = some-injective _ _ r6 in
         let facts =
           chosen_facts context plan (first_temporary (length mf.parameters)) result mf.body _ chosen
-            (promoted_ok plan (length mf.parameters) (length (local_types mf))) is_chosen in
+            (promoted_ok plan (length mf.parameters) (length (local_types mf)) (B.is_hot mf.body)) is_chosen in
         record {
           result = result;
           has_result = has_result;
