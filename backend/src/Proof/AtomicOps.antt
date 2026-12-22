@@ -38,7 +38,18 @@ from Rattle.x64_refinement.specs.Convention use Holds, word_bytes
 from Rattle.x64_refinement.specs.Internal.Value.Words use IsWordSized, Represents
 from Rattle.x64_refinement.specs.Lemmas.Values use holds_of_represents, word_bytes-stored
 from RattleIntegers.Integer use modulo, pos
-from RattleMini.Numbers use Number
+from RattleIntegers.Proofs.Modulo use modulo-lt
+from RattleMini.Numbers use Number, of_word
+use RattleMini.Words as Words
+from RattleMiniProof.Machine.Meaning use CanApply, CanCompute, apply, value
+from RattleMiniProof.Control.Atomics.Spelling use IsTotal, fetched_holds
+from RattleDenotation.Intrinsics use fetched
+from RattleDenotation.Context use as_usize, usize_value
+from RattleLanguage.Operators use binary_value
+from RattleLanguage.Syntax use BinaryOp, add, can_fetch, sub, wrapping
+from RattleLanguage.Target use unsigned_word
+from RattleLanguage.Value use eqb_IntTy
+from Rattle.x64_refinement.specs.Lemmas.Values use cond_found
 from RattleMini.Objects use store_integer
 from RattleMini.Statements.Calls use is_word
 from RattleMini.Words use store
@@ -107,7 +118,7 @@ from RattleLanguage.Options use only_if
 from Rattle.x64_refinement.specs.Lemmas.Values use holds_unit
 from RattleDenotation.Context use has_type
 from RattleDenotation.Expressions use update
-from RattleLanguage.Value use unit
+from RattleLanguage.Value use byte, no_provenance, uninit, unit
 from native.List use get_elem?
 use RattleMini.Operands as Operands
 from RattleMiniProof.Control.Atomics.Spelling use Spells
@@ -787,6 +798,102 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap} {byt
         well_formed = then.well_formed;
       })
 
+-- ## Adding and subtracting
+
+-- The two operators that the backend fetches with, and the word operator for each.
+abbrev Fetches : BinaryOp → Words.Binary → Type 0
+Fetches (add wrapping) Words.add = Unit
+Fetches (sub wrapping) Words.subtract = Unit
+Fetches _ _ = ⊥
+
+fetch_can : (op : BinaryOp) (bop : Words.Binary) → Fetches op bop → can_fetch op ≡ true
+fetch_can (add wrapping) Words.add _ = refl
+fetch_can (sub wrapping) Words.subtract _ = refl
+fetch_can _ _ never = absurd never
+
+fetch_applies : (op : BinaryOp) (bop : Words.Binary) (b : ℕ) → Fetches op bop → CanApply bop b
+fetch_applies (add wrapping) Words.add _ _ = tt
+fetch_applies (sub wrapping) Words.subtract _ _ = tt
+fetch_applies _ _ _ never = absurd never
+
+fetch_totals : (op : BinaryOp) (bop : Words.Binary) (x y : ℕ) → Fetches op bop → y < 2 ^ 64
+    → IsTotal op x y (apply bop x y)
+fetch_totals (add wrapping) Words.add x y _ _ = omega
+fetch_totals (sub wrapping) Words.subtract x y _ is_small = omega only is_small
+fetch_totals _ _ _ _ never _ = absurd never
+
+-- An operand that MIR adds to a small value is small.
+fetched_int : (ty other : IntTy) (b : ℤ) → is_word (scalar (Syn.int ty)) ≡ true
+    → eqb_IntTy ty other ≡ true → IsSmall (int other b)
+fetched_int ty other _ small same =
+    subst (λ o. is_word (scalar (Syn.int o)) ≡ true) (eq_of_eqb_IntTy ty other same) small
+
+fetched_small : (context : Context) (is_for_x86 : context.declarations.target ≡ x86_64)
+    (op : BinaryOp) (bop : Words.Binary) (old v new : Value)
+    → Fetches op bop → IsSmall old → fetched context op old v ≡ some new → IsSmall v
+fetched_small _ _ _ _ _ (bool _) _ _ _ _ = tt
+fetched_small _ _ _ _ _ (ptr _) _ _ _ _ = tt
+fetched_small _ _ (add wrapping) Words.add (int ty _) (int other b) _ _ small found =
+    fetched_int ty other b small (cond_found (eqb_IntTy ty other) _ found).0
+fetched_small _ _ (sub wrapping) Words.subtract (int ty _) (int other b) _ _ small found =
+    fetched_int ty other b small (cond_found (eqb_IntTy ty other) _ found).0
+fetched_small context is_for_x86 (add wrapping) Words.add (ptr pointer) (int other b) _ _ _ found =
+    let (_, has, _) = bind_found (bind (binary_value (add wrapping)
+        (usize_value context pointer.address) (int other b)) (as_usize context)) _ found in
+    let (_, has_n, _) = bind_found (binary_value (add wrapping)
+        (usize_value context pointer.address) (int other b)) _ has in
+    fetched_int u64 other b refl
+      (rw is_for_x86 at (cond_found (eqb_IntTy (unsigned_word context.declarations.target) other) _
+        has_n).0)
+fetched_small context is_for_x86 (sub wrapping) Words.subtract (ptr pointer) (int other b) _ _ _ found =
+    let (_, has, _) = bind_found (bind (binary_value (sub wrapping)
+        (usize_value context pointer.address) (int other b)) (as_usize context)) _ found in
+    let (_, has_n, _) = bind_found (binary_value (sub wrapping)
+        (usize_value context pointer.address) (int other b)) _ has in
+    fetched_int u64 other b refl
+      (rw is_for_x86 at (cond_found (eqb_IntTy (unsigned_word context.declarations.target) other) _
+        has_n).0)
+fetched_small _ _ (add wrapping) Words.add (int _ _) _ _ _ _ found = absurd (cc only found)
+fetched_small _ _ (sub wrapping) Words.subtract (int _ _) _ _ _ _ found = absurd (cc only found)
+fetched_small _ _ (add wrapping) Words.add (ptr _) _ _ _ _ found = absurd (cc only found)
+fetched_small _ _ (sub wrapping) Words.subtract (ptr _) _ _ _ _ found = absurd (cc only found)
+fetched_small _ _ (add wrapping) Words.add (bool _) _ _ _ _ found = absurd (cc only found)
+fetched_small _ _ (sub wrapping) Words.subtract (bool _) _ _ _ _ found = absurd (cc only found)
+fetched_small _ _ (add wrapping) Words.add _ _ _ _ never _ = absurd never
+fetched_small _ _ (sub wrapping) Words.subtract _ _ _ _ never _ = absurd never
+fetched_small _ _ _ _ _ _ _ never _ _ = absurd never
+
+-- What `fetch` stores: the sum, or nothing if the old bytes are no value.
+abbrev change_of : Context → Layout → BinaryOp → Value → Bytes → Option Bytes
+change_of context layout op v old =
+    bind (bind (layout.decode old) λ it. fetched context op it v) (layout.encode 0)
+
+abbrev or_uninit : Option Bytes → Bytes
+or_uninit r = elim r [ some new ↦ new | none ↦ λ _. uninit ]
+
+mod _ {this : Activation} {h : Heap} (ty : Ty) (own : IntTy) (layout : Layout)
+    (plain : Plain this.context ty own layout) (op : BinaryOp) (v old_v : Value) (old : Bytes)
+    (x y total : ℕ)
+    (is_total : IsTotal op x y total) (is_low : x < 2 ^ 64) (small : IsSmall old_v)
+    (decodes : layout.decode old ≡ some old_v)
+    (has_old : Holds this.context.declarations (encoding_in this h.memory) old_v (word_bytes x))
+    (has_v : Holds this.context.declarations (encoding_in this h.memory) v (word_bytes y)) where
+  pub spells_change : (r : Option Bytes)
+      → change_of this.context layout op v old ≡ r
+      → Spells (encoding_in this h.memory) (byte_count plain.w) (or_uninit r) total
+  spells_change none _ = λ _ _. tt
+  spells_change (some new) found =
+      let (new_v, has_new, encodes_new) =
+        bind_found (bind (layout.decode old) λ it. fetched this.context op it v) _ found in
+      let (old_v', decodes', fetches) =
+        bind_found (layout.decode old) _ has_new in
+      let same : old_v' ≡ old_v = some-injective _ _ (sym decodes' ∙ decodes) in
+      encodes (on_x86 this) (Described this) h.memory plain.facts total new_v new
+        (fetched_holds this.context (on_x86 this) (Described this) h.memory x y total op old_v v
+          new_v is_total is_low small has_old has_v
+          (subst (λ o. fetched this.context op o v ≡ some new_v) same fetches))
+        encodes_new
+
 -- ## Each atomic
 
 mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t : ℕ) where
@@ -1012,3 +1119,163 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
               apart_p apart_n Goal locals h bytes rest now
               (subst (λ c. Then Goal h bytes c rest) (sym (some-injective _ _ is_command)) next)
               values (are_read (Meaning.read this.context locals) [ p, n ] values found_values))
+
+  -- The word the command stores, from the old value in the target's home.
+  abbrev Sum : Words.Binary → Number → Number → Number
+  Sum bop cur number = of_word (Words.binary bop cur.low number.low)
+
+  fetch_values : (to : Local) (op : BinaryOp) (bop : Words.Binary) (order : Ordering) (ty : Ty)
+      (p n : Operand) (own : IntTy) (address : Word) (number cur : Number) (home : Home)
+      (first : Command)
+      → Fetches op bop
+      → bind (concrete this.context ty) as_integer ≡ some own
+      → read_word this.context this.plan this.places p ≡ some address
+      → Operands.read this.context this.plan this.places n ≡ some number
+      → Operands.read this.context this.plan this.places (Syn.copy to) ≡ some cur
+      → this.plan.home to ≡ some home
+      → set (object_of home) (load_integer own address) ≡ some first
+      → is_local to p ≡ false
+      → is_local to n ≡ false
+      → (Goal : Memory → Computation → Type 0) (locals : Locals) (h : Heap) (bytes : ℕ → ℕ)
+        (rest : Flow → Computation)
+      → Poised this scope locals h bytes
+      → Then Goal h bytes (first ⨾ store_integer own address (Sum bop cur number)) rest
+      → (values : List Value)
+      → AreRead (Meaning.read this.context locals) [ p, n ] values
+      → At target Goal h.memory
+          (run_action (intrinsic_action this.context (fetch op order ty) values)
+            >>= Next locals to rest)
+  unfolding CanCompute value
+  fetch_values to op bop order ty p n own address number cur home first fetches is_own is_word
+        is_number is_cur is_home sets apart_p apart_n Goal locals h bytes rest now next
+        [ ptr pointer, v ] are =
+      if_found target (Next locals to rest) (atomic_layout this.context ty) _ λ layout has_layout.
+        let plain = plain_found this.context (on_x86 this) ty layout own has_layout is_own in
+        if_found target (Next locals to rest)
+          (cond (can_fetch op)
+            (change_of this.context layout op v λ _. byte 0 no_provenance) none) _
+          λ zero_bytes zero_found.
+            let (_, zero_change, _) =
+              bind_found (bind (layout.decode λ _. byte 0 no_provenance)
+                  λ it. fetched this.context op it v) _
+                (subst (λ b. cond b (change_of this.context layout op v λ _. byte 0 no_provenance)
+                    none ≡ some zero_bytes)
+                  (fetch_can op bop fetches) zero_found) in
+            let (zero_v, zero_decodes, zero_fetches) =
+              bind_found (layout.decode λ _. byte 0 no_provenance) _ zero_change in
+            let small_v =
+              fetched_small this.context (on_x86 this) op bop zero_v v _ fetches
+                (plain.facts.is_small _ zero_v zero_decodes) zero_fetches in
+            atomically_at target h.memory order _ pointer layout.size layout.decode
+              (Next locals to rest)
+              λ answer m' alone.
+                unless_fault target (layout.decode answer) λ old_v decodes.
+                  let decodes_old : layout.decode alone.old ≡ some old_v =
+                    subst (λ a. layout.decode a ≡ some old_v) alone.answers decodes in
+                  let it =
+                    found_old now ty own layout plain p address pointer alone.old old_v is_word
+                      are.0 alone.loads decodes_old in
+                  let later : Heap = record { memory = m'; touched = h.touched } in
+                  unless_fault target _ λ flow found.
+                    let (changed, written, same_flow) =
+                      bind_found (write this.context (local_types this.f) locals to old_v) _ found in
+                    let is_changed =
+                      written_is this.context (local_types this.f) locals changed to old_v written in
+                    let reads_p : Meaning.read this.context changed p ≡ some (ptr pointer) =
+                      subst (λ ls. Meaning.read this.context ls p ≡ some (ptr pointer)) is_changed
+                        (reads_updated this.context locals to old_v p apart_p ∙ are.0) in
+                    let reads_n : Meaning.read this.context changed n ≡ some v =
+                      subst (λ ls. Meaning.read this.context ls n ≡ some v) is_changed
+                        (reads_updated this.context locals to old_v n apart_n ∙ are.1.0) in
+                    let reads_to : Meaning.read this.context changed (Syn.copy to) ≡ some old_v =
+                      subst (λ ls. ls to ≡ some old_v) is_changed grind_qf in
+                    let (same, owed) =
+                      old_then now to home own address first
+                        (store_integer own address (Sum bop cur number)) old_v changed later is_home
+                        sets it written
+                        λ now1.
+                          let given1 = given now1 n number v is_number reads_n small_v in
+                          let (denotes_cur, _) =
+                            (reads (view_of now1)).number (Syn.copy to) cur old_v it.n is_cur
+                              reads_to it.is_number in
+                          let at_cur = low_is (scene_at now1) cur it.n denotes_cur in
+                          let x = value_in (scene_at now1) cur.low in
+                          let y = value_in (scene_at now1) number.low in
+                          let y_low : y < 2 ^ 64 = omega only (given1.is_low, modulo-lt (2 ^ 64) omega given1.n) in
+                          let x_low : x < 2 ^ 64 = omega only (at_cur.has_value, modulo-lt (2 ^ 64) omega it.n) in
+                          let has_old :
+                              Holds this.context.declarations (encoding_in this h.memory) old_v
+                                (word_bytes x) =
+                            subst⁻¹
+                              (λ w. Holds this.context.declarations (encoding_in this h.memory) old_v
+                                (word_bytes w))
+                              at_cur.has_value
+                              (holds_of_represents this.context.declarations (on_x86 this)
+                                (Described this) h.memory (modulo it.n (2 ^ 64)) old_v
+                                (represents_number old_v it.n it.is_number it.usable it.small)) in
+                          stores_owed now1 ty own layout plain p address pointer (Sum bop cur number)
+                            (or_uninit (change_of this.context layout op v alone.old)) m' is_word
+                            reads_p
+                            (at_cur.can_compute, given1.can, fetch_applies op bop y fetches)
+                            (spells_change {this = this} {h = h} ty own layout plain op v old_v
+                              alone.old x y (apply bop x y) (fetch_totals op bop x y fetches y_low)
+                              x_low it.small decodes_old has_old given1.holds
+                              (change_of this.context layout op v alone.old) refl)
+                            alone.writes in
+                    along target (ap rest (sym (some-injective _ _ same_flow)))
+                      (next changed later same owed)
+  fetch_values to _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ locals _ _ rest _ _ _ _ =
+      no_action target (Next locals to rest)
+
+  fetches_from : (to : Local) (op : BinaryOp) (bop : Words.Binary) (order : Ordering) (ty : Ty)
+      (p n : Operand) (command : Command)
+      → Fetches op bop
+      → unless_among to [ p, n ]
+          (B.fetch_with cf stack_limit this.context this.plan t bop ty p n to) ≡ some command
+      → IsDoneBy target this scope
+          (λ locals.
+            run_action
+              (Meaning.evaluate this.context locals (Syn.intrinsic (fetch op order ty) [ p, n ]))
+            >>= finish_with this.context (local_types this.f) locals to)
+          command
+  unfolding WasmBackend.Bodies.fetch_with RattleMini.Operands.read
+  fetches_from to op bop order ty p n command fetches found Goal locals h bytes rest now next =
+      let (apart, inner) = among_found to [ p, n ] _ found in
+      let (apart_p, apart_n) = two_apart to p n apart in
+      let (own, is_own, more) = bind_found (bind (concrete this.context ty) as_integer) _ inner in
+      let (address, is_word, more2) =
+        bind_found (read_word this.context this.plan this.places p) _ more in
+      let (number, is_number, more3) =
+        bind_found (Operands.read this.context this.plan this.places n) _ more2 in
+      let (obj, is_local, more4) = bind_found (local this.context this.plan this.places to) _ more3 in
+      let (home, is_home, is_object) = local_found {this = this} to obj is_local in
+      let (first, sets, more5) = bind_found (set obj (load_integer own address)) _ more4 in
+      let (cur, has_cur, is_command) = bind_found (get obj) _ more5 in
+      let is_cur : Operands.read this.context this.plan this.places (Syn.copy to) ≡ some cur =
+        ap (λ o. bind o get) is_local ∙ has_cur in
+      regrouped target _ _ rest (
+        if_found target (Next locals to rest)
+          (traverse (Meaning.read this.context locals) [ p, n ]) _
+          λ values found_values.
+            fetch_values to op bop order ty p n own address number cur home first fetches is_own
+              is_word is_number is_cur is_home
+              (subst (λ o. set o (load_integer own address) ≡ some first) is_object sets)
+              apart_p apart_n Goal locals h bytes rest now
+              (subst (λ c. Then Goal h bytes c rest) (sym (some-injective _ _ is_command)) next)
+              values (are_read (Meaning.read this.context locals) [ p, n ] values found_values))
+
+  pub adds_done : (to : Local) (order : Ordering) (ty : Ty) (p n : Operand) (command : Command)
+      → B.atomic cf stack_limit this.context this.plan t (fetch (add wrapping) order ty) [ p, n ] to
+        ≡ some command
+      → IsDoneBy target this scope (Statement to (fetch (add wrapping) order ty) [ p, n ]) command
+  unfolding WasmBackend.Bodies.atomic
+  adds_done to order ty p n command found =
+      fetches_from to (add wrapping) Words.add order ty p n command tt found
+
+  pub subtracts_done : (to : Local) (order : Ordering) (ty : Ty) (p n : Operand) (command : Command)
+      → B.atomic cf stack_limit this.context this.plan t (fetch (sub wrapping) order ty) [ p, n ] to
+        ≡ some command
+      → IsDoneBy target this scope (Statement to (fetch (sub wrapping) order ty) [ p, n ]) command
+  unfolding WasmBackend.Bodies.atomic
+  subtracts_done to order ty p n command found =
+      fetches_from to (sub wrapping) Words.subtract order ty p n command tt found
