@@ -8,6 +8,7 @@
 
 
 from WasmBackend.Proof.Promoting use valid_empty
+from WasmBackend.Words use Promoted, valid
 from WasmBackend.Proof.Storage use storage_ok
 from WasmBackend.Proof.Simple use Apart, simple_is_done
 from WasmBackend.Proof.Copies use evaluates_thread_local_pointer
@@ -67,10 +68,10 @@ from RattleMini.Item use function_item
 from Wasm.Syntax use function_in, own
 from WasmBackend.Bodies use first_own
 from WasmBackend.Proof.Control use Follows
-from WasmBackend.Proof.Frame use Activation, Scope, Stands, the_frame
+from WasmBackend.Proof.Frame use Activation, Scope, Stands, StandsP, the_frame
 from WasmBackend.Proof.Returning use Gives
 from WasmBackend.Proof.Structure use Proves, ProvesBody
-from WasmBackend.Proof.WordCode use Helps, code_frame
+from WasmBackend.Proof.WordCode use Helps, code_frame, code_frame_in
 from WasmBackend.Words use Frame as CodeFrame
 from RattleDenotation.Context use Context, concrete, has_type
 from RattleDenotation.Denotation use Flow
@@ -112,7 +113,7 @@ from WasmBackend.Proof.Claims use Evaluates, IsSimple
 from WasmBackend.Proof.Atomics use follows_fence, follows_spawn, follows_wait, follows_wake
 from WasmBackend.Proof.AtomicOps use atomic_done
 from WasmBackend.Proof.Statements use done_by
-from WasmBackend.Proof.FloatOps use follows_binary, follows_rounding_cast
+from WasmBackend.Proof.FloatOps use follows_binary, follows_binary_in, follows_rounding_cast, follows_rounding_cast_in
 from WasmBackend.Proof.Bulk use simple_bulk
 from WasmBackend.Proof.Vectors use simple_vector
 use WasmBackend.Proof.Functions as F
@@ -232,6 +233,24 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
           target_is touched this t depth result scope labels to mode old new a code found
     specials _ _ _ _ _ never = absurd (cc only never)
 
+    -- Each rvalue that `B.float_code` compiles, with any promoted homes.
+    floats : (promoted : List Promoted) → valid promoted ≡ true
+        → (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (rvalue : Rvalue) (code : Code)
+        → B.float_code (code_frame_in promoted (the_frame this)) stack_limit this.context this.plan t to rvalue
+          ≡ some code
+        → Follows h wasm platform (answers (suc depth)) (StandsP this promoted scope touched t)
+            (Gives this result scope) (suc depth) labels
+            (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
+    floats promoted ok scope labels to (binary bop ty a b) code found =
+        follows_binary_in h wasm helps stops target setting image places thread stack_limit low_limit small_limit
+          small_thread no_thread stack_low image_not_null static_address has_tables places_fit is_for_x86 target_is
+          touched this t depth result promoted ok scope labels to bop ty a b code found
+    floats promoted ok scope labels to (rounding_cast mode old new a) code found =
+        follows_rounding_cast_in h wasm helps stops target setting image places thread stack_limit low_limit
+          small_limit small_thread no_thread stack_low image_not_null static_address has_tables places_fit is_for_x86
+          target_is touched this t depth result promoted ok scope labels to mode old new a code found
+    floats _ _ _ _ _ _ _ never = absurd (cc only never)
+
     -- `Rest`, from what is proved.
     pub rest_from : Rest this t depth result
     rest_from = record {
@@ -241,4 +260,5 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
         bulk = simple_bulk target this scope;
       };
       specials = specials;
+      floats = floats;
     }

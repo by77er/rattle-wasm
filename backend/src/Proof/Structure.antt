@@ -77,8 +77,8 @@ from WasmBackend.Proof.Simple use Apart, simple_is_done
 from RattleMini.Words use Command
 from WasmBackend.Proof.WordCode use Helps, code_frame_in, held_in, shows_in, view_in
 from WasmBackend.Proof.Promoting use
-    PushesIn, Readable, Writable, fill_runs, flush_runs, held_kept_in, indexed_of, missing_zero, view_filled, words_run_in
-from WasmBackend.Words use Promoted, around, fill_code, flush_code, guarded, indexed_below, inside_homes, valid
+    PushesIn, Readable, Writable, fill_runs, flush_runs, held_kept_in, indexed_of, missing_zero, valid_empty, view_filled, words_run_in
+from WasmBackend.Words use Promoted, around, command_code, fill_code, flush_code, guarded, indexed_below, inside_homes, valid
 from WasmCompiler.Compile use under
 from WasmCompiler.Correct use then-then
 from native.Bool use eqb, ltb
@@ -186,6 +186,11 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
     pub specials : (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (rvalue : Rvalue) (code : Code)
         → B.special (cframeQ []) stack_limit this.context this.plan t to rvalue ≡ some code
         → Follows h wasm platform answers (FitsQ [] scope) (Gives scope) limit labels
+            (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
+    -- The float operations and casts, with the promoted homes in their locals.
+    pub floats : (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (rvalue : Rvalue) (code : Code)
+        → B.float_code cframe stack_limit this.context this.plan t to rvalue ≡ some code
+        → Follows h wasm platform answers (Fits scope) (Gives scope) limit labels
             (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
     pub calls : (to : ℕ) (name : FunctionRef) (arguments : List Operand) → ProvesQ [] (call to name arguments)
     pub returns : (a : Operand) → Proves (return a)
@@ -588,6 +593,25 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
 
   -- ---- Simple statements
 
+  -- The command's code with the promoted homes in their locals, or else `around` its code with none.
+  command_case : (scope : Scope this) (labels : ℕ → ℕ) (statement : Statement) (command : Command) (code : Code)
+      → simple this.context this.plan this.places statement ≡ some command
+      → (o : Option Code) → command_code (cfQ this.promoted) t command ≡ o
+      → B.either (cframe h wasm platform answers this touched t Gives limit stack_limit result) stack_limit this.context
+          this.plan t o (λ _. around this.promoted t (command_code (cfQ []) t command)) ≡ some code
+      → F scope labels (λ locals. Den.run_statement this.context (local_types this.f) statement locals) code
+  command_case scope labels statement command code is_simple (some c) is found =
+      done_by h wasm platform answers this scope touched t helps (Gives scope) limit this.promoted this.promoted_valid
+        {labels = labels} (leaves.simple_done scope statement command is_simple) (is ∙ found)
+  command_case scope labels statement command code is_simple none _ found =
+      by_around h wasm platform answers this touched t helps Gives limit stack_limit result this.promoted
+        (command_code (cfQ []) t command) scope labels
+        (λ locals. Den.run_statement this.context (local_types this.f) statement locals) code
+        this.promoted_valid this.promoted_inside found
+        λ c is_c labels'.
+          done_by h wasm platform answers this scope touched t helps (Gives scope) limit [] valid_empty {labels = labels'}
+            (leaves.simple_done scope statement command is_simple) is_c
+
   simply_case : (scope : Scope this) (labels : ℕ → ℕ) (statement : Statement) (code : Code)
       → B.simply (cframe h wasm platform answers this touched t Gives limit stack_limit result) stack_limit this.context
           this.plan t statement ≡ some code
@@ -595,8 +619,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   simply_case scope labels statement code found =
       let (command, is_simple, is_code) =
         bind_found (simple this.context this.plan this.places statement) _ found in
-      done_by h wasm platform answers this scope touched t helps (Gives scope) limit this.promoted this.promoted_valid {labels = labels}
-        (leaves.simple_done scope statement command is_simple) is_code
+      command_case scope labels statement command code is_simple (command_code (cfQ this.promoted) t command) refl is_code
 
   assign_case : (to : ℕ) (rvalue : Rvalue) → P (assign to rvalue)
   unfolding run_statement B.atomic B.host_call B.call_word B.all_passed B.fetch_with
@@ -604,9 +627,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       by_simply (B.simply (cframe h wasm platform answers this touched t Gives limit stack_limit result) stack_limit
           this.context this.plan t (assign to rvalue)) refl found
     where
-      by_simply : (o : Option Code)
-          → B.simply (cframe h wasm platform answers this touched t Gives limit stack_limit result) stack_limit
-              this.context this.plan t (assign to rvalue) ≡ o
+      by_float : (o : Option Code)
+          → B.float_code (cfQ this.promoted) stack_limit this.context this.plan t to rvalue ≡ o
           → B.either (cframe h wasm platform answers this touched t Gives limit stack_limit result) stack_limit
               this.context this.plan t o
               (λ _. around this.promoted t
@@ -615,13 +637,31 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
             ≡ some code
           → F scope labels
               (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
-      by_simply (some c) is is_code = simply_case scope labels (assign to rvalue) code (is ∙ is_code)
-      by_simply none _ is_code =
+      by_float (some c) is is_code = leaves.floats scope labels to rvalue code (is ∙ is_code)
+      by_float none _ is_code =
           by_around h wasm platform answers this touched t helps Gives limit stack_limit result this.promoted
             (B.special (cfQ []) stack_limit this.context this.plan t to rvalue) scope labels
             (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
             this.promoted_valid this.promoted_inside is_code
             λ c is_c labels'. leaves.specials scope labels' to rvalue c is_c
+      by_simply : (o : Option Code)
+          → B.simply (cframe h wasm platform answers this touched t Gives limit stack_limit result) stack_limit
+              this.context this.plan t (assign to rvalue) ≡ o
+          → B.either (cframe h wasm platform answers this touched t Gives limit stack_limit result) stack_limit
+              this.context this.plan t o
+              (λ _. B.either (cframe h wasm platform answers this touched t Gives limit stack_limit result) stack_limit
+                this.context this.plan t
+                (B.float_code (cframe h wasm platform answers this touched t Gives limit stack_limit result) stack_limit
+                  this.context this.plan t to rvalue)
+                λ _. around this.promoted t
+                  (B.special (cframe h wasm platform answers this touched t Gives limit stack_limit result) stack_limit
+                    this.context this.plan t to rvalue))
+            ≡ some code
+          → F scope labels
+              (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
+      by_simply (some c) is is_code = simply_case scope labels (assign to rvalue) code (is ∙ is_code)
+      by_simply none _ is_code =
+          by_float (B.float_code (cfQ this.promoted) stack_limit this.context this.plan t to rvalue) refl is_code
   leaf_case : (statement : Statement) → IsControl statement ≡ false → P statement
   unfolding run_statement B.function_call B.call_target B.spilled B.all_passed
   leaf_case (assign to rvalue) _ = assign_case to rvalue
