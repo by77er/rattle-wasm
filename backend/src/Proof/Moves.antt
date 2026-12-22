@@ -23,7 +23,7 @@ from Wasm.Step use Stack, State
 from Wasm.Syntax use Code, Module
 from WasmBackend.Proof.Control use
     After, goes_on, hands_back, leaves, may_fault, spent, stops, strays
-from WasmBackend.Proof.Reaches use Answers, Reaches, chooses, faulted, faults, nowhere, remembers, widen
+from WasmBackend.Proof.Reaches use Answers, Reaches, WorldStep, world-step, chooses, faulted, faults, nowhere, remembers, widen
 from std.Bool use Bool, cond, false, true
 from std.Logic use inl
 from std.Option use Option, none, some
@@ -46,6 +46,11 @@ mod _ (target : Target) where
         → root t ≡ op (inl (on_memory o)) next
         → perform_memory target o choice m ≡ done (answer, middle)
         → At Goal middle (next answer)
+        → At Goal m t
+    -- A request to the world that every run from `t` makes first (`Reaches.WorldStep`).
+    stepping : {m middle : Memory} {t t' : Computation}
+        → WorldStep target m t middle t'
+        → At Goal middle t'
         → At Goal m t
 
   mod _ {Goal : Memory → Computation → Type 0} {m : Memory} where
@@ -139,6 +144,19 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (Fits : M
       hands_back (remembers {choice = c} is does it) gives e
   remembered {choice = c} is does (strays it gives) = strays (remembers {choice = c} is does it) gives
 
+  stepped : {labels : ℕ → ℕ} {m middle : Memory} {t t' : Computation} {vs : Stack} {rest : Code}
+      {out : Outcome}
+      → WorldStep target m t middle t'
+      → Then labels middle t' vs rest out
+      → Then labels m t vs rest out
+  stepped _ (spent is) = spent is
+  stepped step (may_fault it) = may_fault (world-step step it)
+  stepped step (stops it e) = stops (world-step step it) e
+  stepped step (goes_on {fuel = fuel} it fits w e) = goes_on {fuel = fuel} (world-step step it) fits w e
+  stepped step (leaves {depth = depth} it fits e) = leaves {depth = depth} (world-step step it) fits e
+  stepped step (hands_back it gives e) = hands_back (world-step step it) gives e
+  stepped step (strays it gives) = strays (world-step step it) gives
+
   pub reached : {Goal : Memory → Computation → Type 0} {labels : ℕ → ℕ} {m : Memory}
       {t : Computation} {vs : Stack} {rest : Code} {o : Outcome}
       → At target Goal m t
@@ -148,3 +166,4 @@ mod _ (h : Host) (wasm : Module) (target : Target) (answers : Answers) (Fits : M
   reached (faulting it) _ = may_fault (widen it)
   reached (choosing is choice more) next = chosen is choice (reached more next)
   reached (remembering {choice = c} is does more) next = remembered {choice = c} is does (reached more next)
+  reached (stepping step more) next = stepped step (reached more next)

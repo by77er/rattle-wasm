@@ -4,6 +4,7 @@ pub mod Runs
 pub mod Arithmetic
 pub mod WordCode
 pub mod Commands
+pub mod Alone
 pub mod Reaches
 pub mod Control
 pub mod Exposed
@@ -60,5 +61,6 @@ pub mod Bulk
 pub mod Lanes
 pub mod Vectors
 pub mod FloatOps
+pub mod Atomics
 pub mod Whole
 pub mod Theorem

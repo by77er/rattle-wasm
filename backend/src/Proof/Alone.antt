@@ -1,0 +1,60 @@
+-- What MIR's requests to the world do when the program has one thread, on memory alone.
+--
+-- Rattle's machine (`RattleMachine.World.perform`, Apache-2.0, Anthropic PBC) answers a request from
+-- the world: memory, its history, the sleepers and the trace. With one thread no access races, and a
+-- read can only find the latest write, which memory holds (the message of age 0); so each request
+-- here is the machine's at age 0, with the history left out. An atomic is as in
+-- `RattleFunction.Operations.perform_atomic` (Apache-2.0, Anthropic PBC), MIR's side of an atomic
+-- instruction that runs with no other thread, but its checks are the machine's: a compare-exchange
+-- that fails needs writable memory, and keeps it as it was.
+
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Operations use AtomicAnswer, AtomicOp
+from RattleLanguage.Bytes use read_number
+from RattleLanguage.MemoryOp use load, map_pages, store, unmap_pages
+from RattleLanguage.Options use is_some
+from RattleLanguage.Target use Target
+from RattleLanguage.Value use Pointer
+from RattleMachine.World use atomic_answer, may_write, needs_a_number, written
+from RattleMemory.Memory use Memory, ThreadId, block_id, load_bytes, perform_memory, store_bytes
+from RattleMemory.Result use Result, assumed, done, require, required, ◌>>=◌, ◌>>◌
+from std.Bool use cond, not, ◌||◌
+from std.Option use Option, none, some
+
+-- `main` runs in thread 0, and with one thread every request is its.
+abbrev pub main_thread : ThreadId
+main_thread = 0
+
+-- An atomic: what it reads, and the memory after it. (`World.perform_atomic` at age 0.)
+abbrev pub atomic_alone :
+    Target → (o : AtomicOp) → Pointer → (size : ℕ) → Memory → Result (AtomicAnswer o × Memory)
+atomic_alone target o pointer size memory = do
+  old ← load_bytes memory pointer size size
+  _ ← required (block_id pointer)
+  require (not (needs_a_number o) || is_some (read_number target.endianness size old))
+  _ ← cond (may_write o) (store_bytes memory pointer size size old) (done memory)
+  elim (written target.endianness o size old) as (λ _. Result (AtomicAnswer o × Memory)) [
+    | none ↦ done (atomic_answer o old, memory)
+    | some new ↦ do
+      after ← store_bytes memory pointer size size new
+      done (atomic_answer o old, after)
+  ]
+
+-- The number that a wait compares with what it expects. (`World.perform (wait …)` at age 0.)
+abbrev pub futex_word : Target → Pointer → Memory → Result ℕ
+futex_word target pointer memory = do
+  current ← load_bytes memory pointer 4 4
+  _ ← required (block_id pointer)
+  required (read_number target.endianness 4 current)
+
+-- Moving pages to `address`, or refusing (`none`). (`World.perform (remap_pages …)`.)
+abbrev pub remap_alone :
+    Target → Pointer → (size new_size : ℕ) → Option ℕ → Memory → Result (Option Pointer × Memory)
+remap_alone _ _ _ _ none memory = done (none, memory)
+remap_alone target pointer size new_size (some address) memory = do
+  loaded ← perform_memory target (load pointer size 1) tt memory
+  freed ← perform_memory target (unmap_pages pointer size) tt loaded.1
+  mapped ← perform_memory target (map_pages new_size) (some address) freed.1
+  moved ← assumed mapped.0
+  stored ← perform_memory target (store moved new_size 1 loaded.0) tt mapped.1
+  done (some moved, stored.1)
