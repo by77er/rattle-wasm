@@ -287,7 +287,8 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
             (suc depth) labels
             (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
 
-  mod _ (rest : (this : Activation) (t depth : ℕ) (result : Concrete) → Rest this t depth result)
+  mod _ (rest : (this : Activation) → this.setting ≡ setting → (t depth : ℕ) (result : Concrete)
+          → Rest this t depth result)
       -- What the link step gives: each function's code at its item's place.
       (placed : (callee : RattleLanguage.Value.Callee) (index : ℕ) → places (function_item callee) ≡ some index
           → function_in wasm (first_own + index)
@@ -546,8 +547,8 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
                   prev x f i memory' trace' store' params' g is_for entry' (omega only lt) in
               let leaves : Leaves h wasm platform (answers (suc depth)) this touched t (Gives this c.result)
                   (suc depth) stack_limit c.result = record {
-                simple_done = λ scope. simple_is_done target this scope ((rest this t depth c.result).apart scope);
-                specials = (rest this t depth c.result).specials;
+                simple_done = λ scope. simple_is_done target this scope ((rest this refl t depth c.result).apart scope);
+                specials = (rest this refl t depth c.result).specials;
                 calls = calls_ok h wasm platform (answers (suc depth)) this touched t helps (Gives this c.result)
                     (suc depth) stack_limit c.result IsFor
                     (calling_by h wasm platform (answers (suc depth)) this touched t helps (Gives this c.result)

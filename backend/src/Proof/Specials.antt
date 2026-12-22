@@ -10,6 +10,11 @@
 from WasmBackend.Proof.Storage use storage_ok
 from WasmBackend.Proof.Simple use Apart, simple_is_done
 from WasmBackend.Proof.Copies use evaluates_thread_local_pointer
+from WasmBackend.Proof.Maps use follows_map, follows_unmap
+from WasmBackend.Proof.Remaps use follows_remap
+from WasmBackend.Proof.Host use HostContract
+from WasmBackend.Bodies use host_types
+from RattleFunction.Processor use in_cache
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Operations use Call, Invocation, Op, for_frame, for_tables, reserve
 from RattleDenotation.Denotation use
@@ -169,38 +174,41 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
 
   -- What is still assumed, for a function's frame.
   pub record Assumed (this : Activation) (t depth : ℕ) (result : Concrete) : Type 1 where
-    -- The host's page mapping and system calls.
-    pub maps : (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (a : Operand) (code : Code)
-        → B.special (code_frame (the_frame this)) stack_limit this.context this.plan t to
-            (intrinsic map_pages [ a ]) ≡ some code
-        → Assigns this t depth result scope labels to (intrinsic map_pages [ a ]) code
-    pub unmaps : (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (a b : Operand) (code : Code)
-        → B.special (code_frame (the_frame this)) stack_limit this.context this.plan t to
-            (intrinsic unmap_pages [ a, b ]) ≡ some code
-        → Assigns this t depth result scope labels to (intrinsic unmap_pages [ a, b ]) code
-    pub remaps : (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (a b c : Operand) (code : Code)
-        → B.special (code_frame (the_frame this)) stack_limit this.context this.plan t to
-            (intrinsic remap_pages [ a, b, c ]) ≡ some code
-        → Assigns this t depth result scope labels to (intrinsic remap_pages [ a, b, c ]) code
+    -- The host's system calls.
     pub system_calls : (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (name : String)
         (operands : List Operand) (code : Code)
         → B.special (code_frame (the_frame this)) stack_limit this.context this.plan t to
             (intrinsic (system_call name) operands) ≡ some code
         → Assigns this t depth result scope labels to (intrinsic (system_call name) operands) code
 
-  mod _ (this : Activation) (t depth : ℕ) (result : Concrete) (assumed : Assumed this t depth result) where
+  -- The host keeps its contract; the module imports the host's functions, and its memory may grow
+  -- to 2^16 pages; the setting has no cache words. The activation is of this setting.
+  mod _ (contract : HostContract h setting) (no_cache : (a : ℕ) → in_cache setting.image a ≡ false)
+      (imports : wasm.imports ≡ host_types) (max_pages : wasm.max_pages ≡ 65536)
+      (this : Activation) (same : this.setting ≡ setting)
+      (t depth : ℕ) (result : Concrete) (assumed : Assumed this t depth result) where
     abbrev cf : WasmBackend.Words.Frame
     cf = code_frame (the_frame this)
+
+    contract_here : HostContract h this.setting
+    contract_here = subst (HostContract h) (sym same) contract
+
+    no_cache_here : (a : ℕ) → in_cache this.setting.image a ≡ false
+    no_cache_here = subst (λ (st : Setting). (a : ℕ) → in_cache st.image a ≡ false) (sym same) no_cache
 
     -- Each rvalue that `B.special` compiles, by its clauses.
     specials : (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (rvalue : Rvalue) (code : Code)
         → B.special cf stack_limit this.context this.plan t to rvalue ≡ some code
         → Assigns this t depth result scope labels to rvalue code
-    specials scope labels to (intrinsic map_pages [ a ]) code found = assumed.maps scope labels to a code found
+    specials scope labels to (intrinsic map_pages [ a ]) code found =
+        follows_map h wasm platform (answers (suc depth)) this scope touched t helps (Gives this result scope)
+          (suc depth) stack_limit target_is contract_here imports max_pages no_cache_here labels to a code found
     specials scope labels to (intrinsic unmap_pages [ a, b ]) code found =
-        assumed.unmaps scope labels to a b code found
+        follows_unmap h wasm platform (answers (suc depth)) this scope touched t helps (Gives this result scope)
+          (suc depth) stack_limit target_is contract_here imports max_pages no_cache_here labels to a b code found
     specials scope labels to (intrinsic remap_pages [ a, b, c ]) code found =
-        assumed.remaps scope labels to a b c code found
+        follows_remap h wasm platform (answers (suc depth)) this scope touched t helps (Gives this result scope)
+          (suc depth) stack_limit target_is contract_here no_cache_here imports max_pages labels to a b c code found
     specials scope labels to (intrinsic (system_call name) operands) code found =
         assumed.system_calls scope labels to name operands code found
     specials scope labels to (intrinsic Intrinsic.wait operands) code found =
