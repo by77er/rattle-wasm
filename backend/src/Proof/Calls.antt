@@ -125,8 +125,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (Fits
       → Then labels m t vs rest o
   called _ _ (spent is) = spent is
   called is answer (may_fault it) = may_fault (calls is answer it)
-  called is answer (stops it e) = stops (calls is answer it) e
-  called is answer (halts it e) = halts (calls is answer it) e
+  called is answer (stops it heard e) = stops (calls is answer it) heard e
+  called is answer (halts it heard e) = halts (calls is answer it) heard e
   called is answer (goes_on {fuel = fuel} it fits heard w e) = goes_on {fuel = fuel} (calls is answer it) fits heard w e
   called is answer (leaves {depth = depth} it fits heard e) = leaves {depth = depth} (calls is answer it) fits heard e
   called is answer (hands_back it gives heard e) = hands_back (calls is answer it) gives heard e
@@ -300,7 +300,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       → (entry : Entry this.setting this.image this.places i memory store params)
       → Seen platform store.history (calls_in trace)
       → suc g ≤ limit
-      → Ends platform this.setting this.image this.places (answers (now_of memory trace) i) entry
+      → Ends h platform this.setting this.image this.places (answers (now_of memory trace) i) entry
           (run h wasm g (record { store = store; locals = params ++ map zero_of f.locals }) [] f.body)
 
   abbrev ThenIn : Scope this → (ℕ → ℕ) → Now → Tree (Op ⊕ Call) Flow → Stack → Code → Outcome → Type 0
@@ -363,7 +363,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       (c : AtCall this scope touched t before.memory locals s) (to : ℕ) → this.plan.home to ≡ some c.home
       → (vs : Stack) (rest : Code) (g : ℕ) → g ≤ limit
       → {o : Outcome}
-      → Ends platform this.setting this.image this.places (answers before (invocation_of this scope touched t c))
+      → Ends h platform this.setting this.image this.places (answers before (invocation_of this scope touched t c))
           (entry_of this scope touched t c) o
       → ThenIn scope labels before
           (trigger (inr (invocation_of this scope touched t c))
@@ -374,8 +374,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   unfolding after_call
   after_ends c to is_home vs rest g within A.runs_out = spent (_, refl)
   after_ends c to is_home vs rest g within (A.may_fault mir) = may_fault (call_faults (call_root _ _) mir)
-  after_ends c to is_home vs rest g within (A.traps mir) = stops (call_aborts (call_root _ _) mir) (_, refl)
-  after_ends c to is_home vs rest g within (A.halts mir) = halts (call_stops (call_root _ _) mir) (_, refl)
+  after_ends c to is_home vs rest g within (A.traps mir heard) = stops (call_aborts (call_root _ _) mir) heard refl
+  after_ends c to is_home vs rest g within (A.halts mir exited) = halts (call_stops (call_root _ _) mir) exited refl
   after_ends {scope} {labels} {before} {locals} {s} c to is_home vs rest g within
         (A.gives {later = later} {s = sc} {word = w} {value = v} mir exit heard) =
       called h wasm platform answers (Stands this scope touched t) (Gives scope) limit (call_root _ _) mir

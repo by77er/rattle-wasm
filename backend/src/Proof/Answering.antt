@@ -24,7 +24,7 @@ from WasmBackend.Proof.Convention use Entry, Exit
 from WasmBackend.Proof.Reaches use
     Answers, End, Now, Platform, Reaches, aborted, faulted, now_of, nowhere, returned, stopped
 from RattleDenotation.Platform use Event, calls_in
-from WasmBackend.Proof.HostHistory use Seen
+from WasmBackend.Proof.HostHistory use Exited, Seen
 
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from RattleTrees.Node use ◌⊕◌
@@ -35,16 +35,20 @@ mod _ (platform : Platform) (enter : Invocation → Tree (Op ⊕ Call) Value) wh
   answers_at zero = nowhere
   answers_at (suc depth) = λ memory i later end. Reaches platform (answers_at depth) memory (enter i) later end
 
-mod _ (platform : Platform) (setting : Setting) (image : ℕ) (places : Places) where
+mod _ (h : Host) (platform : Platform) (setting : Setting) (image : ℕ) (places : Places) where
   -- How a compiled function's run may end, given how MIR's call may: `Mir later end`.
   pub data Ends (Mir : Now → End Value → Type 0) {i : Invocation} {memory : Memory} {store : Store}
       {params : List W.Value} (entry : Entry setting image places i memory store params)
       : Outcome → Type 0 where
     runs_out : {t : Store} → Ends Mir entry (out_of_fuel t)
     may_fault : {o : Outcome} {later : Now} → Mir later faulted → Ends Mir entry o
-    traps : {later : Now} {kind : AbortKind} {t : Store} → Mir later (aborted kind) → Ends Mir entry (trapping t)
-    -- A system call exited the program: the host gave no reply.
-    halts : {later : Now} {t : Store} → Mir later stopped → Ends Mir entry (trapping t)
+    -- MIR aborts: the code traps, and the host has seen MIR's calls.
+    traps : {later : Now} {kind : AbortKind} {t : Store} → Mir later (aborted kind)
+        → Seen platform t.history (calls_in later.trace)
+        → Ends Mir entry (trapping t)
+    -- A system call exited the program: the host, asked for it, gave no reply.
+    halts : {later : Now} {t : Store} → Mir later stopped → Exited h platform later.trace t
+        → Ends Mir entry (trapping t)
     gives : {later : Now} {s : State} {rest : Stack} {word : ℕ} {value : Value}
         → Mir later (returned value)
         → Exit setting image places entry later.memory s.store word value
@@ -65,7 +69,7 @@ mod _ (h : Host) (m : Module) (platform : Platform) (enter : Invocation → Tree
       → (entry : Entry setting image places i memory store params)
       → Seen platform store.history (calls_in trace)
       → fuel ≤ depth
-      → Ends platform setting image places (answers_at platform enter (suc depth) (now_of memory trace) i) entry
+      → Ends h platform setting image places (answers_at platform enter (suc depth) (now_of memory trace) i) entry
           (run h m fuel (record { store = store; locals = params ++ map zero_of f.locals }) [] f.body)
 
   -- With no fuel, nothing happens.

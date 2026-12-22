@@ -156,7 +156,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
     -- The hosts that stop the program: the call traps, or gives back and `unreachable` traps.
     pub ends : (kind : AbortKind) (rest : Code) (fuel : ℕ) (s : State) (vs : Stack)
         → Spent (run h wasm fuel s vs (stopping_code (trap_host kind) then rest))
-          ⊎ Trapped (run h wasm fuel s vs (stopping_code (trap_host kind) then rest))
+          ⊎ (run h wasm fuel s vs (stopping_code (trap_host kind) then rest) ≡ trapping s.store)
 
 -- `Leaves.simple_done`, from what the simple statements still take.
 pub simple_from : {target : Target} {this : Activation}
@@ -240,7 +240,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       → P (with_witness table trait terms variables body)
   unfolding run_statement
   witness_case table trait terms variables body scope top depth exits labels code matches at_top found
-        rest fuel before locals s vs fits _ _ =
+        rest fuel before locals s vs fits heard _ =
       by_found (bind (bind (Mir.read this.context locals table) as_witness)
           (of_trait this.context.declarations trait)) refl
     where
@@ -255,8 +255,9 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           elim (leaves.ends stack_overflow rest fuel s vs) [
             | inl ran_out ↦ spent (rw (← some-injective _ _ found) ran_out)
             | inr trapped ↦
-                stops {after = before} {kind = table_overflow}
+                stops {after = before} {kind = table_overflow} {store = s.store}
                   (rw is (reaches-bind _ (ends (root-node _)) (runs_out (root-node _) refl)))
+                  heard
                   (rw (← some-injective _ _ found) trapped)
           ]
 

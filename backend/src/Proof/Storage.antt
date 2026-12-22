@@ -460,8 +460,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         → ThenIn scope labels m (tree >>= end_tree the_pointer slot.size) vs rest out
     ended (spent is) = spent is
     ended (may_fault it) = may_fault (faults-bind (end_tree the_pointer slot.size) it)
-    ended (stops it is) = stops (aborts-bind (end_tree the_pointer slot.size) it) is
-    ended (halts it is) = halts (stops-bind (end_tree the_pointer slot.size) it) is
+    ended (stops it heard is) = stops (aborts-bind (end_tree the_pointer slot.size) it) heard is
+    ended (halts it heard is) = halts (stops-bind (end_tree the_pointer slot.size) it) heard is
     ended (goes_on {locals = locals} {fuel = fuel} it st heard within is) =
         freeing (RattleDenotation.Denotation.normally locals)
           (λ fails. may_fault (reaches-bind (end_tree the_pointer slot.size) it fails))

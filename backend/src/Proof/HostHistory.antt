@@ -10,11 +10,13 @@
 --   first. Its other calls (mappings) show nothing, as a claim sees only requests and replies
 --   (`calls_in`, which leaves out refusals).
 -- - `Heard`: where MIR is, the host has seen MIR's calls so far. The proof keeps it at every step.
+-- - `Exited`: a system call that exits ended the program. The host has seen the calls before it,
+--   and was asked for it, from the bytes that MIR made the request from, and gave no reply.
 
 from Prim.Native.Nat use ℕ, ◌^◌
 from Prim.Native.String use String
 from RattleDenotation.Platform use
-    Event, Exchange, OpenCall, SystemCall, calls_in, is_refusal, map_refused, replied, requested, spawn_refused
+    Event, Exchange, OpenCall, SystemCall, SystemRequest, calls_in, is_refusal, map_refused, replied, requested, spawn_refused
 from RattleLanguage.MemoryOp use
     MemoryAnswer, MemoryOp, allocate_stack, expose, find_exposed, find_static, free_stack, free_thread_local, load,
     map_pages, store, unmap_pages
@@ -29,6 +31,7 @@ from RattleMemory.Memory use Memory
 from RattleLanguage.Target use Target
 from RattleMemory.Result use done
 use Wasm.Step as WS
+from Wasm.Interpreter use Host
 use Wasm.Memory as WM
 from Wasm.Syntax use i64_of
 from WasmBackend.Bodies use call_number, calls_system, host_index
@@ -142,3 +145,34 @@ pub heard_map : {platform : Platform} {trace : List Event} {s : WS.State} (x : �
     → Seen platform s.store.history (calls_in trace)
     → Seen platform (WS.answered s x arguments results received).store.history (calls_in trace)
 heard_map x arguments results received not_system heard = maps not_system heard
+
+-- ---- A call that exits
+
+-- The host was asked, from the store `t`, for the system call that exits with `request`: by its
+-- number and six words, from bytes that MIR's memory has, as MIR makes the request. It gave no
+-- reply.
+pub record AskedExit (h : Host) (platform : Platform) (t : WS.Store) (request : SystemRequest) : Type 0 where
+  pub memory : Memory
+  pub name : String
+  pub number : ℕ
+  pub operands : List Value
+  pub words : List ℕ
+  pub row : SystemCall
+  pub opened : OpenCall
+  pub listed : platform.system_calls name ≡ some row
+  pub numbered : call_number name ≡ some number
+  pub has_words : traverse word_of (take 6 operands) ≡ some words
+  pub has_bytes : HasBytesOf memory t.memory
+  pub opens : start_call_alone platform.target (some row) name operands t.memory.bytes memory ≡ done opened
+  pub exits : row.exits ≡ true
+  pub asked : h t.history (host_index calls_system) (call_arguments number words) t.memory ≡ none
+  pub is_request : opened.request ≡ request
+
+-- A trace that ends with a call that exits, as the host saw it from `t`: it has seen the calls
+-- before, and was asked for that one.
+pub record Exited (h : Host) (platform : Platform) (trace : List Event) (t : WS.Store) : Type 0 where
+  pub earlier : List Event
+  pub request : SystemRequest
+  pub is_trace : trace ≡ earlier ++ [ requested main_thread request ]
+  pub heard : Seen platform t.history (calls_in earlier)
+  pub asked : AskedExit h platform t request

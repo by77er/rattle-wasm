@@ -900,12 +900,12 @@ mod _ (h : Host) (wasm : Module) where
       → split (length type.parameters) vs ≡ some (arguments, rest)
       → h s.store.history x arguments s.store.memory ≡ none
       → Spent (run h wasm fuel s vs (W.call x ⨾ more))
-        ⊎ Trapped (run h wasm fuel s vs (W.call x ⨾ more))
+        ⊎ (run h wasm fuel s vs (W.call x ⨾ more) ≡ trapping s.store)
   unfolding run
   host_traps x type arguments rest more zero _ _ _ = inl (_, refl)
   host_traps {s} {vs} x type arguments rest more (suc zero) _ _ _ = inl (_, begins h wasm zero s vs (W.call x) more)
   host_traps {s} {vs} x type arguments rest more (suc (suc fuel)) is_host is_split answers =
-      inr (_, begins h wasm (suc fuel) s vs (W.call x) more
+      inr (begins h wasm (suc fuel) s vs (W.call x) more
         ∙ ap (after_it h wasm (suc fuel) more)
             (performs_trap fuel x type arguments rest is_host is_split answers))
 
@@ -936,10 +936,10 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
   after_reply _ _ _ _ _ _ _ (spent e) = spent e
   after_reply {junk = junk} {received = received} is row started goes filled fit allowed (may_fault it) =
       may_fault (replies {junk = junk} {received = received} is row started goes filled fit allowed it)
-  after_reply {junk = junk} {received = received} is row started goes filled fit allowed (stops it e) =
-      stops (replies {junk = junk} {received = received} is row started goes filled fit allowed it) e
-  after_reply {junk = junk} {received = received} is row started goes filled fit allowed (halts it e) =
-      halts (replies {junk = junk} {received = received} is row started goes filled fit allowed it) e
+  after_reply {junk = junk} {received = received} is row started goes filled fit allowed (stops it heard e) =
+      stops (replies {junk = junk} {received = received} is row started goes filled fit allowed it) heard e
+  after_reply {junk = junk} {received = received} is row started goes filled fit allowed (halts it exited e) =
+      halts (replies {junk = junk} {received = received} is row started goes filled fit allowed it) exited e
   after_reply {junk = junk} {received = received} is row started goes filled fit allowed
       (goes_on {fuel = fuel} it fitting heard w e) =
       goes_on {fuel = fuel} (replies {junk = junk} {received = received} is row started goes filled fit allowed it)
@@ -1188,8 +1188,18 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                             is_calls is_split (exits_none exits)) [
                           | inl ran_out ↦ spent (ran_out.0, regrouped_run ∙ is ∙ ran_out.1)
                           | inr traps ↦
-                              halts (exits_program {junk = s.store.memory.bytes} is_root row_p started_p exits)
-                                (traps.0, regrouped_run ∙ is ∙ traps.1)
+                              halts {store = s.store} (exits_program {junk = s.store.memory.bytes} is_root row_p started_p exits)
+                                (record {
+                                  earlier = trace'; request = opened.request; is_trace = refl; heard = heard;
+                                  asked = record {
+                                    memory = before; name = name; number = number; operands = values;
+                                    words = words; row = row; opened = opened; listed = row_p;
+                                    numbered = is_number; has_words = words_are; has_bytes = has_bytes_of st;
+                                    opens = started_p; exits = exits; asked = exits_none exits;
+                                    is_request = refl;
+                                  };
+                                })
+                                (regrouped_run ∙ is ∙ traps)
                         ]
                   ])
                 λ goes.
