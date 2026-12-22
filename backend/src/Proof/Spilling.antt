@@ -54,6 +54,18 @@ pick : {P : ℕ → Passed → Type 0} (first : Passed) (rest : List Passed)
 pick {P} first _ at_zero _ zero it found = subst (P zero) (some-injective _ _ found) at_zero
 pick _ _ _ later (suc j) it found = later j it found
 
+mod _ (this : Activation) where
+  abbrev pub AreInside : List Passed → Type 0
+  AreInside [] = Unit
+  AreInside (first ∷ rest) = IsInside this first × AreInside rest
+
+  pub inside_at : (passed : List Passed) → AreInside passed
+      → (j : ℕ) (it : Passed) → get_elem? passed j ≡ some it → IsInside this it
+  inside_at [] _ _ _ never = absurd (cc only never)
+  inside_at (first ∷ _) (inside, _) zero it found = rw (← some-injective _ _ found) inside
+  inside_at (_ ∷ rest) (_, others) (suc j) it found = inside_at rest others j it found
+
+
 mod _ (this : Activation) (scope : Scope this) (memory : Memory) {bytes : ℕ → ℕ}
     (frame : IsLaidOut this scope memory bytes) {some_bytes : ℕ → ℕ}
     (well_formed : IsWellFormed this.setting memory some_bytes) (h : Heap) (same_memory : h.memory ≡ memory)
@@ -77,10 +89,6 @@ mod _ (this : Activation) (scope : Scope this) (memory : Memory) {bytes : ℕ �
   abbrev pub spill_at : (size index : ℕ) → ℕ
   spill_at size index = frame_pointer this - size + 8 * index
 
-  abbrev pub AreInside : List Passed → Type 0
-  AreInside [] = Unit
-  AreInside (first ∷ rest) = IsInside this first × AreInside rest
-
   pub record Spilled (size index : ℕ) (passed : List Passed) (now : ℕ → ℕ) : Type 0 where
     pub can_run : CanRun (the_frame this) (rights_in this h) now (spills size index passed)
     pub keeps : (a : ℕ)
@@ -89,12 +97,6 @@ mod _ (this : Activation) (scope : Scope this) (memory : Memory) {bytes : ℕ �
     pub holds : (j : ℕ) (it : Passed) → get_elem? passed j ≡ some it
         → load 8 (spill_at size (index + j)) (after (the_frame this) (spills size index passed) now)
           ≡ word_for this now it
-
-  pub inside_at : (passed : List Passed) → AreInside passed
-      → (j : ℕ) (it : Passed) → get_elem? passed j ≡ some it → IsInside this it
-  inside_at [] _ _ _ never = absurd (cc only never)
-  inside_at (first ∷ _) (inside, _) zero it found = rw (← some-injective _ _ found) inside
-  inside_at (_ ∷ rest) (_, others) (suc j) it found = inside_at rest others j it found
 
   -- A store below the frame's scratch leaves the passed words as they were.
   pub store_keeps_word : (address word : ℕ) (now : ℕ → ℕ) (it : Passed) → IsInside this it
@@ -109,7 +111,7 @@ mod _ (this : Activation) (scope : Scope this) (memory : Memory) {bytes : ℕ �
 
   -- The words go below the frame's scratch, and above the stack's start.
   pub spills_run : (size index : ℕ) (passed : List Passed) (now : ℕ → ℕ)
-      → AreInside passed
+      → AreInside this passed
       → this.plan.limit + 8 * (index + length passed) ≤ size
       → size ≡ this.plan.size
       → Spilled size index passed now
@@ -152,7 +154,7 @@ mod _ (this : Activation) (scope : Scope this) (memory : Memory) {bytes : ℕ �
               (λ k it' found'.
                 subst (λ n. load 8 (spill_at size n) final ≡ word_for this now it') omega
                   (later.holds k it' found'
-                    ∙ store_keeps_word address word now it' (inside_at rest others k it' found')
+                    ∙ store_keeps_word address word now it' (inside_at this rest others k it' found')
                         (omega only (fits, is_size, order.has_frame, order.has_plan))))
               j it found);
       }

@@ -1,59 +1,280 @@
--- Calling one of the module's own functions: the call leads where its body ends.
+-- A call, up to the callee: the words it passes go on WebAssembly's stack in order, and the callee
+-- gets them in its locals.
 
-from Prim.Native.Nat use suc, zero, ℕ
-from Wasm.Interpreter use Host, Outcome, after_call, finished, out_of_fuel, perform, run
-from Wasm.Step use Stack, State, Store, entered, split
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleDenotation.Expressions use Locals
+from RattleMini.Statements.Calls use Passed
+use RattleMachine.History
+from RattleMemory.Memory use Memory
+from Wasm.Interpreter use Host
+from Wasm.Step use Stack, State, split
 use Wasm.Syntax as W
-from Wasm.Syntax use Code, Module, done, function_in, own, ◌then◌, ◌⨾◌
-from WasmBackend.Proof.Runs use Leads, after_it, begins
-from WasmCompiler.Straight use Goes
-from native.List use length
-from std.List use [], ◌++◌
-from std.Logic use inl, inr, ◌⊎◌
-from std.Option use some
-from std.Path use refl, ◌≡◌
+from Wasm.Syntax use Module, i64_of
+from WasmBackend.Bodies use all_passed
+from WasmBackend.Proof.Frame use Activation, IsLaidOut, Scope, Stands, frame_pointer, the_frame
+from WasmBackend.Proof.Homes use IsHome, home_address, is_ordered, is_unreachable, stack_pointer
+from WasmBackend.Proof.Convention use Entry, HasArgument, IsInCaller, lent_by
+from WasmBackend.Proof.Returning use passed_is_small, shown_of
+from WasmBackend.Proof.Laying use StandsBy
+from Rattle.assembler.specs.Machine use load
+from Rattle.x64_refinement.specs.Convention use Holds, bytes_from, padded, type_of, type_size, word_bytes
+from Rattle.x64_refinement.specs.Lemmas.Values use value_size
+from RattleDenotation.Operations use Invocation
+from RattleFunction.Agreement use IsWellFormed
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Callee
+from RattleMini.Frames use Home
+from RattleMini.Objects use size
+from RattleMini.Statements.Calls use is_word
+from RattleMiniProof.Objects.Layouts use is_type_size
+from WasmBackend.Proof.Frame use encoding_in
+from WasmBackend.Proof.Laying use ArePassed, StandsFor
+from RattleFunction.Agreement use lies_on, own_part
+from RattleFunction.Proofs.Frame use whose_block
+from RattleLanguage.Bytes use end_of, range
+from RattleLanguage.Value use BlockId, Value
+from RattleMemory.Memory use Block
+from WasmBackend.Proof.Passing use IsInside, pushes_passed, word_for
+from WasmBackend.Proof.Runs use Leads, leads_done, leads_then
+from WasmBackend.Proof.Spilling use AreInside
+from WasmBackend.Proof.WordCode use Helps, code_frame
+from native.List use drop, get_elem?, length, take
+from std.List use List, [], map, reverse, reverse_aux, ◌++◌, ◌∷◌
+from std.Option use some, some-injective
+from std.Bool use Bool, false, true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Logic use inl, inr
 
-mod _ (h : Host) (m : Module) where
-  -- What the caller makes of the body's outcome: it goes on with `results` and the callee's store.
-  abbrev pub Ending : (count : ℕ) → Outcome → Store → Stack → Type 0
-  Ending count o store results =
-      (caller : State) (outer : Stack)
-      → after_call count caller outer o ≡ finished (record caller { store = store }) (results ++ outer)
+-- ---- Stacks
 
-  -- From `s`, the body ends so, unless the fuel runs out first.
-  pub record Returns (s : State) (body : Code) (count : ℕ) (store : Store) (results : Stack) : Type 0 where
-    pub goes : (fuel : ℕ)
-        → (run h m fuel s [] body ≡ out_of_fuel) ⊎ Ending count (run h m fuel s [] body) store results
+-- The first `length acc` values of `acc ++ vs`.
+pub split_append : (acc vs : Stack) → split (length acc) (acc ++ vs) ≡ some (acc, vs)
+split_append [] vs = refl
+split_append (v ∷ acc) vs = rw (split_append acc vs) refl
 
-  pub leads_call : {s : State} {vs args : Stack} {x : ℕ} {f : W.Function} {store : Store}
-      {results : Stack}
-      → function_in m x ≡ some (own f)
-      → split (length f.type.parameters) (args ++ vs) ≡ some (args, vs)
-      → Returns (record { store = s.store; locals = entered f args }) f.body (length f.type.results)
-          store results
-      → Leads h m s (args ++ vs) (W.call x ⨾ done) (record s { store = store }) (results ++ vs)
-  unfolding run perform after_call
-  leads_call {s} {vs} {args} {x} {f} {store} {results} is_own is_split body = record { goes = goes }
-    where
-      inside : State
-      inside = record { store = s.store; locals = entered f args }
+-- Values pushed one by one onto `acc`, above `vs`.
+pub split_pushed : (ws acc vs : Stack)
+    → split (length ws + length acc) (reverse_aux ws (acc ++ vs)) ≡ some (reverse_aux ws acc, vs)
+split_pushed [] acc vs =
+    subst (λ n. split n (acc ++ vs) ≡ some (acc, vs)) omega (split_append acc vs)
+split_pushed (w ∷ ws) acc vs =
+    subst (λ n. split n (reverse_aux ws ((w ∷ acc) ++ vs)) ≡ some (reverse_aux ws (w ∷ acc), vs))
+      omega (split_pushed ws (w ∷ acc) vs)
 
-      performs : (fuel : ℕ)
-          → perform h m (suc fuel) s (args ++ vs) (W.call x)
-            ≡ after_call (length f.type.results) s vs (run h m fuel inside [] f.body)
-      performs fuel = rw (is_own, is_split) refl
+pub reverse_reverse_aux : (l r s : Stack) → reverse_aux (reverse_aux l r) s ≡ reverse_aux r (l ++ s)
+reverse_reverse_aux [] r s = refl
+reverse_reverse_aux (x ∷ xs) r s = reverse_reverse_aux xs (x ∷ r) s
 
-      ends : (fuel : ℕ) (rest : Code)
-          → Goes h m (suc (suc fuel)) (after_it h m (suc fuel) rest (perform h m (suc fuel) s (args ++ vs) (W.call x)))
-              (record s { store = store }) (results ++ vs) rest
-      ends fuel rest = rw (performs fuel) (elim (body.goes fuel) [
-        | inl ran_out ↦ inl (rw ran_out refl)
-        | inr ending ↦ inr (suc fuel, omega, rw (ending s vs) refl)
-      ])
+pub append_nil : (l : Stack) → l ++ [] ≡ l
+append_nil [] = refl
+append_nil (x ∷ xs) = ap (x ∷◌) (append_nil xs)
 
-      goes : (rest : Code) (fuel : ℕ)
-          → Goes h m fuel (run h m fuel s (args ++ vs) ((W.call x ⨾ done) then rest))
-              (record s { store = store }) (results ++ vs) rest
-      goes rest zero = inl refl
-      goes rest (suc zero) = inl refl
-      goes rest (suc (suc fuel)) = rw (begins h m (suc fuel) s (args ++ vs) (W.call x) rest) (ends fuel rest)
+mod _ (h : Host) (m : Module) (this : Activation) (helps : Helps h m) where
+  -- The words a call passes, pushed in order.
+  pub pushes_all : {scope : Scope this} {touched : List History.Access} {t : ℕ} {memory : Memory}
+      {locals : Locals} {s : State}
+      (st : Stands this scope touched t memory locals s) (stack_limit : ℕ) (passed : List Passed)
+      → AreInside this passed
+      → (vs : Stack)
+      → Leads h m s vs (all_passed (code_frame (the_frame this)) stack_limit passed) s
+          (reverse_aux (map (λ it. i64_of (word_for this st.bytes it)) passed) vs)
+  unfolding all_passed
+  pushes_all st stack_limit [] _ vs = leads_done h m
+  pushes_all st stack_limit (first ∷ rest) (inside, others) vs =
+      leads_then h m (pushes_passed h m this helps st stack_limit first inside vs)
+        (pushes_all st stack_limit rest others (i64_of (word_for this st.bytes first) ∷ vs))
+
+-- ---- The callee's start
+
+mod _ {this : Activation} {scope : Scope this} where
+  -- MIR's blocks are above the scratch that the frame keeps for this scope.
+  pub blocks_are_above : {memory : Memory} {bytes : ℕ → ℕ}
+      → IsLaidOut this scope memory bytes
+      → (top : ℕ) → this.setting.stack.start ≤ top
+      → top + this.plan.limit ≤ frame_pointer this
+      → (id : BlockId) (block : Block) → own_part this.setting memory id ≡ some block
+      → lies_on (range top (end_of this.setting.stack - top)) block.addresses ≡ true
+  blocks_are_above frame top is_inside is_low id block found =
+      let order = is_ordered this in
+      elim (whose_block frame.in_frame id block found) [
+        | inl is_slot ↦ grind_qf only (scope.has_blocks id block is_slot, scope.has_top, is_low,
+            order.has_return, order.is_inside)
+        | inr is_old ↦ grind_qf only (this.start.stack_is_free id block is_old, is_low,
+            is_inside, order.has_return, order.is_inside)
+      ]
+
+mod _ (this : Activation) where
+  -- The callee's frame pointer: below the caller's frame, with room for 16 bytes.
+  abbrev pub callee_pointer : ℕ
+  callee_pointer = frame_pointer this - (this.plan.size + 16)
+
+  -- The top of the callee's stack: above it, the words the caller spills.
+  abbrev pub callee_top : (count : ℕ) → ℕ
+  callee_top count = callee_pointer + 16 + 8 * (count - 6)
+
+  -- The words, by index.
+  pub passed_at : {scope : Scope this} {memory : Memory} {bytes : ℕ → ℕ}
+      (values : List Value) (passed : List Passed)
+      → ArePassed this scope memory bytes values passed
+      → (j : ℕ) (value : Value) (it : Passed)
+      → get_elem? values j ≡ some value
+      → get_elem? passed j ≡ some it
+      → IsInside this it × StandsFor this scope memory bytes value (word_for this bytes it)
+  passed_at [] _ _ _ _ _ never _ = absurd (cc only never)
+  passed_at (_ ∷ _) [] never _ _ _ _ _ = absurd never
+  passed_at (value ∷ _) (it ∷ _) (first, _) zero v p is_v is_p =
+      rw (← some-injective _ _ is_v, ← some-injective _ _ is_p) first
+  passed_at (_ ∷ values) (_ ∷ passed) (_, others) (suc j) v p is_v is_p =
+      passed_at values passed others j v p is_v is_p
+
+  pub passed_count : {scope : Scope this} {memory : Memory} {bytes : ℕ → ℕ}
+      (values : List Value) (passed : List Passed)
+      → ArePassed this scope memory bytes values passed
+      → length passed ≡ length values
+  passed_count [] [] _ = refl
+  passed_count (_ ∷ values) (_ ∷ passed) (_, others) = ap suc (passed_count values passed others)
+  passed_count [] (_ ∷ _) never = absurd never
+  passed_count (_ ∷ _) [] never = absurd never
+
+  pub passed_inside : {scope : Scope this} {memory : Memory} {bytes : ℕ → ℕ}
+      (values : List Value) (passed : List Passed)
+      → ArePassed this scope memory bytes values passed
+      → AreInside this passed
+  passed_inside [] [] _ = tt
+  passed_inside (_ ∷ values) (_ ∷ passed) ((inside, _), others) =
+      (inside, passed_inside values passed others)
+  passed_inside [] (_ ∷ _) never = absurd never
+  passed_inside (_ ∷ _) [] never = absurd never
+
+-- ---- Lists of words
+
+pub map_at : {A B : Type 0} (f : A → B) (l : List A) (j : ℕ) (b : B)
+    → get_elem? (map f l) j ≡ some b
+    → (a : A) × (get_elem? l j ≡ some a) × (b ≡ f a)
+map_at f [] j b never = absurd (cc only never)
+map_at f (a ∷ _) zero b is = (a, refl, sym (some-injective _ _ is))
+map_at f (_ ∷ l) (suc j) b is = map_at f l j b is
+
+pub take_map : {A B : Type 0} (f : A → B) (n : ℕ) (l : List A) → take n (map f l) ≡ map f (take n l)
+take_map f zero l = refl
+take_map f (suc n) [] = refl
+take_map f (suc n) (a ∷ l) = ap (f a ∷◌) (take_map f n l)
+
+pub drop_map : {A B : Type 0} (f : A → B) (n : ℕ) (l : List A) → drop n (map f l) ≡ map f (drop n l)
+drop_map f zero l = refl
+drop_map f (suc n) [] = refl
+drop_map f (suc n) (a ∷ l) = drop_map f n l
+
+pub length_map : {A B : Type 0} (f : A → B) (l : List A) → length (map f l) ≡ length l
+length_map f [] = refl
+length_map f (a ∷ l) = ap suc (length_map f l)
+
+pub map_map : {A B C : Type 0} (f : A → B) (g : B → C) (l : List A)
+    → map g (map f l) ≡ map (λ a. g (f a)) l
+map_map f g [] = refl
+map_map f g (a ∷ l) = ap (g (f a) ∷◌) (map_map f g l)
+
+mod _ {this : Activation} {scope : Scope this} {memory : Memory} {bytes : ℕ → ℕ}
+    (frame : IsLaidOut this scope memory bytes) {some_bytes : ℕ → ℕ}
+    (well_formed : IsWellFormed this.setting memory some_bytes) (top : ℕ)
+    (is_low : top + this.plan.limit ≤ frame_pointer this) where
+  -- What the caller passes for an argument is what the callee takes.
+  pub argument_from : (value : Value) (word : ℕ) (kind : Bool)
+      → is_word (type_of value) ≡ kind
+      → StandsBy this scope memory kind bytes value word
+      → HasArgument this.setting this.image this.places memory bytes top value word
+  argument_from value word true is holds =
+      rw is (subst (λ d. Holds d (encoding_in this memory) value (word_bytes word))
+        this.same_declarations holds)
+  argument_from value word false is behind =
+      let order = is_ordered this in
+      rw is (
+        subst (λ d. IsInCaller this.setting this.image this.places memory top
+            (range word (padded (type_size d (type_of value)))))
+          this.same_declarations (record {
+          is_above = omega only (is_low, behind.is_inside, order.has_return, order.is_inside);
+          each = λ a inside.
+              let within : (word ≤ a) × (a < word + padded (value_size this.context.declarations value)) =
+                grind_qf only inside in
+              is_unreachable frame well_formed a (behind.is_ours a within.0 within.1);
+        }),
+        subst (λ d. Holds d (encoding_in this memory) value (bytes_from word bytes))
+          this.same_declarations behind.holds)
+
+mod _ (this : Activation) (scope : Scope this) (touched : List History.Access) (t : ℕ) where
+  -- The callee starts in the caller's memory and bytes, with its arguments where the convention
+  -- puts them.
+  pub entry_at_call :
+      {memory : Memory} {locals : Locals} {s : State}
+      (st : Stands this scope touched t memory locals s)
+      (callee : Callee) (values : List Value) (passed : List Passed) (home : Home) (result : Concrete)
+      → ArePassed this scope memory st.bytes values passed
+      → ((j : ℕ) (it : Passed) → get_elem? (drop 6 passed) j ≡ some it
+          → load 8 (frame_pointer this - this.plan.size + 8 * j) st.bytes ≡ word_for this st.bytes it)
+      → IsHome this home
+      → size this.context.declarations result ≡ some home.size
+      → this.plan.limit + 8 * (length passed - 6) ≤ this.plan.size
+      → Entry this.setting this.image this.places (Invocation.call callee values result) memory s.store
+          (i64_of (callee_pointer this) ∷ i64_of (home_address this home)
+            ∷ map i64_of (take 6 (map (word_for this st.bytes) passed)))
+  entry_at_call {memory} {locals} {s} st callee values passed home result are_passed spills facts sized fits =
+      let order = is_ordered this in
+      let words = map (word_for this st.bytes) passed in
+      let count : length words ≡ length passed = length_map _ passed in
+      let top = callee_top this (length words) in
+      let low = st.well_formed.is_mapped (stack_pointer this)
+        (grind_qf only (order.has_reserve, order.has_frame, order.has_return, order.is_inside)) in
+      let high = st.well_formed.is_mapped (frame_pointer this)
+        (grind_qf only (order.has_reserve, order.has_frame, order.has_return, order.is_inside)) in
+      let is_low : top + this.plan.limit ≤ frame_pointer this =
+        omega only (count, fits, low.0, order.has_frame, order.has_plan) in
+      let raddr = home_address this home in
+      let type_sized : type_size this.setting.program.declarations result ≡ home.size =
+        rw (← this.same_declarations) (is_type_size this.context.declarations result home.size sized) in
+      record {
+        start = record {
+          top = top;
+          is_lent = lent_by this.setting this.image this.places result raddr;
+          memory = memory;
+          bytes = st.bytes;
+          stack_is_free =
+              blocks_are_above st.frame.is_laid_out top
+                (omega only (is_low, low.0, order.has_reserve, order.has_frame, order.has_plan))
+                is_low;
+        };
+        same_memory = refl;
+        pointer = callee_pointer this;
+        result = raddr;
+        words = words;
+        same_count = count ∙ passed_count this values passed are_passed;
+        are_words = (omega only (high.1), omega only (high.1));
+        has_params = refl;
+        has_top = refl;
+        is_inside = omega only (is_low, order.has_return, order.is_inside);
+        spilled = λ index word found.
+            let (it, is_it, same) = map_at (word_for this st.bytes) (drop 6 passed) index word
+              (rw (← drop_map (word_for this st.bytes) 6 passed) found) in
+            subst (λ a. load 8 a st.bytes ≡ word) (omega only (low.0, order.has_frame))
+              (spills index it is_it ∙ sym same);
+        small_words = λ index word found.
+            let (it, _, same) = map_at (word_for this st.bytes) passed index word found in
+            rw same (passed_is_small this st.bytes it);
+        arguments = λ index word value is_value found.
+            let (it, is_it, same) = map_at (word_for this st.bytes) passed index word found in
+            let (_, stands) = passed_at this values passed are_passed index value it is_value is_it in
+            rw same (argument_from st.frame.is_laid_out st.well_formed top is_low value
+              (word_for this st.bytes it) _ refl stands);
+        has_result_place = λ _. record {
+          is_above = omega only (type_sized, is_low, facts.is_inside, order.has_plan,
+              order.has_return, order.is_inside);
+          each = λ a inside.
+              let within : (raddr ≤ a) × (a < raddr + padded home.size) =
+                grind_qf only (inside, type_sized) in
+              is_unreachable st.frame.is_laid_out st.well_formed a
+                (inl (inl (omega only (within, facts.is_inside))));
+        };
+        lends = λ _. refl;
+        well_formed = st.well_formed;
+        agree = st.frame.is_laid_out.in_frame.agree;
+        shown = shown_of {this = this} {touched = touched} st.shows;
+      }
