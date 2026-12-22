@@ -99,10 +99,19 @@ Held (p ∷ rest) scene s =
       ≡ some (held_value p.float (read (byte_count p.width) (scene.frame.pointer - p.depth) scene.bytes)))
     × Held rest scene s
 
+-- The memory's bytes in the promoted homes are bytes, as a store writes them: what the frame keeps
+-- there while their locals hold them.
+abbrev pub Small : List Promoted → Scene → State → Type 0
+Small promoted scene s =
+    (address : ℕ) → outside promoted scene.frame.pointer address ≡ false → s.store.memory.bytes address < 256
+
+pub small_empty : {scene : Scene} {s : State} → Small [] scene s
+small_empty _ never = absurd (cc only never)
+
 -- All that a state shows: with no promoted home, `Shows`.
 abbrev pub ShowsIn : List Promoted → Scene → State → Type 0
 ShowsIn [] scene s = View [] scene s
-ShowsIn (p ∷ rest) scene s = View (p ∷ rest) scene s × Held (p ∷ rest) scene s
+ShowsIn (p ∷ rest) scene s = View (p ∷ rest) scene s × Held (p ∷ rest) scene s × Small (p ∷ rest) scene s
 
 pub view_in : (promoted : List Promoted) {scene : Scene} {s : State} → ShowsIn promoted scene s
     → View promoted scene s
@@ -114,10 +123,15 @@ pub held_in : (promoted : List Promoted) {scene : Scene} {s : State} → ShowsIn
 held_in [] _ = tt
 held_in (_ ∷ _) it = it.1
 
+pub small_in : (promoted : List Promoted) {scene : Scene} {s : State} → ShowsIn promoted scene s
+    → Small promoted scene s
+small_in [] _ = λ _ never. absurd (cc only never)
+small_in (_ ∷ _) it = it.2
+
 pub shows_in : (promoted : List Promoted) {scene : Scene} {s : State}
-    → View promoted scene s → Held promoted scene s → ShowsIn promoted scene s
-shows_in [] view _ = view
-shows_in (_ ∷ _) view held = (view, held)
+    → View promoted scene s → Held promoted scene s → Small promoted scene s → ShowsIn promoted scene s
+shows_in [] view _ _ = view
+shows_in (_ ∷ _) view held small = (view, held, small)
 
 -- ---- Where an access goes
 

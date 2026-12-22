@@ -15,7 +15,7 @@ from RattleMiniProof.Machine.Meaning use written, AllIn, CanCompute, CanRun, Fra
 from RattleMiniProof.Machine.Scene use Fits, Scene
 from RattleMiniProof.Machine.Words use after_has_bytes, value_is_word
 from Wasm.Interpreter use Host, compute
-from Wasm.Step use Stack, State
+from Wasm.Step use Stack, State, Store
 from Wasm.Memory use is_inside, page_size
 from RattleMiniProof.Control.Passing use stored_elsewhere
 use Wasm.Syntax as W
@@ -24,7 +24,7 @@ from WasmBackend.Proof.Arithmetic use reads_same
 from WasmBackend.Proof.Runs use Leads, leads_as, leads_done, leads_if, leads_straight, leads_then
 from WasmBackend.Proof.WordCode use
     Clear, Held, Helps, Runs, View, access_local, held_home, access_memory, after_both, after_some, code_frame_in, counts,
-    local_of, outside, same_width_is, sizes, unary_runs, word_runs, float_of_access, to_word_runs, of_word_runs
+    local_of, outside, same_width_is, sizes, unary_runs, word_runs, float_of_access, to_word_runs, of_word_runs, Small
 from WasmBackend.Proof.Commands use
     Does, Room, command_runs, written_none, get_set_other, get_set_same, inside_of, room_kept, same_stored, sets_local, stored_state, stores,
     writes_stored
@@ -366,6 +366,9 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
     pub view : View promoted (scene_at bytes are) state
     pub held : Held promoted (scene_at bytes are) state
     pub room : Room t state
+    -- The memory in the promoted homes is as it was.
+    pub keeps_homes : (x : ℕ) → outside promoted frame.pointer x ≡ false
+        → state.store.memory.bytes x ≡ s.store.memory.bytes x
 
   abbrev pub DoesIn : List Promoted → Command → ℕ → Code → Type 0
   DoesIn promoted c t code =
@@ -425,6 +428,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
     held = held_kept promoted (scene_at first are) (scene_at second are') it.state it.state refl refl
         (λ x _. sym (same x)) it.held;
     room = it.room;
+    keeps_homes = it.keeps_homes;
   }
 
   -- With no promoted home, as before.
@@ -432,7 +436,10 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
       → Does h m frame fits rights helps c t code → DoesIn [] c t code
   from_plain c t code does bytes are can s view _ room vs =
       let did = does bytes are can s view room vs in
-      record { state = did.state; leads = did.leads; view = did.shows; held = tt; room = did.room }
+      record {
+        state = did.state; leads = did.leads; view = did.shows; held = tt; room = did.room;
+        keeps_homes = λ _ never. absurd (cc only never);
+      }
 
   -- The low bytes of a word, as a store of `w` keeps them.
   pub low_runs : (s : State) (w : Width) (v : ℕ) → v < 2 ^ 64 → (vs : Stack)
@@ -509,6 +516,9 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
                 s (stored_state h m frame fits rights helps s place (byte_count w) word) refl refl
                 (λ x inside. stored_elsewhere (byte_count w) place word bytes x (missed clear x inside)) held;
             room = record { apart = room.apart; fits = room.fits };
+            keeps_homes = λ x inside.
+              writes_stored (byte_count w) place word s.store.memory.bytes x
+              ∙ stored_elsewhere (byte_count w) place word s.store.memory.bytes x (missed clear x inside);
           }
 
   -- A store of exactly a promoted home sets its local.
@@ -562,6 +572,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
                 (read_stored (byte_count w) (frame.pointer - depth) word bytes ∙ ap (λ k. word % k) (sym (powers w)))
                 held;
             room = room_kept h m frame fits rights helps s t i (held_value f kept) room;
+            keeps_homes = λ _ _. refl;
           }
 
   -- A float's copy from one f64 local to another.
@@ -612,6 +623,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
               ∙ mod-eq_of_lt small)
             held;
         room = room_kept h m frame fits rights helps s t j (held_value true word) room;
+        keeps_homes = λ _ _. refl;
       }
 
   -- `float_move`'s code, where it has some.
@@ -733,7 +745,8 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
       → (t : ℕ) (c : Command) → IfSome (command_code (frame_in (p ∷ rest)) t c) (DoesIn (p ∷ rest) c t)
   unfolding command_code after CanRun compute
   commands_run_cons p rest ok t skip = λ bytes are can s view held room vs.
-      reached_same (λ _. refl) (record { state = s; leads = leads_done h m; view = view; held = held; room = room })
+      reached_same (λ _. refl)
+        (record { state = s; leads = leads_done h m; view = view; held = held; room = room; keeps_homes = λ _ _. refl })
   commands_run_cons p rest ok t (seq first later) =
       after_both {P = DoesIn (p ∷ rest) first t} {Q = DoesIn (p ∷ rest) later t} {R = DoesIn (p ∷ rest) (seq first later) t}
         (command_code (frame_in (p ∷ rest)) t first) (command_code (frame_in (p ∷ rest)) t later)
@@ -744,7 +757,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
             one.state one.view one.held one.room vs in
           reached_same (λ _. refl)
             (record { state = two.state; leads = leads_then h m one.leads two.leads; view = two.view; held = two.held;
-              room = two.room })
+              room = two.room; keeps_homes = λ x out. two.keeps_homes x out ∙ one.keeps_homes x out })
   commands_run_cons p rest ok t (branch test a b) =
       both {Q = PushesIn (p ∷ rest) test} {P = DoesIn (p ∷ rest) (branch test a b) t}
         (word_code (frame_in (p ∷ rest)) test) (words_run_in (p ∷ rest) test) λ test' pushes.
@@ -768,6 +781,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
                       view = did.view;
                       held = did.held;
                       room = did.room;
+                      keeps_homes = did.keeps_homes;
                     }))
                 λ other.
                   let not_zero : ¬ (value frame bytes test ≡ 0) = grind_qf only other in
@@ -783,11 +797,12 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
                       view = did.view;
                       held = did.held;
                       room = did.room;
+                      keeps_homes = did.keeps_homes;
                     })
   commands_run_cons p rest ok t (store w to a) = store_cons p rest ok t w to a
   commands_run_cons p rest ok t (copy zero to from) = λ bytes are can s view held room vs.
       reached_same (λ x. sym (written_none (value frame bytes to) 0 (λ i. bytes (value frame bytes from + i)) bytes x refl))
-        (record { state = s; leads = leads_done h m; view = view; held = held; room = room })
+        (record { state = s; leads = leads_done h m; view = view; held = held; room = room; keeps_homes = λ _ _. refl })
   commands_run_cons p rest ok t (copy (suc size) to from) = by_width (width_for (suc size)) refl
     where
       by_width : (o : Option Width) → width_for (suc size) ≡ o
@@ -1007,3 +1022,23 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
     writable = λ a w. rw same_store (view.writable a w);
     has_bytes = λ a r. rw same_store (view.has_bytes a (grind_qf only r));
   }
+
+  -- An address in a promoted home is one that the code may read, when each home may be read.
+  pub readable_home : (promoted : List Promoted) → Readable promoted
+      → (x : ℕ) → outside promoted frame.pointer x ≡ false → rights.may_read x ≡ true
+  readable_home [] _ _ never = absurd (cc only never)
+  readable_home (p ∷ rest) readable x out =
+      by_test (ltb (x + p.depth) frame.pointer || leb (frame.pointer + byte_count p.width) (x + p.depth))
+        (λ away. readable_home rest readable.2 x (grind_qf only (out, away)))
+        λ inside.
+          let ge : frame.pointer ≤ x + p.depth = grind_qf only inside in
+          let lt : x + p.depth < frame.pointer + byte_count p.width = grind_qf only inside in
+          readable.1 x (omega only (ge, readable.0)) (omega only (lt, readable.0))
+
+  -- Once the homes are filled from a memory that shows every byte, the memory in them holds bytes.
+  pub small_filled : (promoted : List Promoted) (bytes : ℕ → ℕ) (are : (address : ℕ) → bytes address < 256)
+      (s s' : State) → View [] (scene_at bytes are) s → s'.store ≡ s.store → Readable promoted
+      → Small promoted (scene_at bytes are) s'
+  small_filled promoted bytes are s s' view same readable x out =
+      subst (λ (st : Store). st.memory.bytes x < 256) (sym same)
+        (subst (λ v. v < 256) (sym (view.has_bytes x (grind_qf only (readable_home promoted readable x out)))) (are x))

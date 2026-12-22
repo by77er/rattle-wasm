@@ -82,7 +82,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
   back_again : (params : Stack) → reverse (reverse_aux params []) ≡ params
   back_again params = reverse_reverse_aux params [] [] ∙ append_nil params
 
-  by_fuel : (s : State) (memory : Memory) (i : Invocation) (x : ℕ) (f : W.Function)
+  pub by_fuel : (s : State) (memory : Memory) (i : Invocation) (x : ℕ) (f : W.Function)
       → function_in wasm x ≡ some (own f)
       → length f.type.parameters ≡ 6 → length f.type.results ≡ 1
       → IsFor x f i

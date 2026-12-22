@@ -41,7 +41,7 @@ from WasmBackend.Proof.HostHistory use Seen, heard_after
 from RattleDenotation.Platform use calls_in
 from WasmBackend.Proof.Answering use Answered, Ends, answers_at
 from RattleDenotation.Expressions use Locals
-from RattleLanguage.Syntax use Body, Rvalue, Statement, Ty, with_storage, assign
+from RattleLanguage.Syntax use Body, FunctionRef, Operand, Rvalue, Statement, Ty, call, with_storage, assign
 from RattleLanguage.Types use Concrete
 from RattleMini.Simple use simple
 from RattleMini.Words use Command
@@ -59,7 +59,7 @@ from WasmBackend.Proof.Control use Follows, ran_out_seen
 from WasmBackend.Proof.Host use Declined
 from WasmBackend.Proof.Kept use Spends
 from WasmBackend.Proof.Frame use Activation, Scope, Stands, StandsIn, StandsP, rights_in, the_frame
-from WasmBackend.Proof.Promoting use fill_runs, indexed_of, missing_zero, view_filled
+from WasmBackend.Proof.Promoting use fill_runs, indexed_of, missing_zero, small_filled, view_filled
 from WasmBackend.Proof.Structure use homes_readable
 from WasmBackend.Words use Promoted, fill_code, indexed_below, inside_homes, temporaries, valid
 from WasmCompiler.Correct use then-then
@@ -313,6 +313,19 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
         → Follows h wasm platform (answers (suc depth)) (StandsP this promoted scope touched t)
             (Gives this result scope) (suc depth) labels
             (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
+    -- The direct calls that keep the promoted homes in their locals (`Across.kept_ok`), given the link
+    -- step's places and the compiled functions one level of calls down.
+    pub kept_calls :
+        Linked h wasm platform (answers (suc depth)) this touched t helps (Gives this result) (suc depth) stack_limit
+          result IsFor
+        → Callees h wasm platform (answers (suc depth)) this touched t helps (Gives this result) (suc depth) stack_limit
+          result IsFor
+        → (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (name : FunctionRef) (arguments : List Operand) (code : Code)
+        → B.kept_call (code_frame_in this.promoted (the_frame this)) stack_limit this.context this.plan t to name arguments
+          ≡ some code
+        → Follows h wasm platform (answers (suc depth)) (StandsIn this scope touched t) (Gives this result scope)
+            (suc depth) labels
+            (λ locals. Den.run_statement this.context (local_types this.f) (call to name arguments) locals) code
 
   mod _ (rest : (this : Activation) → this.setting ≡ setting → (t depth : ℕ) (result : Concrete)
           → Rest this t depth result)
@@ -660,7 +673,10 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
                     (view_filled h wasm (the_frame this) this.fits rights helps c.promoted stands.bytes
                       stands.well_formed.has_bytes s1 filled.state stands.shows filled.same_store
                       (filled.others 0 (missing_zero c.promoted c.promoted_valid)))
-                    filled.held;
+                    filled.held
+                    (small_filled h wasm (the_frame this) this.fits rights helps c.promoted stands.bytes
+                      stands.well_formed.has_bytes s1 filled.state stands.shows filled.same_store
+                      (homes_readable this h wasm helps c.promoted stands c.promoted_inside));
                   room = record { apart = stands.room.apart; fits = rw filled.same_length stands.room.fits };
                 } in
               let callees : Callees h wasm platform (answers (suc depth)) this touched t helps (Gives this c.result)
@@ -680,6 +696,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
                         (suc depth) stack_limit c.result IsFor (linked this refl t depth c.result)
                         (tabled this refl t depth c.result)))
                     callees;
+                kept_calls = (rest this refl t depth c.result).kept_calls (linked this refl t depth c.result) callees;
                 returns = returns_ok h wasm platform (answers (suc depth)) this touched t helps (suc depth)
                     stack_limit c.result same_result;
                 storage = λ pointer ty body.

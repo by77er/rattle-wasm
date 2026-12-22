@@ -77,7 +77,8 @@ from WasmBackend.Proof.Simple use Apart, simple_is_done
 from RattleMini.Words use Command
 from WasmBackend.Proof.WordCode use Helps, code_frame_in, held_in, shows_in, view_in
 from WasmBackend.Proof.Promoting use
-    PushesIn, Readable, Writable, fill_runs, flush_runs, held_kept_in, indexed_of, missing_zero, valid_empty, view_filled, words_run_in
+    PushesIn, Readable, Writable, fill_runs, flush_runs, held_kept_in, indexed_of, missing_zero, small_filled, valid_empty, view_filled,
+    words_run_in
 from WasmBackend.Words use Promoted, around, command_code, fill_code, flush_code, guarded, indexed_below, inside_homes, valid
 from WasmCompiler.Compile use under
 from WasmCompiler.Correct use then-then
@@ -193,6 +194,12 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         → Follows h wasm platform answers (Fits scope) (Gives scope) limit labels
             (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
     pub calls : (to : ℕ) (name : FunctionRef) (arguments : List Operand) → ProvesQ [] (call to name arguments)
+    -- The direct calls that keep the promoted homes in their locals (`Bodies.kept_call`).
+    pub kept_calls : (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (name : FunctionRef) (arguments : List Operand)
+        (code : Code)
+        → B.kept_call cframe stack_limit this.context this.plan t to name arguments ≡ some code
+        → Follows h wasm platform answers (Fits scope) (Gives scope) limit labels
+            (λ locals. Den.run_statement this.context (local_types this.f) (call to name arguments) locals) code
     pub returns : (a : Operand) → Proves (return a)
     pub storage : (pointer : ℕ) (ty : Ty) (body : Body)
         → ProvesBody body → Proves (with_storage pointer ty body)
@@ -299,7 +306,9 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         shows = shows_in promoted
           (view_filled h wasm (the_frame this) this.fits rights helps promoted fits.bytes fits.well_formed.has_bytes
             s filled.state fits.shows filled.same_store (filled.others 0 (missing_zero promoted ok)))
-          filled.held;
+          filled.held
+          (small_filled h wasm (the_frame this) this.fits rights helps promoted fits.bytes fits.well_formed.has_bytes
+            s filled.state fits.shows filled.same_store (homes_readable this h wasm helps promoted fits inside));
         room = record { apart = fits.room.apart; fits = rw filled.same_length fits.room.fits };
       } in
       elim (filled.leads.goes rest fuel) [
@@ -662,16 +671,34 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       by_simply (some c) is is_code = simply_case scope labels (assign to rvalue) code (is ∙ is_code)
       by_simply none _ is_code =
           by_float (B.float_code (cfQ this.promoted) stack_limit this.context this.plan t to rvalue) refl is_code
-  leaf_case : (statement : Statement) → IsControl statement ≡ false → P statement
-  unfolding run_statement B.function_call B.call_target B.spilled B.all_passed B.spared
-  leaf_case (assign to rvalue) _ = assign_case to rvalue
-  leaf_case (call to name arguments) _ = λ scope top depth exits labels code matches at_top found.
+  -- A call: with the promoted homes kept in their locals, or else `around` its code with none.
+  call_case : (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (name : FunctionRef) (arguments : List Operand)
+      (top : ℕ) (code : Code) → scope.top ≤ top
+      → (o : Option Code) → B.kept_call (cfQ this.promoted) stack_limit this.context this.plan t to name arguments ≡ o
+      → B.either (cframe h wasm platform answers this touched t Gives limit stack_limit result) stack_limit this.context
+          this.plan t o
+          (λ _. around this.promoted t
+            (B.call_statement (cframe h wasm platform answers this touched t Gives limit stack_limit result) stack_limit
+              this.context this.plan t to name arguments top))
+        ≡ some code
+      → F scope labels (λ locals. Den.run_statement this.context (local_types this.f) (call to name arguments) locals) code
+  unfolding B.function_call B.call_target B.spilled B.all_passed B.spared run_statement
+  call_case scope labels to name arguments top code at_top (some c) is found =
+      leaves.kept_calls scope labels to name arguments code (is ∙ found)
+  call_case scope labels to name arguments top code at_top none _ found =
       by_around h wasm platform answers this touched t helps Gives limit stack_limit result this.promoted
         (B.call_statement (cfQ []) stack_limit this.context this.plan t to name arguments top) scope labels
         (λ locals. Den.run_statement this.context (local_types this.f) (call to name arguments) locals) code
         this.promoted_valid this.promoted_inside found
         λ c is_c labels'.
           leaves.calls to name arguments scope top 0 [] labels' c (λ _ _ never. absurd (cc only never)) at_top is_c
+
+  leaf_case : (statement : Statement) → IsControl statement ≡ false → P statement
+  unfolding run_statement B.function_call B.call_target B.spilled B.all_passed B.spared
+  leaf_case (assign to rvalue) _ = assign_case to rvalue
+  leaf_case (call to name arguments) _ = λ scope top depth exits labels code matches at_top found.
+      call_case scope labels to name arguments top code at_top
+        (B.kept_call (cfQ this.promoted) stack_limit this.context this.plan t to name arguments) refl found
   leaf_case (return a) _ = leaves.returns a
   leaf_case (Statement.cond _ _ _) never = absurd (cc only never)
   leaf_case (switch _ _) never = absurd (cc only never)

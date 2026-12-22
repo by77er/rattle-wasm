@@ -40,7 +40,7 @@ from WasmBackend.Proof.Assigning use SameRights
 from WasmBackend.Proof.Assigning use IsDoneBy, IsOwed, Poised, view_of
 from WasmBackend.Proof.Control use After, Follows, Here, choose_here, goes_on, may_fault, prefixed, ran_out_seen, returns, spent
 from WasmBackend.Proof.Frame use Activation, Scope, StandsP, rights_in, scene_of, the_frame
-from WasmBackend.Proof.WordCode use View, code_frame_in, held_in, shows_in, view_in
+from WasmBackend.Proof.WordCode use View, code_frame_in, held_in, shows_in, small_in, view_in
 from WasmBackend.Proof.Promoting use held_kept_in, DoesIn, PushesIn, commands_run_in, words_run_in
 from WasmBackend.Words use Promoted, valid
 from Prim.Native.Nat use ◌<◌
@@ -130,7 +130,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                     writable = did.view.writable;
                     has_bytes = did.view.has_bytes;
                   })
-                  (held_kept_in promoted refl refl did.held);
+                  (held_kept_in promoted refl refl did.held)
+                  (λ x out. subst (λ v. v < 256) (sym (did.keeps_homes x out)) (small_in promoted st.shows x out));
                 room = did.room;
               })
               (heard_after {trace = trace} {trace' = trace} {s = s} {s' = did.state} did.leads.keeps refl heard)

@@ -82,7 +82,7 @@ from WasmBackend.Proof.Structure use ProvesQ, ProvesBodyQ, cframeQ
 from WasmBackend.Proof.WordCode use Helps, Shows, code_frame
 from WasmBackend.Words use Promoted, command_code, valid
 from WasmBackend.Proof.Promoting use DoesIn, commands_run_in, held_kept_in
-from WasmBackend.Proof.WordCode use ShowsIn, View, code_frame_in, held_in, shows_in, view_in
+from WasmBackend.Proof.WordCode use ShowsIn, View, code_frame_in, held_in, shows_in, small_in, view_in
 from WasmBackend.Proof.Frame use StandsP
 from WasmCompiler.Correct use then-then
 from native.Bool use eqb, leb, ltb
@@ -305,6 +305,7 @@ mod _ {this : Activation} where
       shows_in promoted {s = s}
         (views_within {promoted = promoted} {hp = hp} {later = later} fewer (view_in promoted it))
         (held_kept_in promoted refl refl (held_in promoted it))
+        (small_in promoted it)
 
   pub shown_within : {memory later : Memory} {bytes : ℕ → ℕ} {store : _}
       → ((a : ℕ) → is_readable_in this.setting later a ≡ true
@@ -746,7 +747,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                           writable = did.view.writable;
                           has_bytes = did.view.has_bytes;
                         })
-                        (held_kept_in promoted refl refl did.held);
+                        (held_kept_in promoted refl refl did.held)
+                        (λ x out. subst (λ v. v < 256) (sym (did.keeps_homes x out)) (small_in promoted st.shows x out));
                       room = did.room;
                     } in
                     subst (λ o. ThenIn inner labels (now_of m1 here.trace) (Den.run_body this.context (local_types this.f) body changed) vs rest o)

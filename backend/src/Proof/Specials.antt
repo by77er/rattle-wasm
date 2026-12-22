@@ -115,6 +115,7 @@ from WasmBackend.Proof.AtomicOps use atomic_done
 from WasmBackend.Proof.Statements use done_by
 from WasmBackend.Proof.FloatOps use follows_binary, follows_binary_in, follows_rounding_cast, follows_rounding_cast_in
 from WasmBackend.Proof.Bulk use simple_bulk
+from WasmBackend.Proof.Across use kept_ok
 from WasmBackend.Proof.Vectors use simple_vector
 use WasmBackend.Proof.Functions as F
 from WasmBackend.Words use command_code
@@ -261,4 +262,9 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
       };
       specials = specials;
       floats = floats;
+      kept_calls =
+          kept_ok h wasm platform (answers (suc depth)) this touched t helps (Gives this result) (suc depth) stack_limit
+            result
+            (F.IsFor h wasm helps stops target setting image places thread stack_limit low_limit small_limit small_thread
+              no_thread stack_low image_not_null static_address has_tables places_fit is_for_x86 target_is touched);
     }

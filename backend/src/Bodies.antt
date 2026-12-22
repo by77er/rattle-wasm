@@ -18,7 +18,7 @@ from RattleDenotation.Denotation use context_of
 from RattleDenotation.Tables use late_method
 from RattleLanguage.Options use all, bind, find, is_some, only_if, traverse, ◌>>=◌
 from RattleLanguage.Syntax use
-    AbortKind, Arms, Body, Function, FunctionId, FunctionRef, IntTy, Intrinsic, Operand, Rvalue,
+    AbortKind, Arms, Body, Function, FunctionId, FunctionRef, IntTy, Intrinsic, Operand, Rvalue, function,
     Statement, Ty, abort, arm, assign, atomic_load, atomic_store, block, call, compare_exchange,
     exit, fence, fetch, intrinsic, label, loop, map_pages, otherwise, remap_pages, wrapping,
     return, skip, switch, system_call, unmap_pages, unreachable, user_abort, with_storage,
@@ -231,6 +231,11 @@ unfoldable pub all_codes : List Code → Code
 all_codes [] = done
 all_codes (first ∷ rest) = first then all_codes rest
 
+-- Code that is there only with some promoted home.
+abbrev pub if_promoted : List Promoted → Option Code → Option Code
+if_promoted [] _ = none
+if_promoted (_ ∷ _) code = code
+
 mod _ (frame : Frame) (stack_limit : ℕ) where
   -- ---- Words that a call passes
 
@@ -253,6 +258,12 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
   unfoldable pub all_passed : List Passed → Code
   all_passed [] = done
   all_passed (first ∷ rest) = passed_code first then all_passed rest
+
+  -- Passed words, each from its home's local if it is promoted.
+  unfoldable pub all_words : List Passed → Option Code
+  all_words [] = some done
+  all_words (first ∷ rest) =
+      bind (passed_word first) λ code. bind (all_words rest) λ others. some (code then others)
 
   -- Words past the sixth go to the bottom of the caller's frame, `size` below its pointer.
   unfoldable pub spilled : (size index : ℕ) → List Passed → Code
@@ -330,12 +341,13 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       some (passed_code passed then widened modulus)
 
     -- `result` is the function's result type.
-    -- The promoted homes go back to the frame before the function returns. A value that is not a
-    -- word is written through the caller's address, which no promoted home may be, so then there are none.
+    -- A word goes back from its home's local or the frame: the promoted homes stay in their locals,
+    -- since the memory in them holds bytes. A value that is not a word is written through the
+    -- caller's address with every home in the frame, so they go back to it first.
     unfoldable pub return_code : (result : Concrete) → Operand → Option Code
     return_code result a = elim (is_word result) [
       | true ↦ bind (as_word context plan a) λ it. bind (passed_word it) λ code.
-          some (flush_code frame.promoted then code then one W.return)
+          some (code then one W.return)
       | false ↦ do
         writes ←
             Operands.write context plan frame.places a
@@ -582,6 +594,29 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       some (it' then float_change from into then kept)
     float_code _ _ = none
 
+    -- A direct call of at most four words, each a word itself, whose result is a word or has no
+    -- bytes (as a panic's `!`, whose word `keep_in` drops).
+    unfoldable pub kept_direct : (to : ℕ) → FunctionRef → List Operand → Option Code
+    kept_direct to (function id generics) arguments = do
+      home ← plan.home to
+      target ← Operands.callee_code context plan frame.places (function id generics)
+      passed ← traverse (as_word context plan) arguments
+      _ ← only_if (leb (length passed) 4 && (is_word home.type || eqb home.size 0)) tt
+      how ← call_target target (length passed)
+      words ← all_words (padded passed)
+      kept ← keep_in home
+      some (callee_frame plan
+          then ((W.local_get frame_pointer ⨾ number_code home.depth then one (W.binary W.i64 W.sub))
+            then (words then (how then kept))))
+    kept_direct _ _ _ = none
+
+    -- Such a call, with some promoted homes: they stay in their locals, since the callee keeps the
+    -- caller's frame and the caller's locals come back after the call. The memory in them may be
+    -- old, which the callee does not read. The result goes where `keep_in` has it. Else `none`, and
+    -- the call goes `around`.
+    abbrev pub kept_call : (to : ℕ) → FunctionRef → List Operand → Option Code
+    kept_call to name arguments = if_promoted frame.promoted (kept_direct to name arguments)
+
     -- `depth` counts the WebAssembly labels around the code, and `exits` has the depth of each of
     -- MIR's: a block's end or a loop's start.
     unfoldable mutual
@@ -590,8 +625,8 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
           either (simply (assign to rvalue)) λ _. either (float_code to rvalue)
             λ _. around frame.promoted temporary (special to rvalue)
       run_statement _ (call to name arguments) top _ _ =
-          around frame.promoted temporary
-            (call_statement to name arguments top)
+          either (kept_call to name arguments)
+            λ _. around frame.promoted temporary (call_statement to name arguments top)
       run_statement result (with_storage pointer ty body) top depth exits = do
         begun ← begin_storage pointer ty top
         rest ← run_body result body begun.1 depth exits
@@ -726,7 +761,8 @@ unfoldable mutual
 -- Whether the statement's code keeps the promoted homes in their locals, rather than putting them
 -- back in the frame around it (`around`), as a call does. Control statements are taken as such.
 abbrev pub is_direct : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → Statement → Bool
-is_direct _ _ _ _ _ (call _ _ _) = false
+is_direct frame stack_limit context plan temporary (call to name arguments) =
+    is_some (kept_call frame stack_limit context plan temporary to name arguments)
 is_direct _ _ _ _ _ (with_storage _ _ _) = true
 is_direct _ _ _ _ _ (with_witness _ _ _ _ _) = true
 is_direct _ _ _ _ _ (Statement.cond _ _ _) = true
@@ -766,6 +802,8 @@ unfoldable mutual
       costly_body frame stack_limit context plan temporary inside body
   costly_statement frame stack_limit context plan temporary _ (loop body) _ =
       costly_body frame stack_limit context plan temporary (not (loops_body body)) body
+  -- A system call costs far more than putting the homes back around it: it never makes a loop costly.
+  costly_statement _ _ _ _ _ _ (assign _ (intrinsic (system_call _) _)) _ = false
   costly_statement frame stack_limit context plan temporary inside statement rest =
       inside && not (is_cold rest) && not (is_direct frame stack_limit context plan temporary statement)
 
@@ -798,6 +836,8 @@ direct_code frame stack_limit context plan temporary (assign to rvalue) =
       | some code ↦ some code
       | none ↦ float_code frame stack_limit context plan temporary to rvalue
     ]
+direct_code frame stack_limit context plan temporary (call to name arguments) =
+    kept_call frame stack_limit context plan temporary to name arguments
 direct_code frame _ context plan temporary statement =
     Simple.simple context plan frame.places statement >>= command_code frame temporary
 
@@ -850,12 +890,14 @@ keep_used used index (p ∷ rest) =
       (record p { index = index } ∷ keep_used used (suc index) rest)
       (keep_used used index rest)
 
--- Each statement that is not direct costs a store and a load of every promoted home, and the homes
--- pay for themselves in loops: so the homes stay in the frame unless the body has loops and every
--- statement in its innermost loops is direct or on its way to a trap. Outer loops run their
--- statements once for many runs of an inner loop, so they may go around. Of the homes, only those
--- that the innermost loops use are kept in locals: the others would cost at each `around` and gain
--- little. (A choice of the compiler: the code is proved whichever it makes.)
+-- Each statement that is not direct costs a store and a load of every promoted home (a direct call
+-- with words keeps them in their locals, `kept_call`, so it counts as direct). In a body with loops
+-- the homes pay for themselves in the innermost ones: they stay in the frame unless every statement
+-- there is direct or on its way to a trap; outer loops run their statements once for many runs of an
+-- inner loop, so they may go around. A body without loops, such as a recursive function's, keeps its
+-- homes in locals when every statement in it is so. Of the homes, only those that these statements
+-- use are kept in locals: the others would cost at each `around` and at the start, and gain little.
+-- (A choice of the compiler: the code is proved whichever it makes.)
 abbrev pub chosen_among : Frame → (stack_limit : ℕ) → Context → Plan → (count locals : ℕ) → Body → (split : Bool)
     → List Promoted
 chosen_among frame stack_limit context plan count locals body split =
@@ -863,8 +905,9 @@ chosen_among frame stack_limit context plan count locals body split =
     let found = candidates split plan.home base 0 locals [] in
     let with_found = record frame { promoted = found } in
     let temporary = base + length found in
-    cond (not (loops_body body) || costly_body with_found stack_limit context plan temporary false body) []
-      (keep_used (loop_locals with_found stack_limit context plan temporary false body) base found)
+    let whole = not (loops_body body) in
+    cond (costly_body with_found stack_limit context plan temporary whole body) []
+      (keep_used (loop_locals with_found stack_limit context plan temporary whole body) base found)
 
 -- The homes that a function's body keeps in locals, from its first own local on (its temporaries
 -- come after them), if they are apart and in the frame; else none.

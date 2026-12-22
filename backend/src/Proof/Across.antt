@@ -1,0 +1,881 @@
+-- A call that keeps the promoted homes in their locals (`Bodies.kept_call`): a direct call of at
+-- most four words, each a word itself, whose result is a word.
+--
+-- The callee starts with the caller's bytes but in the promoted homes, where it has the memory's:
+-- bytes (`WordCode.Small`), and the caller's own, which the callee neither reads nor writes. Back
+-- from it, the frame has the callee's bytes but in the promoted homes, where it has its own: the
+-- call gives the caller its locals back, and they still hold them. The result goes where `keep_in`
+-- has it (`FloatOps.keeps_value_in`). After `Calls` (the call's tree and the callee's ends) and
+-- `Returned` (the frame back from the callee).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Machine use byte_count
+from RattleDenotation.Expressions use Locals, read, update
+from RattleFunction.Agreement use IsWellFormed, is_private
+from RattleFunction.Proofs.Blocks use by_test
+from RattleFunction.Proofs.Frame use Grows, InFrame, callers_stay_private, frame_after_others
+from RattleLanguage.Options use traverse
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Operand
+from RattleLanguage.Value use Callee, Value
+from RattleDenotation.Operations use Invocation
+from RattleMemory.Memory use Memory
+from RattleMini.Frames use Home
+from RattleMini.Statements.Calls use Passed, a_number, as_word, is_word
+use RattleMachine.History
+from RattleMiniProof.Invariant use Heap
+from Wasm.Interpreter use Host
+from Wasm.Step use Stack, State, Store
+from Wasm.Syntax use Code, Module, done, i64_of, ◌then◌, ◌⨾◌
+from WasmBackend.Bodies use all_words, passed_word
+from WasmBackend.Proof.Areas use ready_private
+from WasmBackend.Proof.Assigning use stays_well_formed
+from WasmBackend.Proof.CallSite use blocks_are_above, callee_pointer, callee_top, length_map, map_at
+from WasmBackend.Proof.Convention use Entry, Exit, Shown, lent_by
+from WasmBackend.Proof.Frame use
+    Activation, Described, IsFrame, IsLaidOut, Scope, StandsIn, StandsP, encoding_in, frame_pointer, rights_in, scene_of,
+    the_frame
+from WasmBackend.Proof.Homes use
+    IsOwn, IsScratch, home_address, in_frame_after, is_ordered, is_unreachable, stack_pointer, still_laid_out,
+    with_others_changes
+from WasmBackend.Proof.Passing use IsInWord, IsInside, pushes_passed_in, word_for, word_found
+from WasmBackend.Proof.Promoting use found_inside, held_kept
+from WasmBackend.Proof.Returned use writable_is_readable
+from WasmBackend.Proof.Returning use home_own, passed_is_small, reach_of_shown
+from WasmBackend.Proof.Runs use Leads, leads_done, leads_then
+from WasmBackend.Proof.Spilling use AreInside
+from WasmBackend.Proof.WordCode use Held, Helps, View, code_frame_in, held_in, outside, shows_in, small_in, view_in
+from WasmBackend.Words use Promoted, inside_homes
+from Rattle.x64_refinement.specs.Convention use Holds, bytes_from, type_of, type_size, word_bytes
+from Rattle.x64_refinement.specs.Lemmas.Values use holds_moves
+from RattleMiniProof.Objects.Layouts use is_type_size
+from RattleMiniProof.Objects.Typing use size_of_value
+from WasmBackend.Proof.Frame use HasValue
+from WasmBackend.Proof.Homes use with_value
+from WasmBackend.Proof.Runs use leads_straight
+from RattleDenotation.Context use concrete, has_type
+use RattleDenotation.Denotation as Den
+from RattleDenotation.Denotation use Flow, finish_with, or_fault
+from RattleDenotation.Expressions use callee_too_deep, read_callee
+from RattleDenotation.Operations use Call, Op
+from RattleDenotation.Platform use calls_in
+from RattleLanguage.Options use bind, only_if
+from RattleLanguage.Proofs.Options use only_if_found
+from RattleLanguage.Syntax use FunctionRef, GenericArg, Ty, call, function, indirect, indirect_c, local_types, method
+from RattleLanguage.Types use Concrete
+from RattleMiniProof.Control.Passing use same_kind
+from RattleMiniProof.Objects.Typing use is_of_type
+from RattleTrees.Node use op, ◌⊕◌
+from RattleTrees.Proofs.Tree use pure-bind, root-bind, root-node
+from RattleTrees.Tree use Tree, pure, root, trigger, ◌>>=◌
+from Wasm.Interpreter use Outcome, after_call, run
+use Wasm.Syntax as W
+use WasmBackend.Bodies as B
+from WasmBackend.Bodies use if_promoted
+from WasmBackend.Proof.Answering use Ends
+use WasmBackend.Proof.Answering as A
+from WasmBackend.Proof.Calls use Callees, Through, called, enters, faults_anyway, short
+from WasmBackend.Proof.Control use Follows, After, goes_on, halts, may_fault, prefixed, ran_out_seen, returns, spent, stops
+from WasmBackend.Proof.FloatOps use keeps_value_in
+from WasmBackend.Proof.HostHistory use Heard, Seen, heard_after
+from WasmBackend.Proof.Reaches use
+    Answers, Now, Platform, Trace, now_of, call_aborts, call_faults, call_pauses, call_stops, faults, faults-bind, pauses
+from WasmBackend.Proof.Runs use after_it
+from WasmCompiler.Correct use then-then
+from RattleMini.Item use function_item
+from RattleMini.Operands use callee_code
+from RattleMini.Words use Word, address_of, below
+from WasmBackend.Bodies use call_target, callee_frame, first_own, padded
+from WasmBackend.Proof.CallSite use map_map, pad_map
+from WasmBackend.Proof.Calls use pad_inside, slots_length, take_inside
+from WasmBackend.Proof.Direct use Linked, by_fuel, same_callee
+from WasmBackend.Proof.Homes use IsHome, home_facts
+from WasmBackend.Proof.Promoting use PushesIn, words_run_in
+from WasmBackend.Proof.Runs use leads_as
+from WasmBackend.Proof.Statements use from_some
+from WasmBackend.Words use number_code, one, word_code
+from WasmBackend.Words use frame_pointer as fp_local
+from native.Bool use eqb, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb
+from native.List use drop, get_elem?, length, length-drop, replicate, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, reverse_aux, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The promoted homes
+
+mod _ (this : Activation) where
+  -- No promoted home has a byte of the frame's top 64.
+  pub outside_high : (promoted : List Promoted) → inside_homes this.plan.homes_end promoted ≡ true
+      → (x : ℕ) → frame_pointer this ≤ x + 64 → outside promoted (frame_pointer this) x ≡ true
+  unfolding inside_homes
+  outside_high [] _ _ _ = refl
+  outside_high (p ∷ rest) ok x high =
+      let deep : 64 + byte_count p.width ≤ p.depth = (leb-eq-true_iff _ _).0 (grind_qf only ok) in
+      let later : outside rest (frame_pointer this) x ≡ true = outside_high rest (grind_qf only ok) x high in
+      let here : leb (frame_pointer this + byte_count p.width) (x + p.depth) ≡ true =
+        (leb-eq-true_iff _ _).1 (omega only (deep, high)) in
+      grind_qf only (here, later)
+
+-- ---- Words that are words
+
+mod _ (this : Activation) where
+  -- Each value is a word, and the word passed for it holds it.
+  abbrev pub AreWords : Memory → (bytes : ℕ → ℕ) → List Value → List Passed → Type 0
+  AreWords _ _ [] [] = Unit
+  AreWords memory bytes (value ∷ values) (it ∷ rest) =
+      (IsInside this it × IsInWord this memory value (word_for this bytes it) × (is_word (type_of value) ≡ true))
+      × AreWords memory bytes values rest
+  AreWords _ _ _ _ = ⊥
+
+  pub words_at : {memory : Memory} {bytes : ℕ → ℕ} (values : List Value) (passed : List Passed)
+      → AreWords memory bytes values passed
+      → (j : ℕ) (value : Value) (it : Passed)
+      → get_elem? values j ≡ some value
+      → get_elem? passed j ≡ some it
+      → IsInside this it × IsInWord this memory value (word_for this bytes it) × (is_word (type_of value) ≡ true)
+  words_at [] _ _ _ _ _ never _ = absurd (cc only never)
+  words_at (_ ∷ _) [] never _ _ _ _ _ = absurd never
+  words_at (value ∷ _) (it ∷ _) (first, _) zero v p is_v is_p =
+      rw (← some-injective _ _ is_v, ← some-injective _ _ is_p) first
+  words_at (_ ∷ values) (_ ∷ passed) (_, others) (suc j) v p is_v is_p =
+      words_at values passed others j v p is_v is_p
+
+  pub words_count : {memory : Memory} {bytes : ℕ → ℕ} (values : List Value) (passed : List Passed)
+      → AreWords memory bytes values passed
+      → length passed ≡ length values
+  words_count [] [] _ = refl
+  words_count (_ ∷ values) (_ ∷ passed) (_, others) = ap suc (words_count values passed others)
+  words_count [] (_ ∷ _) never = absurd never
+  words_count (_ ∷ _) [] never = absurd never
+
+  pub words_inside : {memory : Memory} {bytes : ℕ → ℕ} (values : List Value) (passed : List Passed)
+      → AreWords memory bytes values passed
+      → AreInside this passed
+  words_inside [] [] _ = tt
+  words_inside (_ ∷ values) (_ ∷ passed) ((inside, _, _), others) = (inside, words_inside values passed others)
+  words_inside [] (_ ∷ _) never = absurd never
+  words_inside (_ ∷ _) [] never = absurd never
+
+  -- The words of arguments that are all words.
+  pub words_found : {scope : Scope this} {locals : Locals} {memory : Memory} {bytes : ℕ → ℕ}
+      (arguments : List Operand) (passed : List Passed) (values : List Value)
+      → traverse (as_word this.context this.plan) arguments ≡ some passed
+      → traverse (read this.context locals) arguments ≡ some values
+      → IsFrame this scope locals memory bytes
+      → ((address : ℕ) → bytes address < 256)
+      → AreWords memory bytes values passed
+  words_found [] _ _ found is_read _ _ =
+      rw (← some-injective _ _ found, ← some-injective _ _ is_read) tt
+  words_found {locals = locals} (a ∷ rest) passed values found is_read frame are =
+      let (it, is_it, r1) = bind_found (as_word this.context this.plan a) _ found in
+      let (its, is_its, same) =
+        bind_found (traverse (as_word this.context this.plan) rest) (λ (l : List Passed). some (it ∷ l)) r1 in
+      let (value, is_value, r2) = bind_found (read this.context locals a) _ is_read in
+      let (others, others_read, same2) =
+        bind_found (traverse (read this.context locals) rest) (λ (l : List Value). some (value ∷ l)) r2 in
+      let (inside, holds, is) = word_found this a it value is_it is_value frame are in
+      rw (← some-injective _ _ same, ← some-injective _ _ same2)
+        ((inside, holds, is), words_found rest its others is_its others_read frame are)
+
+mod _ (h : Host) (m : Module) (this : Activation) (helps : Helps h m) where
+  -- The words, each from its local or the memory, pushed in order.
+  pub pushes_words : {promoted : List Promoted} {scope : Scope this} {touched : List History.Access} {t : ℕ}
+      {memory : Memory} {locals : Locals} {s : State}
+      (st : StandsP this promoted scope touched t memory locals s) (stack_limit : ℕ) (passed : List Passed) (c : Code)
+      → all_words (code_frame_in promoted (the_frame this)) stack_limit passed ≡ some c
+      → AreInside this passed
+      → View promoted (scene_of this (record { memory = memory; touched = touched }) st.bytes st.well_formed.has_bytes) s
+      → Held promoted (scene_of this (record { memory = memory; touched = touched }) st.bytes st.well_formed.has_bytes) s
+      → (vs : Stack)
+      → Leads h m s vs c s (reverse_aux (map (λ it. i64_of (word_for this st.bytes it)) passed) vs)
+  unfolding all_words
+  pushes_words {s = s} st stack_limit [] c found _ _ _ vs =
+      let same : done ≡ c = some-injective _ _ found in
+      subst (λ x. Leads h m s vs x s vs) same (leads_done h m)
+  pushes_words {promoted} {s = s} st stack_limit (first ∷ rest) c found (inside, others) view held vs =
+      let (c1, is1, r) = bind_found (passed_word (code_frame_in promoted (the_frame this)) stack_limit first) _ found in
+      let (c2, is2, same) = bind_found (all_words (code_frame_in promoted (the_frame this)) stack_limit rest) _ r in
+      rw (← some-injective _ _ same)
+        (leads_then h m (pushes_passed_in h m this helps st stack_limit first c1 is1 inside s view held vs)
+          (pushes_words st stack_limit rest c2 is2 others view held (i64_of (word_for this st.bytes first) ∷ vs)))
+
+-- ---- The result's home
+
+-- A kept call's result is a word, or has no bytes (as a panic's `!`): nothing is lent.
+abbrev pub KeptHome : Activation → Home → Type 0
+KeptHome this home =
+    (is_word home.type ≡ true)
+    ⊎ ((is_word home.type ≡ false) × (home.size ≡ 0) × IsHome this home)
+
+pub empty_size : (this : Activation) (home : Home) → home.size ≡ 0 → IsHome this home
+    → type_size this.setting.program.declarations home.type ≡ 0
+empty_size this home no_bytes facts =
+    rw (← this.same_declarations) (is_type_size this.context.declarations home.type home.size facts.has_size) ∙ no_bytes
+
+pub nothing_lent : (this : Activation) (home : Home) → KeptHome this home → (a : ℕ)
+    → lent_by this.setting this.image this.places home.type (home_address this home) a ≡ false
+nothing_lent this home (inl word) a = rw word refl
+nothing_lent this home (inr (not_word, no_bytes, facts)) a = rw (not_word, empty_size this home no_bytes facts) (grind_qf only)
+
+-- ---- The callee's start
+
+mod _ (this : Activation) (scope : Scope this) (touched : List History.Access) (t : ℕ)
+    {memory : Memory} {locals : Locals} {s : State} (st : StandsIn this scope touched t memory locals s) where
+  -- The caller's bytes, but the memory's in the promoted homes.
+  abbrev pub entry_bytes : ℕ → ℕ
+  entry_bytes x = cond (outside this.promoted (frame_pointer this) x) (st.bytes x) (s.store.memory.bytes x)
+
+  pub entry_outside : (x : ℕ) → outside this.promoted (frame_pointer this) x ≡ true → entry_bytes x ≡ st.bytes x
+  entry_outside x out = rw out refl
+
+  pub entry_are : (x : ℕ) → entry_bytes x < 256
+  entry_are x =
+      by_test (outside this.promoted (frame_pointer this) x)
+        (λ out. rw out (st.well_formed.has_bytes x))
+        λ home. rw home (small_in this.promoted st.shows x home)
+
+  pub entry_changes : (x : ℕ) → (entry_bytes x ≡ st.bytes x) ⊎ (IsOwn this x ⊎ IsScratch this scope x)
+  entry_changes x =
+      by_test (outside this.promoted (frame_pointer this) x)
+        (λ out. inl (rw out refl))
+        λ home. inr (inl (home_own this this.promoted this.promoted_inside x home))
+
+  pub entry_private : (x : ℕ) → (entry_bytes x ≡ st.bytes x) ⊎ (is_private this.setting memory x ≡ true)
+  entry_private x = elim (entry_changes x) [
+    | inl same ↦ inl same
+    | inr ours ↦ inr (is_unreachable st.frame.is_laid_out st.well_formed x ours)
+  ]
+
+  pub entry_well_formed : IsWellFormed this.setting memory entry_bytes
+  entry_well_formed = stays_well_formed entry_bytes st.well_formed entry_are entry_private
+
+  pub entry_in_frame : InFrame this.start (Described this) scope.blocks memory entry_bytes
+  entry_in_frame = in_frame_after st.frame.is_laid_out st.well_formed entry_bytes entry_changes
+
+  shows_entry : (x : ℕ) → (rights_in this (record { memory = memory; touched = st.seen })).may_read x ≡ true
+      → s.store.memory.bytes x ≡ entry_bytes x
+  shows_entry x r =
+      by_test (outside this.promoted (frame_pointer this) x)
+        (λ out. rw out ((view_in this.promoted st.shows).has_bytes x (grind_qf only (out, r))))
+        λ home. rw home refl
+
+  pub entry_shown : Shown this.setting this.image this.places memory entry_bytes s.store
+  entry_shown = record {
+    small = (view_in this.promoted st.shows).small;
+    readable = λ x r. (view_in this.promoted st.shows).readable x (grind_qf only r);
+    has_bytes = λ x r. shows_entry x (grind_qf only r);
+    locals_shown = λ x area.
+        let may : (rights_in this (record { memory = memory; touched = st.seen })).may_read x ≡ true =
+          grind_qf only (this.has_tables.locals_in x area) in
+        ((view_in this.promoted st.shows).readable x may, shows_entry x may);
+  }
+
+  -- The callee's stack is below the caller's scratch.
+  pub entry_low : (count : ℕ) → count ≤ 4 → callee_top this count + this.plan.limit ≤ frame_pointer this
+  entry_low count few =
+      let order = is_ordered this in
+      let low = st.well_formed.is_mapped (stack_pointer this)
+        (grind_qf only (order.has_reserve, order.has_frame, order.has_return, order.is_inside)) in
+      omega only (few, low.0, order.has_frame, order.has_plan)
+
+  -- The callee starts in the caller's memory, with the bytes above, and its words in its locals.
+  unfoldable pub kept_entry : (callee : Callee) (values : List Value) (passed : List Passed) (home : Home)
+      → AreWords this memory st.bytes values passed
+      → length passed ≤ 4
+      → KeptHome this home
+      → Entry this.setting this.image this.places (Invocation.call callee values home.type) memory s.store
+          (i64_of (callee_pointer this) ∷ i64_of (home_address this home)
+            ∷ map i64_of (take 4 (map (word_for this st.bytes) passed ++ replicate 4 0)))
+  kept_entry callee values passed home words few kind =
+      let order = is_ordered this in
+      let ws = map (word_for this st.bytes) passed in
+      let count : length ws ≡ length passed = length_map _ passed in
+      let top = callee_top this (length ws) in
+      let low = st.well_formed.is_mapped (stack_pointer this)
+        (grind_qf only (order.has_reserve, order.has_frame, order.has_return, order.is_inside)) in
+      let high = st.well_formed.is_mapped (frame_pointer this)
+        (grind_qf only (order.has_reserve, order.has_frame, order.has_return, order.is_inside)) in
+      let is_low : top + this.plan.limit ≤ frame_pointer this =
+        entry_low (length ws) (omega only (count, few)) in
+      let raddr = home_address this home in
+      record {
+        start = record {
+          top = top;
+          is_lent = lent_by this.setting this.image this.places home.type raddr;
+          memory = memory;
+          bytes = entry_bytes;
+          stack_is_free =
+              blocks_are_above st.frame.is_laid_out top
+                (omega only (is_low, low.0, order.has_reserve, order.has_frame, order.has_plan))
+                is_low;
+        };
+        same_memory = refl;
+        pointer = callee_pointer this;
+        result = raddr;
+        words = ws;
+        same_count = count ∙ words_count this values passed words;
+        are_words = (omega only (high.1), omega only (high.1));
+        is_aligned = omega only (this.is_aligned, this.is_planned.is_ordered);
+        has_params = refl;
+        has_top = refl;
+        is_inside = omega only (is_low, order.has_return, order.is_inside);
+        spilled = λ index word found.
+            absurd (omega only (found_inside (drop 6 ws) index word found, length-drop 6 ws, count, few));
+        in_spares = λ index word four _ found.
+            absurd (omega only (found_inside ws index word found, count, few, four));
+        small_words = λ index word found.
+            let (it, _, same) = map_at (word_for this st.bytes) passed index word found in
+            rw same (passed_is_small this st.bytes it);
+        arguments = λ index word value is_value found.
+            let (it, is_it, same) = map_at (word_for this st.bytes) passed index word found in
+            let (_, holds, is) = words_at this values passed words index value it is_value is_it in
+            rw (same, is)
+              (subst (λ d. Holds d (encoding_in this memory) value (word_bytes (word_for this st.bytes it)))
+                this.same_declarations holds);
+        has_result_place = λ not_word. elim kind [
+          | inl word ↦ absurd (cc only (sym word ∙ not_word))
+          | inr (_, no_bytes, facts) ↦ record {
+              is_above = rw (empty_size this home no_bytes facts)
+                (omega only (is_low, facts.is_inside, order.has_plan, order.has_return, order.is_inside));
+              each = λ a inside. absurd (grind_qf only (inside, empty_size this home no_bytes facts));
+            }
+        ];
+        lends = λ _. refl;
+        well_formed = entry_well_formed;
+        agree = entry_in_frame.agree;
+        shown = entry_shown;
+        exposed_are_real = st.frame.is_laid_out.exposed_are_real;
+        locals_ready =
+            ready_private this.setting this.image this.places st.frame.is_laid_out.locals_ready entry_private;
+      }
+
+-- ---- Back from the callee
+
+mod _ (this : Activation) (scope : Scope this) (touched : List History.Access) (t : ℕ)
+    {memory : Memory} {locals : Locals} {s : State} (st : StandsIn this scope touched t memory locals s)
+    (callee : Callee) (values : List Value) (passed : List Passed) (home : Home)
+    (words : AreWords this memory st.bytes values passed) (few : length passed ≤ 4)
+    (kind : KeptHome this home)
+    {later : Memory} {store' : Store} {word : ℕ} {value : Value}
+    (exit : Exit this.setting this.image this.places
+      (kept_entry this scope touched t st callee values passed home words few kind) later store' word value)
+    where
+  -- The callee keeps the caller's own bytes, as it started with them.
+  pub own_back : (a : ℕ) → IsOwn this a → exit.bytes a ≡ entry_bytes this scope touched t st a
+  unfolding kept_entry
+  own_back a own =
+      let order = is_ordered this in
+      let low = entry_low this scope touched t st (length (map (word_for this st.bytes) passed))
+        (omega only (length_map (word_for this st.bytes) passed, few)) in
+      exit.becomes.same_private_bytes a
+        (grind_qf only (nothing_lent this home kind a, own, low, order.has_plan))
+        (is_unreachable st.frame.is_laid_out st.well_formed a (inl own))
+
+  pub in_frame_back : InFrame this.start (Described this) scope.blocks later exit.bytes
+  unfolding kept_entry
+  in_frame_back =
+      let order = is_ordered this in
+      let low = entry_low this scope touched t st (length (map (word_for this st.bytes) passed))
+        (omega only (length_map (word_for this st.bytes) passed, few)) in
+      let old = entry_in_frame this scope touched t st in
+      frame_after_others old (Described this)
+        (callers_stay_private old (entry_well_formed this scope touched t st)) exit.becomes
+        (λ a above _. grind_qf only (above, low, nothing_lent this home kind a, order.has_return, order.has_plan))
+        exit.agree
+
+  -- The callee kept the frame's top bytes, which no promoted home has.
+  pub laid_back : IsLaidOut this scope later exit.bytes
+  laid_back =
+      still_laid_out st.frame.is_laid_out later exit.bytes in_frame_back exit.exposed_are_real exit.locals_ready
+        λ a low high.
+          let own : IsOwn this a = inr (low, omega only (high, (is_ordered this).has_return)) in
+          own_back a own
+          ∙ entry_outside this scope touched t st a
+              (outside_high this this.promoted this.promoted_inside a (omega only low))
+
+  -- The callee's bytes, but the caller's in the promoted homes, whose locals hold them.
+  abbrev pub back_bytes : ℕ → ℕ
+  back_bytes x = cond (outside this.promoted (frame_pointer this) x) (exit.bytes x) (st.bytes x)
+
+  pub back_are : (x : ℕ) → back_bytes x < 256
+  back_are x =
+      by_test (outside this.promoted (frame_pointer this) x)
+        (λ out. rw out (exit.well_formed.has_bytes x))
+        λ home. rw home (st.well_formed.has_bytes x)
+
+  pub back_changes : (x : ℕ) → (back_bytes x ≡ exit.bytes x) ⊎ (IsOwn this x ⊎ IsScratch this scope x)
+  back_changes x =
+      by_test (outside this.promoted (frame_pointer this) x)
+        (λ out. inl (rw out refl))
+        λ home. inr (inl (home_own this this.promoted this.promoted_inside x home))
+
+  -- The promoted homes are the frame's own: MIR can't reach them.
+  pub home_private : (x : ℕ) → outside this.promoted (frame_pointer this) x ≡ false
+      → is_private this.setting later x ≡ true
+  home_private x home =
+      is_unreachable laid_back exit.well_formed x (inl (home_own this this.promoted this.promoted_inside x home))
+
+  pub back_private : (x : ℕ) → (back_bytes x ≡ exit.bytes x) ⊎ (is_private this.setting later x ≡ true)
+  back_private x =
+      by_test (outside this.promoted (frame_pointer this) x)
+        (λ out. inl (rw out refl))
+        λ home. inr (home_private x home)
+
+  pub back_well_formed : IsWellFormed this.setting later back_bytes
+  back_well_formed = stays_well_formed back_bytes exit.well_formed back_are back_private
+
+  pub back_own : (a : ℕ) → IsOwn this a → back_bytes a ≡ st.bytes a
+  back_own a own =
+      by_test (outside this.promoted (frame_pointer this) a)
+        (λ out. rw out (own_back a own ∙ entry_outside this scope touched t st a out))
+        λ home. rw home refl
+
+  pub grows_back : Grows this.setting memory later
+  grows_back = record { keeps = exit.becomes.same_addresses }
+
+  pub back_frame : IsFrame this scope locals later back_bytes
+  back_frame =
+      with_others_changes st.frame later back_bytes grows_back
+        (in_frame_after laid_back exit.well_formed back_bytes back_changes)
+        exit.exposed_are_real
+        (ready_private this.setting this.image this.places exit.locals_ready back_private)
+        back_own
+
+  -- The caller's state once the callee is back: its locals, the callee's store.
+  pub back_stands : StandsIn this scope touched t later locals (record s { store = store' })
+  back_stands =
+      let hp : Heap = record { memory = later; touched = touched } in
+      let reach = reach_of_shown {this = this} {s = record s { store = store' }} exit.shown in
+      let view = view_in this.promoted st.shows in
+      record {
+        bytes = back_bytes;
+        well_formed = back_well_formed;
+        frame = back_frame;
+        seen = touched;
+        shows = shows_in this.promoted
+          (record {
+            pointer = view.pointer;
+            small = exit.shown.small;
+            readable = λ a r. (reach a r).0;
+            writable = λ a writes. (reach a (writable_is_readable this hp a writes)).0;
+            has_bytes = λ a r.
+                let out : outside this.promoted (frame_pointer this) a ≡ true = grind_qf only r in
+                (reach a (grind_qf only r)).1 ∙ sym (rw out refl);
+          })
+          (held_kept this.promoted
+            (scene_of this (record { memory = memory; touched = st.seen }) st.bytes st.well_formed.has_bytes)
+            (scene_of this hp back_bytes back_well_formed.has_bytes)
+            s (record s { store = store' }) refl refl (λ x home. rw home refl) (held_in this.promoted st.shows))
+          (λ x home.
+            rw (exit.shown.has_bytes x (grind_qf only (home_private x home))) (exit.well_formed.has_bytes x));
+        room = record { apart = st.room.apart; fits = st.room.fits };
+      }
+
+-- ---- The call
+
+-- Code joined in five pieces, then the rest.
+pub joined5 : (a b c d e rest : Code)
+    → (a then (b then (c then (d then e)))) then rest ≡ (a then (b then c)) then (d then (e then rest))
+joined5 a b c d e rest =
+    then-then a _ rest
+    ∙ ap (λ x. a then x) (then-then b _ rest
+      ∙ ap (λ x. b then x) (then-then c _ rest
+        ∙ ap (λ x. c then x) (then-then d e rest)))
+    ∙ sym (then-then a (b then c) (d then (e then rest))
+      ∙ ap (λ x. a then x) (then-then b c (d then (e then rest))))
+
+-- The call node of MIR's tree for a call.
+call_root : (i : Invocation) (f : Value → Tree (Op ⊕ Call) Flow)
+    → root (trigger {E = Op ⊕ Call} (inr i) >>= f) ≡ op (inr i) (λ v. pure v >>= f)
+call_root i f = simp (root-bind, root-node)
+
+-- Kept only with some promoted home.
+pub promoted_some : (promoted : List Promoted) {x : Option Code} {code : Code}
+    → if_promoted promoted x ≡ some code → x ≡ some code
+promoted_some [] never = absurd (cc only never)
+promoted_some (_ ∷ _) found = found
+
+mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation) (touched : List History.Access)
+    (t : ℕ) (helps : Helps h wasm) (Gives : Scope this → Memory → Value → State → Stack → Type 0) (limit : ℕ)
+    (stack_limit : ℕ) (result : Concrete) (IsFor : ℕ → W.Function → Invocation → Type 0) where
+  abbrev cfp : WasmBackend.Words.Frame
+  cfp = code_frame_in this.promoted (the_frame this)
+
+  abbrev ThenIn : Scope this → (ℕ → ℕ) → Now → Tree (Op ⊕ Call) Flow → Stack → Code → Outcome → Type 0
+  ThenIn scope = After h wasm platform answers (StandsIn this scope touched t) (Gives scope) limit
+
+  -- What holds at the call once its words are on the stack.
+  pub record KeptAt (scope : Scope this) (memory : Memory) (locals : Locals) (s : State) : Type 0 where
+    pub st : StandsIn this scope touched t memory locals s
+    pub callee : Callee
+    pub values : List Value
+    pub passed : List Passed
+    pub home : Home
+    pub words : AreWords this memory st.bytes values passed
+    pub few : length passed ≤ 4
+    pub kind : KeptHome this home
+
+  abbrev pub kept_invocation : {scope : Scope this} {memory : Memory} {locals : Locals} {s : State}
+      → KeptAt scope memory locals s → Invocation
+  kept_invocation c = Invocation.call c.callee c.values c.home.type
+
+  abbrev pub kept_params : {scope : Scope this} {memory : Memory} {locals : Locals} {s : State}
+      → KeptAt scope memory locals s → List W.Value
+  kept_params c =
+      i64_of (callee_pointer this) ∷ i64_of (home_address this c.home)
+      ∷ map i64_of (take 4 (map (word_for this c.st.bytes) c.passed ++ replicate 4 0))
+
+  abbrev pub entry_at : {scope : Scope this} {memory : Memory} {locals : Locals} {s : State}
+      (c : KeptAt scope memory locals s)
+      → Entry this.setting this.image this.places (kept_invocation c) memory s.store (kept_params c)
+  entry_at {scope} c = kept_entry this scope touched t c.st c.callee c.values c.passed c.home c.words c.few c.kind
+
+  -- A step of MIR's that faults when the option is missing.
+  unless_faults : {scope : Scope this} {labels : ℕ → ℕ} {before : Now} {B : Type 0} {vs : Stack}
+      {rest : Code} {out : Outcome} (o : Option B) (next : B → Tree (Op ⊕ Call) Flow)
+      → ((b : B) → o ≡ some b → ThenIn scope labels before (next b) vs rest out)
+      → ThenIn scope labels before (or_fault o >>= next) vs rest out
+  unless_faults {before = before} none next _ = may_fault {after = before} (faults-bind next (faults (root-node _)))
+  unless_faults {scope} (some b) next k =
+      prefixed h wasm platform answers (StandsIn this scope touched t) (Gives scope) limit
+        (returns h wasm platform answers (StandsIn this scope touched t) (Gives scope) limit b) (k b refl)
+
+  -- The code keeps the callee's result in the target's home: a word as `keep_in` has it, and a
+  -- result with no bytes by dropping its word.
+  pub keeps_result : {scope : Scope this} {before : Memory} {locals : Locals} {s : State}
+      (c : KeptAt scope before locals s) (to : ℕ) → this.plan.home to ≡ some c.home
+      → (kept : Code) → B.keep_in cfp stack_limit this.context this.plan t c.home ≡ some kept
+      → {later : Memory} {store' : Store} {w : ℕ} {v : Value}
+      → Exit this.setting this.image this.places (entry_at c) later store' w v
+      → (ty : Ty) → get_elem? (local_types this.f) to ≡ some ty → has_type this.context v ty ≡ true
+      → (vs : Stack)
+      → (s' : State) × Leads h wasm (record s { store = store' }) (i64_of w ∷ vs) kept s' vs
+        × StandsIn this scope touched t later (update locals to v) s'
+  unfolding kept_entry Wasm.Interpreter.compute
+  keeps_result {scope} {before} {locals} {s} c to is_home kept is_kept {later} {store'} {w} {v} exit ty listed typed vs =
+      let stands = back_stands this scope touched t c.st c.callee c.values c.passed c.home c.words c.few c.kind exit in
+      let (_, _, is_own, is_concrete, _, _, _, _) = this.is_planned.is_home to c.home is_home in
+      let is_typed =
+        is_of_type this.context v ty c.home.type (rw (some-injective _ _ (sym listed ∙ is_own)) is_concrete) typed in
+      elim c.kind [
+        | inl word ↦
+            let is_word_value : is_word (type_of v) ≡ true =
+              same_kind this.context.declarations v c.home.type is_typed ∙ word in
+            let holds : Holds this.context.declarations (encoding_in this later) v (word_bytes w) =
+              subst (λ d. Holds d (encoding_in this later) v (word_bytes w))
+                (sym this.same_declarations) (rw word at exit.has_result) in
+            keeps_value_in h wasm this scope touched t helps stack_limit this.promoted this.promoted_valid stands
+              to c.home is_home ty listed v typed w holds is_word_value exit.small kept is_kept vs
+        | inr (not_word, no_bytes, _) ↦
+            let facts = home_facts this to c.home is_home in
+            let sized = size_of_value this.context.declarations v c.home.type c.home.size is_typed facts.has_size in
+            let raddr = home_address this c.home in
+            let holds : Holds this.context.declarations (encoding_in this later) v (bytes_from raddr exit.bytes) =
+              subst (λ d. Holds d (encoding_in this later) v (bytes_from raddr exit.bytes))
+                (sym this.same_declarations) (rw not_word at exit.has_result) in
+            let has : HasValue this later stands.bytes to v = record {
+              type = ty;
+              home = c.home;
+              has_type_listed = listed;
+              is_home = is_home;
+              is_typed = typed;
+              holds = holds_moves _ holds λ i inside. absurd (omega only (inside, sized, no_bytes));
+            } in
+            let is_drop : one W.drop ≡ kept = some-injective _ _ (rw no_bytes at is_kept) in
+            (record s { store = store' },
+              subst (λ k. Leads h wasm (record s { store = store' }) (i64_of w ∷ vs) k (record s { store = store' }) vs)
+                is_drop (leads_straight h wasm _ refl),
+              record {
+                bytes = stands.bytes;
+                well_formed = stands.well_formed;
+                frame = with_value stands.frame stands.well_formed to v stands.bytes has λ _. inl refl;
+                seen = stands.seen;
+                shows = stands.shows;
+                room = stands.room;
+              })
+      ]
+
+  -- MIR writes the result in the target local, as the code keeps it.
+  finishes : {scope : Scope this} {labels : ℕ → ℕ} {before : Memory} {locals : Locals} {s : State}
+      (c : KeptAt scope before locals s) (to : ℕ) → this.plan.home to ≡ some c.home
+      → (kept : Code) → B.keep_in cfp stack_limit this.context this.plan t c.home ≡ some kept
+      → {later : Now} {store' : Store} {w : ℕ} {v : Value}
+      → Exit this.setting this.image this.places (entry_at c) later.memory store' w v
+      → Seen platform store'.history (calls_in later.trace)
+      → (vs : Stack) (rest : Code) (g : ℕ) → g ≤ limit
+      → ThenIn scope labels later (finish_with this.context (local_types this.f) locals to v) vs rest
+          (run h wasm g (record s { store = store' }) (i64_of w ∷ vs) (kept then rest))
+  finishes {scope} {labels} {before} {locals} {s} c to is_home kept is_kept {later} {store'} {w} {v} exit heard vs rest g
+        within =
+      by_type (get_elem? (local_types this.f) to) refl
+    where
+      by_type : (o : Option Ty) → get_elem? (local_types this.f) to ≡ o
+          → ThenIn scope labels later (finish_with this.context (local_types this.f) locals to v) vs rest
+              (run h wasm g (record s { store = store' }) (i64_of w ∷ vs) (kept then rest))
+      by_type none is = rw is (may_fault {after = later} (faults (root-node _)))
+      by_type (some ty) listed =
+          by_test (has_type this.context v ty)
+            (λ typed.
+              let (s', leads, stands') = keeps_result c to is_home kept is_kept exit ty listed typed vs in
+              rw (listed, typed) (elim (leads.goes rest g) [
+                | inl ran_out ↦
+                    spent pauses
+                      (ran_out_seen later (record s { store = store' }) ran_out.0 (ran_out.2 ∙ leads.keeps) heard)
+                      ran_out.1
+                | inr (g', le, is) ↦
+                    goes_on {fuel = g'}
+                      (returns h wasm platform answers (StandsIn this scope touched t) (Gives scope) limit _)
+                      stands'
+                      (heard_after {trace = later.trace} {trace' = later.trace} {s = record s { store = store' }} {s' = s'}
+                        leads.keeps refl heard)
+                      (omega only (le, within)) is
+              ]))
+            λ untyped. rw (listed, untyped) (may_fault {after = later} (faults (root-node _)))
+
+  -- How the callee ends, as MIR's call may.
+  after_ends : {scope : Scope this} {labels : ℕ → ℕ} {before : Now} {locals : Locals} {s : State}
+      (c : KeptAt scope before.memory locals s) (to : ℕ) → this.plan.home to ≡ some c.home
+      → (kept : Code) → B.keep_in cfp stack_limit this.context this.plan t c.home ≡ some kept
+      → (vs : Stack) (rest : Code) (g : ℕ) → g ≤ limit
+      → {o : Outcome}
+      → Ends h platform this.setting this.image this.places (answers before (kept_invocation c)) (entry_at c) o
+      → ThenIn scope labels before
+          (trigger (inr (kept_invocation c)) >>= finish_with this.context (local_types this.f) locals to)
+          vs rest
+          (after_it h wasm g (kept then rest) (after_call 1 s vs o))
+  unfolding after_call
+  after_ends c to is_home kept is_kept vs rest g within (A.runs_out mir heard) =
+      spent (call_pauses (call_root _ _) mir) heard refl
+  after_ends c to is_home kept is_kept vs rest g within (A.may_fault mir) = may_fault (call_faults (call_root _ _) mir)
+  after_ends c to is_home kept is_kept vs rest g within (A.traps mir heard asked) =
+      stops (call_aborts (call_root _ _) mir) heard asked refl
+  after_ends c to is_home kept is_kept vs rest g within (A.halts mir exited) =
+      halts (call_stops (call_root _ _) mir) exited refl
+  after_ends {scope} {labels} {before} {locals} {s} c to is_home kept is_kept vs rest g within
+        (A.gives {later = later} {s = sc} {word = w} {value = v} mir exit heard) =
+      called h wasm platform answers (StandsIn this scope touched t) (Gives scope) limit (call_root _ _) mir
+        (subst (λ tree. ThenIn scope labels later tree vs rest
+            (run h wasm g (record s { store = sc.store }) (i64_of w ∷ vs) (kept then rest)))
+          (sym (pure-bind v _))
+          (finishes c to is_home kept is_kept exit heard vs rest g within))
+
+  -- What the call's code does, as MIR's call node says.
+  after_through : Callees h wasm platform answers this touched t helps Gives limit stack_limit result IsFor
+      → {scope : Scope this} {labels : ℕ → ℕ} {before : Now} {locals : Locals} {s : State}
+      (c : KeptAt scope before.memory locals s) (to : ℕ) → this.plan.home to ≡ some c.home
+      → (kept : Code) → B.keep_in cfp stack_limit this.context this.plan t c.home ≡ some kept
+      → Heard platform before s
+      → (vs : Stack) (rest : Code) (fuel : ℕ) → fuel ≤ limit
+      → {o : Outcome}
+      → Through h wasm answers IsFor before.memory s (kept_invocation c) (kept_params c) vs (kept then rest) fuel o
+      → ThenIn scope labels before
+          (trigger (inr (kept_invocation c)) >>= finish_with this.context (local_types this.f) locals to)
+          vs rest o
+  after_through _ {before = before} {s = s} c to is_home kept is_kept heard vs rest fuel within (short {t = t'} same) =
+      spent pauses (ran_out_seen before s t' same heard) refl
+  after_through _ {before = before} c to is_home kept is_kept _ vs rest fuel within (faults_anyway answer) =
+      let it = answer before.trace in may_fault {after = it.0} (call_faults (call_root _ _) it.1)
+  after_through callees {scope = scope} {before = before} {s = s} c to is_home kept is_kept heard vs rest fuel within
+        (enters {g = g} {g' = g'} x f is_for le le') =
+      after_ends c to is_home kept is_kept vs rest g' (omega only (le', within))
+        (callees x f (kept_invocation c) before.memory before.trace s.store (kept_params c) g
+          is_for (entry_at c) heard (omega only (le, within)))
+
+  -- A direct call runs the function at the callee's place, given what the link step put there.
+  kept_through : Linked h wasm platform answers this touched t helps Gives limit stack_limit result IsFor
+      → (memory : Memory) (locals : Locals) (s : State) (id : ℕ) (generics : List GenericArg) (word : Word)
+      → callee_code this.context this.plan this.places (function id generics) ≡ some word
+      → (callee : Callee) → read_callee this.context locals (function id generics) ≡ some callee
+      → (values : List Value) (result' : Concrete) (how : Code) (params : List W.Value)
+      → call_target cfp stack_limit word (length values) ≡ some how
+      → length params ≡ 6
+      → (vs : Stack) (rest : Code) (fuel : ℕ)
+      → Through h wasm answers IsFor memory s (Invocation.call callee values result') params vs rest fuel
+          (run h wasm fuel s (reverse_aux params vs) (how then rest))
+  unfolding callee_code RattleMini.Operands.item_address call_target
+  kept_through linked memory locals s id generics word is_word callee is_callee values result' how params is_how len vs
+        rest fuel =
+      let (c, is_known, is_address) =
+        bind_found (read_callee this.context (λ _. none) (function id generics))
+          (λ it. RattleMini.Operands.item_address this.context this.plan this.places (function_item it)) is_word in
+      let same : c ≡ callee =
+        some-injective _ _ (sym is_known ∙ same_callee this.context (λ _. none) locals id generics ∙ is_callee) in
+      let (_, _, is_word') =
+        bind_found (this.places (function_item c)) (λ _. some (address_of (function_item c))) is_address in
+      let word_is : word ≡ address_of (function_item callee) =
+        sym (some-injective _ _ is_word') ∙ ap (λ it. address_of (function_item it)) same in
+      let (index, placed, is_call) = bind_found _ _ (rw word_is at is_how) in
+      let how_is : how ≡ one (W.call (first_own + index)) = sym (some-injective _ _ is_call) in
+      let (f, is_own, takes, gives, is_for) = linked callee index placed in
+      subst (λ code. Through h wasm answers IsFor memory s (Invocation.call callee values result') params vs rest fuel
+          (run h wasm fuel s (reverse_aux params vs) (code then rest)))
+        (sym how_is)
+        (by_fuel h wasm platform answers this touched t helps Gives limit stack_limit result IsFor s memory
+          (Invocation.call callee values result') (first_own + index) f is_own takes gives (is_for values result')
+          params len vs rest fuel)
+
+  -- The call's code, from the state at the call.
+  runs_kept : Linked h wasm platform answers this touched t helps Gives limit stack_limit result IsFor
+      → Callees h wasm platform answers this touched t helps Gives limit stack_limit result IsFor
+      → {scope : Scope this} {labels : ℕ → ℕ} (to : ℕ) (id : ℕ) (generics : List GenericArg) (arguments : List Operand)
+      → (home : Home) → this.plan.home to ≡ some home
+      → (word : Word) → callee_code this.context this.plan this.places (function id generics) ≡ some word
+      → (passed : List Passed) → traverse (as_word this.context this.plan) arguments ≡ some passed
+      → length passed ≤ 4 → KeptHome this home
+      → (how : Code) → call_target cfp stack_limit word (length passed) ≡ some how
+      → (words : Code) → all_words cfp stack_limit (padded passed) ≡ some words
+      → (kept : Code) → B.keep_in cfp stack_limit this.context this.plan t home ≡ some kept
+      → (rest : Code) (fuel : ℕ) (before : Now) (locals : Locals) (s : State) (vs : Stack)
+      → StandsIn this scope touched t before.memory locals s → Heard platform before s → fuel ≤ limit
+      → (callee : Callee) → read_callee this.context locals (function id generics) ≡ some callee
+      → (values : List Value) → traverse (read this.context locals) arguments ≡ some values
+      → ThenIn scope labels before
+          (trigger (inr (Invocation.call callee values home.type))
+            >>= finish_with this.context (local_types this.f) locals to)
+          vs rest
+          (run h wasm fuel s vs
+            ((callee_frame cfp stack_limit this.plan
+              then ((W.local_get fp_local ⨾ number_code home.depth then one (W.binary W.i64 W.sub))
+                then (words then (how then kept))))
+              then rest))
+  unfolding word_code RattleMiniProof.Machine.Meaning.CanCompute RattleMiniProof.Machine.Meaning.value
+  runs_kept linked callees {scope} {labels} to id generics arguments home is_home word is_word_code passed is_passed few
+        kind how is_how words is_words kept is_kept rest fuel before locals s vs st heard within callee is_callee
+        values are_read =
+      let hp : Heap = record { memory = before.memory; touched = st.seen } in
+      let rights = rights_in this hp in
+      let order = is_ordered this in
+      let facts = home_facts this to home is_home in
+      let ws = words_found this arguments passed values is_passed are_read st.frame st.well_formed.has_bytes in
+      let c : KeptAt scope before.memory locals s = record {
+        st = st;
+        callee = callee;
+        values = values;
+        passed = passed;
+        home = home;
+        words = ws;
+        few = few;
+        kind = kind;
+      } in
+      let view = view_in this.promoted st.shows in
+      let held = held_in this.promoted st.shows in
+      let inside = words_inside this values passed ws in
+      let count : length passed ≡ length values = words_count this values passed ws in
+      let low = st.well_formed.is_mapped (stack_pointer this)
+        (grind_qf only (order.has_reserve, order.has_frame, order.has_return, order.is_inside)) in
+      -- The callee's frame, the result's place and the four words.
+      let push_frame =
+        from_some {P = PushesIn h wasm (the_frame this) this.fits rights helps this.promoted (below (this.plan.size + 16))}
+          (word_code cfp (below (this.plan.size + 16))) refl
+          (words_run_in h wasm (the_frame this) this.fits rights helps this.promoted (below (this.plan.size + 16)))
+          st.bytes st.well_formed.has_bytes s view held
+          (omega only (low.0, order.has_reserve, order.has_frame, order.has_plan)) vs in
+      let push_result =
+        from_some {P = PushesIn h wasm (the_frame this) this.fits rights helps this.promoted (below home.depth)}
+          (word_code cfp (below home.depth)) refl
+          (words_run_in h wasm (the_frame this) this.fits rights helps this.promoted (below home.depth))
+          st.bytes st.well_formed.has_bytes s view held
+          (omega only (facts.is_inside, order.has_frame, order.has_plan))
+          (i64_of (callee_pointer this) ∷ vs) in
+      let push_words =
+        pushes_words h wasm this helps st stack_limit (padded passed) words is_words
+          (take_inside this 4 (passed ++ replicate 4 (a_number 0)) (pad_inside this passed 4 inside)) view held
+          (i64_of (home_address this home) ∷ i64_of (callee_pointer this) ∷ vs) in
+      let words_are : map i64_of (take 4 (map (word_for this st.bytes) passed ++ replicate 4 0))
+          ≡ map (λ it. i64_of (word_for this st.bytes it)) (padded passed) =
+        ap (map i64_of) (sym (pad_map (word_for this st.bytes) refl 4 passed 4))
+        ∙ map_map (word_for this st.bytes) i64_of (padded passed) in
+      let prefix =
+        leads_as h wasm refl
+          (ap (λ l. reverse_aux l (i64_of (home_address this home) ∷ i64_of (callee_pointer this) ∷ vs))
+            (sym words_are))
+          (leads_then h wasm push_frame (leads_then h wasm push_result push_words)) in
+      let how_ok : call_target cfp stack_limit word (length values) ≡ some how =
+        subst (λ n. call_target cfp stack_limit word n ≡ some how) count is_how in
+      let length_ok : length (kept_params c) ≡ 6 =
+        ap (λ n. suc (suc n))
+          (length_map i64_of (take 4 (map (word_for this st.bytes) passed ++ replicate 4 0))
+          ∙ slots_length 0 4 4 (map (word_for this st.bytes) passed) (omega only)) in
+      let tree =
+        trigger (inr (Invocation.call callee values home.type))
+          >>= finish_with this.context (local_types this.f) locals to in
+      subst (λ code. ThenIn scope labels before tree vs rest (run h wasm fuel s vs code))
+        (sym (joined5 (callee_frame cfp stack_limit this.plan)
+          (W.local_get fp_local ⨾ number_code home.depth then one (W.binary W.i64 W.sub)) words how kept rest))
+        (elim (prefix.goes (how then (kept then rest)) fuel) [
+          | inl ran_out ↦ spent pauses (ran_out_seen before s ran_out.0 (ran_out.2 ∙ prefix.keeps) heard) ran_out.1
+          | inr (fuel2, le2, is2) ↦
+              subst (ThenIn scope labels before tree vs rest) (sym is2)
+                (after_through callees c to is_home kept is_kept heard vs rest fuel2 (omega only (le2, within))
+                  (kept_through linked before.memory locals s id generics word is_word_code callee is_callee values
+                    home.type how (kept_params c) how_ok length_ok vs (kept then rest) fuel2))
+        ])
+
+  -- A direct call's code that keeps the promoted homes in their locals follows MIR's call.
+  kept_function : Linked h wasm platform answers this touched t helps Gives limit stack_limit result IsFor
+      → Callees h wasm platform answers this touched t helps Gives limit stack_limit result IsFor
+      → (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (id : ℕ) (generics : List GenericArg) (arguments : List Operand)
+        (code : Code)
+      → B.kept_direct cfp stack_limit this.context this.plan t to (function id generics) arguments ≡ some code
+      → Follows h wasm platform answers (StandsIn this scope touched t) (Gives scope) limit labels
+          (λ locals. Den.run_statement this.context (local_types this.f) (call to (function id generics) arguments) locals)
+          code
+  unfolding B.kept_direct
+  kept_function linked callees scope labels to id generics arguments code found rest fuel before locals s vs st heard
+        within =
+      let context = this.context in
+      let types = local_types this.f in
+      let name = function id generics in
+      let (home, is_home, r1) = bind_found (this.plan.home to) _ found in
+      let (word, is_word_code, r2) = bind_found (callee_code context this.plan this.places name) _ r1 in
+      let (passed, is_passed, r3) = bind_found (traverse (as_word context this.plan) arguments) _ r2 in
+      let (_, is_ok, r4) =
+        bind_found (only_if (leb (length passed) 4 && (is_word home.type || eqb home.size 0)) tt) _ r3 in
+      let (how, is_how, r5) = bind_found (call_target cfp stack_limit word (length passed)) _ r4 in
+      let (words, is_words, r6) = bind_found (all_words cfp stack_limit (padded passed)) _ r5 in
+      let (kept, is_kept, is_code) = bind_found (B.keep_in cfp stack_limit context this.plan t home) _ r6 in
+      let (test, _) = only_if_found _ _ is_ok in
+      let few : length passed ≤ 4 = (leb-eq-true_iff _ _).0 (grind_qf only test) in
+      let facts = home_facts this to home is_home in
+      let kind : KeptHome this home =
+        by_test (is_word home.type) (λ word. inl word)
+          λ not_word.
+            let no_bytes : home.size ≡ 0 = (eqb-eq-true_iff _ _).0 (grind_qf only (test, not_word)) in
+            inr (not_word, no_bytes, facts) in
+      let (_, _, is_own, is_concrete, _, _, _, _) = this.is_planned.is_home to home is_home in
+      let result_is : bind (get_elem? types to) (concrete context) ≡ some home.type = rw is_own is_concrete in
+      let after_callee : Callee → Tree (Op ⊕ Call) Flow = λ callee.
+        or_fault (traverse (read context locals) arguments) >>= λ values.
+        or_fault (bind (get_elem? types to) (concrete context)) >>= λ result'.
+        trigger (inr (Invocation.call callee values result')) >>= finish_with context types locals to in
+      subst (λ c. ThenIn scope labels before
+          (Den.run_statement context types (call to name arguments) locals) vs rest
+          (run h wasm fuel s vs (c then rest)))
+        (some-injective _ _ is_code)
+        (unless_faults (read_callee context locals name) after_callee λ callee is_callee.
+          unless_faults (traverse (read context locals) arguments) _ λ values are_read.
+            unless_faults (bind (get_elem? types to) (concrete context)) _ λ result' is_result.
+              subst (λ r. ThenIn scope labels before
+                  (trigger (inr (Invocation.call callee values r)) >>= finish_with context types locals to)
+                  vs rest _)
+                (some-injective _ _ (sym result_is ∙ is_result))
+                (runs_kept linked callees to id generics arguments home is_home word is_word_code passed is_passed few
+                  kind how is_how words is_words kept is_kept rest fuel before locals s vs st heard within
+                  callee is_callee values are_read))
+
+  -- The code of `kept_call` follows MIR's call, with the promoted homes in their locals.
+  pub kept_ok : Linked h wasm platform answers this touched t helps Gives limit stack_limit result IsFor
+      → Callees h wasm platform answers this touched t helps Gives limit stack_limit result IsFor
+      → (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (name : FunctionRef) (arguments : List Operand) (code : Code)
+      → B.kept_call cfp stack_limit this.context this.plan t to name arguments ≡ some code
+      → Follows h wasm platform answers (StandsIn this scope touched t) (Gives scope) limit labels
+          (λ locals. Den.run_statement this.context (local_types this.f) (call to name arguments) locals) code
+  unfolding B.kept_direct
+  kept_ok linked callees scope labels to (function id generics) arguments code found =
+      kept_function linked callees scope labels to id generics arguments code (promoted_some this.promoted found)
+  kept_ok _ _ _ _ _ (method _ _ _ _) _ _ found =
+      absurd (cc only (promoted_some this.promoted found))
+  kept_ok _ _ _ _ _ (indirect _) _ _ found = absurd (cc only (promoted_some this.promoted found))
+  kept_ok _ _ _ _ _ (indirect_c _) _ _ found = absurd (cc only (promoted_some this.promoted found))

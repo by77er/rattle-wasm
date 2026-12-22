@@ -21,7 +21,7 @@ from RattleMiniProof.Machine.Scene use Scene
 from Wasm.Memory use is_inside, page_size
 from WasmBackend.Proof.Frame use IsFrame, StandsP
 from WasmBackend.Proof.Statements use from_some
-from WasmBackend.Proof.WordCode use Clear, Held, View, access_memory, code_frame_in, held_home, held_in, outside, shows_in, view_in, of_word_runs, to_word_runs
+from WasmBackend.Proof.WordCode use Clear, Held, View, access_memory, code_frame_in, held_home, held_in, outside, shows_in, small_in, view_in, of_word_runs, to_word_runs
 from WasmBackend.Proof.Promoting use
     AddressesIn, addresses_run_in, found_inside, held_kept, held_set, home_range, index_not_pointer, missed, powers,
     read_stored, low_runs, width_size, low_small
@@ -1252,7 +1252,7 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (scope : Scope this) (touch
               well_formed = well_formed;
               frame = frame;
               seen = st.seen;
-              shows = shows_in promoted view1 held1;
+              shows = shows_in promoted view1 held1 (small_in promoted st.shows);
               room = room_kept h wasm (the_frame this) this.fits rights helps s t i (held_value f low) st.room;
             })
 
@@ -1348,7 +1348,11 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (scope : Scope this) (touch
                   well_formed = well_formed;
                   frame = frame;
                   seen = st.seen;
-                  shows = shows_in promoted view2 held2;
+                  shows = shows_in promoted view2 held2
+                    (λ x out. subst (λ v. v < 256)
+                      (sym (writes_stored 8 address word s1.store.memory.bytes x
+                        ∙ stored_elsewhere 8 address word s1.store.memory.bytes x (missed clear x out)))
+                      (small_in promoted st.shows x out));
                   room = record { apart = room1.apart; fits = room1.fits };
                 }))
             λ no. absurd (cc only (subst (λ b. cond b (some (B.keep cfp stack_limit t home)) none ≡ some kept) no is))
@@ -1557,7 +1561,7 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (scope : Scope this) (touch
               well_formed = well_formed;
               frame = frame;
               seen = st.seen;
-              shows = shows_in promoted view1 held1;
+              shows = shows_in promoted view1 held1 (small_in promoted st.shows);
               room = room_kept h wasm (the_frame this) this.fits rights helps s t i (held_value true word) st.room;
             })
 
