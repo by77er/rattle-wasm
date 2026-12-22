@@ -32,11 +32,11 @@ from WasmBackend.Proof.Moves use Faults
 from std.Bool use Bool, cond, false, not, true, ◌||◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
-from Rattle.assembler.specs.Lemmas.Bytes use stored_writes
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt, stored_writes
 from Rattle.assembler.specs.Machine use bit, bit_count
 from Rattle.x64_refinement.specs.Convention use Holds, word_bytes
 from Rattle.x64_refinement.specs.Internal.Value.Words use IsWordSized, Represents
-from Rattle.x64_refinement.specs.Lemmas.Values use holds_of_represents, word_bytes-stored
+from Rattle.x64_refinement.specs.Lemmas.Values use holds_moves, holds_of_represents, word_bytes-load, word_bytes-stored
 from RattleIntegers.Integer use modulo, pos
 from RattleIntegers.Proofs.Modulo use modulo-lt
 from RattleMini.Numbers use Number, of_word
@@ -640,6 +640,51 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap} {byt
               holds;
       }
 
+  -- The bytes MIR loads spell the word that the machine has there.
+  pub record OldWord (layout : Layout) (old : Bytes) (v : Value) : Type 0 where
+    pub word : ℕ
+    pub small : word < 256 ^ layout.size
+    pub spells : Spells (encoding_in this h.memory) layout.size old word
+    pub holds : Holds this.context.declarations (encoding_in this h.memory) v (word_bytes word)
+
+  pub old_word : (ty : Ty) (own : IntTy) (layout : Layout) (plain : Plain this.context ty own layout)
+      (p : Operand) (address : Word) (pointer : Pointer) (old : Bytes) (v : Value)
+      → read_word this.context this.plan this.places p ≡ some address
+      → Meaning.read this.context locals p ≡ some (ptr pointer)
+      → load_bytes h.memory pointer layout.size layout.size ≡ done old
+      → layout.decode old ≡ some v
+      → OldWord layout old v
+  old_word ty own layout plain p address pointer old v is_word is_value loads decodes =
+      let facts = plain.facts in
+      let (_, is_public, _) =
+        pointer_is (view_of now) p address (ptr pointer) is_word is_value pointer refl in
+      let has =
+        has_loaded h bytes now.frame now.well_formed pointer is_public layout.size layout.size old
+          loads in
+      let is_positive : 0 < layout.size = omega only (facts.has_size, positive plain.w) in
+      let unwrapped : wrap pointer.address ≡ pointer.address = has.is_low is_positive in
+      let actual : ℕ → ℕ = λ i. bytes (pointer.address + i) in
+      let word = load layout.size pointer.address bytes in
+      let same : (i : ℕ) → i < layout.size → word_bytes word i ≡ actual i = λ i inside.
+        word_bytes-load layout.size pointer.address i bytes inside
+        ∙ omega only (now.well_formed.has_bytes (pointer.address + i)) in
+      let stand : (i : ℕ) → i < layout.size
+            → encoding_in this h.memory (old i) (actual i) × actual i < 256 = λ i inside.
+        (subst (λ a. encoding_in this h.memory (old i) (bytes (a + i))) unwrapped
+            (has.stands i inside),
+          now.well_formed.has_bytes (pointer.address + i)) in
+      let (holds, sized) =
+        holds_of_decode this.context.declarations (on_x86 this) (Described this) h.memory
+          plain.type layout old v actual facts.has_layout decodes stand in
+      record {
+        word = word;
+        small = load-lt layout.size pointer.address bytes;
+        spells = λ i inside.
+            subst⁻¹ (encoding_in this h.memory (old i)) (same i inside) (stand i inside).0;
+        holds =
+            holds_moves (word_bytes word) holds λ i inside. same i (omega only (inside, sized));
+      }
+
 -- ## The word that stands for a small value
 
 word_sized : (ty : IntTy) → is_word (scalar (Syn.int ty)) ≡ true → IsWordSized ty
@@ -1080,6 +1125,62 @@ eqb_extend kind a b small_a small_b =
       (λ yes. let same : a ≡ b = grind_qf only yes in
         rw (yes, same) (grind_qf))
       (λ no. rw no (grind_qf only (no, low_a, low_b)))
+
+mod_small : (w : Width) (a : ℕ) → a < 256 ^ byte_count w → a % 256 ^ byte_count w ≡ a
+mod_small Bits8 _ small = omega only small
+mod_small Bits16 _ small = omega only small
+mod_small Bits32 _ small = omega only small
+mod_small Bits64 _ small = omega only small
+
+mod_below : (w : Width) (a : ℕ) → a % 256 ^ byte_count w < 256 ^ byte_count w
+mod_below Bits8 _ = omega
+mod_below Bits16 _ = omega
+mod_below Bits32 _ = omega
+mod_below Bits64 _ = omega
+
+-- Extending looks only at the low bits.
+ext_mod : (kind : Scalar) (word : ℕ) → word < 2 ^ 64
+    → extend kind (word % 2 ^ bit_count (scalar_width kind)) ≡ extend kind word
+unfolding sign_extend
+ext_mod kind word small =
+    elim (scalar_width kind) as (λ w.
+        cond (is_narrow w)
+            (cond (has_sign kind) (sign_extend (bit_count w) (word % 2 ^ bit_count w))
+              (word % 2 ^ bit_count w % 2 ^ bit_count w))
+            (word % 2 ^ bit_count w)
+          ≡ cond (is_narrow w)
+            (cond (has_sign kind) (sign_extend (bit_count w) word) (word % 2 ^ bit_count w)) word) [
+      | Bits64 ↦ omega only small
+      | Bits8 ↦
+          let low : word % 2 ^ 8 % 2 ^ 8 ≡ word % 2 ^ 8 = omega in
+          ap (λ x. cond (has_sign kind) (cond (ltb x (2 ^ (8 - 1))) x (x + (2 ^ 64 - 2 ^ 8))) x)
+            low
+      | Bits16 ↦
+          let low : word % 2 ^ 16 % 2 ^ 16 ≡ word % 2 ^ 16 = omega in
+          ap (λ x. cond (has_sign kind) (cond (ltb x (2 ^ (16 - 1))) x (x + (2 ^ 64 - 2 ^ 16))) x)
+            low
+      | Bits32 ↦
+          let low : word % 2 ^ 32 % 2 ^ 32 ≡ word % 2 ^ 32 = omega in
+          ap (λ x. cond (has_sign kind) (cond (ltb x (2 ^ (32 - 1))) x (x + (2 ^ 64 - 2 ^ 32))) x)
+            low
+    ]
+
+-- What the `cmpxchg` of the bytes compares, and what the command compares.
+pub compare_words : (kind : Scalar) (w : Width) → scalar_width kind ≡ w
+    → (a b k e : ℕ) → a < 256 ^ byte_count w → b < 2 ^ 64
+    → a % 256 ^ byte_count w ≡ k → b % 256 ^ byte_count w ≡ e
+    → eqb k e ≡ eqb (extend kind a) (extend kind b)
+compare_words kind w kind_width a b k e small_a small_b is_k is_e =
+    let bits_is : 2 ^ bit_count (scalar_width kind) ≡ 256 ^ byte_count w =
+      ap (λ x. 2 ^ bit_count x) kind_width ∙ width_pow w in
+    let k_is : k ≡ a = sym is_k ∙ mod_small w a small_a in
+    let e_small : e < 256 ^ byte_count w = subst (λ x. x < 256 ^ byte_count w) is_e (mod_below w b) in
+    let e_is : e ≡ b % 2 ^ bit_count (scalar_width kind) =
+      sym is_e ∙ ap (λ m. b % m) (sym bits_is) in
+    ap (λ x. eqb x e) k_is
+    ∙ eqb_extend kind a e (subst⁻¹ (λ m. a < m) bits_is small_a)
+        (subst⁻¹ (λ m. e < m) bits_is e_small)
+    ∙ ap (λ x. eqb (extend kind a) x) (ap (extend kind) e_is ∙ ext_mod kind b small_b)
 
 -- Two words that stand for one value are one word.
 pub represents_unique : {Public : Provenance → Type 0} (x y : ℕ) (v : Value) → IsSmall v
