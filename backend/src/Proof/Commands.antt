@@ -20,7 +20,7 @@ from WasmBackend.Proof.Runs use
     Exits, Leads, loops, exits_after, exits_before, exits_br, exits_br_if, leads_br_if, leads_done, leads_if, leads_loop,
     leads_straight, leads_then
 from WasmBackend.Proof.WordCode use
-    Helps, Runs, Shows, after_both, after_some, code_frame, counts, if_some_map, sizes, word_runs
+    Helps, Runs, Shows, after_both, after_some, code_frame, counts, if_some_map, sizes, small_empty, word_runs
 from WasmBackend.Words use frame_pointer, as_address, number_code, address_code, one, unless_none, command_code, temporaries, width_of, word_code, ◌>>◌
 from WasmBackend.Words use loads_of, pieces, small_copy, small_copy_code, stores_of
 from WasmCompiler.Correct use IfSome, both
@@ -421,7 +421,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
       by_code : (o : Option Code) → word_code cframe w ≡ o → IfSome o (Pushes w)
       by_code (some code) is = λ bytes are s shows.
         subst (λ o. IfSome o (Runs h m [] (scene_of bytes are) s shows tt helps w)) is
-          (word_runs h m [] (scene_of bytes are) s shows tt helps w)
+          (word_runs h m [] (scene_of bytes are) s shows tt helps (small_empty {scene = scene_of bytes are} {s = s}) w)
       by_code none _ = tt
 
   -- An address, as memory takes it.

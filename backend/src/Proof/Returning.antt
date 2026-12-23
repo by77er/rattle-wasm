@@ -253,13 +253,13 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       let word = word_for this st.bytes it in
       let view = view_in this.promoted st.shows in
       let pushes : Leads h wasm s vs c s (i64_of word ∷ vs) =
-        pushes_passed_in h wasm this helps st stack_limit it c is_c inside s view (held_in this.promoted st.shows) vs in
+        pushes_passed_in h wasm this helps st stack_limit it c is_c inside s view (held_in this.promoted st.shows) (small_in this.promoted st.shows) vs in
       let fp : ℕ = frame_pointer this in
       let new : ℕ → ℕ = λ x. cond (outside this.promoted fp x) (st.bytes x) (s.store.memory.bytes x) in
       let are_new : (x : ℕ) → new x < 256 = λ x.
         by_test (outside this.promoted fp x)
           (λ out. rw out (st.well_formed.has_bytes x))
-          λ home. rw home (small_in this.promoted st.shows x home) in
+          λ home. rw home (small_in this.promoted st.shows x home).0 in
       let changes : (x : ℕ) → (new x ≡ st.bytes x) ⊎ (IsOwn this x ⊎ IsScratch this scope x) = λ x.
         by_test (outside this.promoted fp x)
           (λ out. inl (rw out refl))

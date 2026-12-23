@@ -42,7 +42,7 @@ from WasmBackend.Proof.Commands use Pushes, words_run
 from WasmBackend.Proof.Homes use frame_is_readable, is_ordered
 from WasmBackend.Proof.Runs use Leads
 from WasmBackend.Proof.Statements use from_some
-from WasmBackend.Proof.WordCode use Held, Helps, View, code_frame, code_frame_in, memory_when_empty
+from WasmBackend.Proof.WordCode use Held, Helps, Small, View, code_frame, code_frame_in, memory_when_empty
 from RattleMiniProof.Invariant use Heap
 from RattleMiniProof.Machine.Meaning use CanCompute, value
 use RattleMachine.History
@@ -290,7 +290,7 @@ at_word (_ ∷ _) _ = refl
 -- A passed word's code is a word's code, whatever the promoted homes.
 pub passed_word_is : (frame : Frame) (stack_limit : ℕ) (it : Passed) (c : Code)
     → passed_word frame stack_limit it ≡ some c → word_code frame (word_of it) ≡ some c
-unfolding word_code
+unfolding word_code WasmBackend.Words.checks_in WasmBackend.Words.valid
 passed_word_is frame _ (word_at depth) c found = rw (at_word frame.promoted depth) found
 passed_word_is frame _ (address_at depth) c found = by_list frame.promoted refl
   where
@@ -328,9 +328,10 @@ mod _ (h : Host) (m : Module) (this : Activation) (helps : Helps h m) where
       → (s' : State)
       → View promoted (scene_of this (record { memory = memory; touched = touched }) st.bytes st.well_formed.has_bytes) s'
       → Held promoted (scene_of this (record { memory = memory; touched = touched }) st.bytes st.well_formed.has_bytes) s'
+      → Small promoted (scene_of this (record { memory = memory; touched = touched }) st.bytes st.well_formed.has_bytes) s'
       → (vs : Stack)
       → Leads h m s' vs c s' (i64_of (word_for this st.bytes it) ∷ vs)
-  pushes_passed_in {promoted} {touched = touched} {memory = memory} st stack_limit it c found inside s' view held vs =
+  pushes_passed_in {promoted} {touched = touched} {memory = memory} st stack_limit it c found inside s' view held small vs =
       let rights = rights_in this (record { memory = memory; touched = touched }) in
       let pushes =
         from_some {P = PushesIn h m (the_frame this) this.fits rights helps promoted (word_of it)}
@@ -338,4 +339,4 @@ mod _ (h : Host) (m : Module) (this : Activation) (helps : Helps h m) where
           (passed_word_is _ stack_limit it c found)
           (words_run_in h m (the_frame this) this.fits rights helps promoted (word_of it)) in
       let computes = passed_computes st it inside in
-      rw (← computes.1) (pushes st.bytes st.well_formed.has_bytes s' view held computes.0 vs)
+      rw (← computes.1) (pushes st.bytes st.well_formed.has_bytes s' view held small computes.0 vs)

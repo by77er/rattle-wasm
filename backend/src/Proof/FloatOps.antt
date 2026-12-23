@@ -1313,7 +1313,7 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (scope : Scope this) (touch
                   {P = AddressesIn h wasm (the_frame this) this.fits rights helps promoted (below home.depth)}
                   (address_code cfp (below home.depth)) refl
                   (addresses_run_in h wasm (the_frame this) this.fits rights helps promoted (below home.depth))
-                  st.bytes st.well_formed.has_bytes s1 view1 held1 d_in vs in
+                  st.bytes st.well_formed.has_bytes s1 view1 held1 (small_in promoted st.shows) d_in vs in
               let inside_memory : is_inside s1.store.memory address 8 ≡ true =
                 inside_of h wasm (the_frame this) this.fits rights helps s1 address 8 omega
                   λ x low high. (leb-eq-true_iff (x + 1) (s.store.memory.pages * page_size)).1
@@ -1349,10 +1349,11 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (scope : Scope this) (touch
                   frame = frame;
                   seen = st.seen;
                   shows = shows_in promoted view2 held2
-                    (λ x out. subst (λ v. v < 256)
+                    (λ x out. (subst (λ v. v < 256)
                       (sym (writes_stored 8 address word s1.store.memory.bytes x
                         ∙ stored_elsewhere 8 address word s1.store.memory.bytes x (missed clear x out)))
-                      (small_in promoted st.shows x out));
+                      (small_in promoted st.shows x out).0,
+                      (small_in promoted st.shows x out).1));
                   room = record { apart = room1.apart; fits = room1.fits };
                 }))
             λ no. absurd (cc only (subst (λ b. cond b (some (B.keep cfp stack_limit t home)) none ≡ some kept) no is))
@@ -1750,7 +1751,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           subst (λ code. Leads h wasm s vs code s (float_of f (low f (word_for this st.bytes it)) ∷ vs))
             (some-injective _ _ same)
             (leads_then h wasm (pushes_passed_in h wasm this helps st stack_limit it c' is_c' inside s
-                (view_in promoted st.shows) (held_in promoted st.shows) vs)
+                (view_in promoted st.shows) (held_in promoted st.shows) (small_in promoted st.shows) vs)
               (to_float_leads h wasm s f (word_for this st.bytes it) vs))
 
   -- An `f32`'s operation is never kept as a float.

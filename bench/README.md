@@ -38,8 +38,11 @@ by name).
 - **Measured:** wall time of the whole process, against **Rust release** (`opt-level=3`, LTO, then
   `wasm-opt -O3`), whose arithmetic is unchecked like these programs'. `rust-checked` (Rust release with
   `overflow-checks = true`) is shown for context: it is what the Rust-dialect set paid for.
-- **Bounds checks remain.** `v[i]` still tests the index (plain Rattle's indexing goes through the library's
-  checked `index`); the proof shows the test never fails, but the code keeps it, as Rust's does.
+- **No bounds checks in the hot loops.** `v[i]` goes through the library's `checked_index`, but in plain
+  Rattle its `len - i - 1` is a pair of strict subtractions: verifier goals, not run-time tests. The
+  optimizer (`listing optimize`) drops them as dead, so the loops keep no length load and no compare:
+  vsieve's `composite[m] = true` is a load of the buffer, an add and an `i64.store8`. Rust release
+  keeps its checks unless LLVM can remove them.
 
 ## How collatz is proved
 

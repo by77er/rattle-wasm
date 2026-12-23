@@ -399,7 +399,8 @@ the optimizer, so a budget that doesn't inline loops into `main` would do. That 
 `#[never_panics]` by the stock Rattle verifier (collatz is left out: it can't be proved). Their adds and
 multiplies are proved not to overflow, so they compile to bare instructions with no checks; the
 Rust-dialect set above checks each one, as Rust's debug builds do. So **the Rust-dialect set compares
-with `rust-checked`, and the verified set with release Rust**. Bounds checks remain in both.
+with `rust-checked`, and the verified set with release Rust**. Bounds checks remain in the
+Rust-dialect set; the verified set has none in its hot loops (see `bench/README.md`).
 `tools/verified.sh` verifies each, compiles the MIR that its verdict verified (`rattle verdict --mir`)
 with `OPTIMIZE=1` as `vfib`, `vsieve`, …, and builds the x86-64 reference; the backend's theorem covers
 them unchanged, since it takes `IsVerified` of the crates as a hypothesis. All five agree in x86-64,

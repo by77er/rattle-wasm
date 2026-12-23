@@ -75,7 +75,7 @@ from WasmBackend.Proof.Assigning use IsDoneBy
 from RattleMini.Simple use simple
 from WasmBackend.Proof.Simple use Apart, simple_is_done
 from RattleMini.Words use Command
-from WasmBackend.Proof.WordCode use Helps, code_frame_in, held_in, shows_in, view_in
+from WasmBackend.Proof.WordCode use Helps, code_frame_in, held_in, shows_in, small_in, view_in
 from WasmBackend.Proof.Promoting use
     PushesIn, Readable, Writable, fill_runs, flush_runs, held_kept_in, indexed_of, missing_zero, small_filled, valid_empty, view_filled,
     words_run_in
@@ -545,7 +545,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           (words_run_in h wasm (the_frame this) this.fits rights helps this.promoted w) in
       rw (← is_word.has_value)
         (pushes st.bytes st.well_formed.has_bytes s (view_in this.promoted st.shows)
-          (held_kept_in this.promoted refl refl (held_in this.promoted st.shows)) is_word.can_compute vs)
+          (held_kept_in this.promoted refl refl (held_in this.promoted st.shows)) (small_in this.promoted st.shows)
+          is_word.can_compute vs)
 
   arm_case : (keys : List ℕ) (body : Body) (others : Arms) → PB body → PA others
       → PA (arm keys body others)

@@ -15,8 +15,8 @@ from RattleMiniProof.Machine.Meaning use written, AllIn, CanCompute, CanRun, Fra
 from RattleMiniProof.Machine.Scene use Fits, Scene
 from RattleMiniProof.Machine.Words use after_has_bytes, value_is_word
 from Wasm.Interpreter use Host, compute
-from Wasm.Step use Stack, State, Store
-from Wasm.Memory use is_inside, page_size
+from Wasm.Step use Stack, State, Store, with_memory
+from Wasm.Memory use Memory, is_inside, page_size, write_number
 from RattleMiniProof.Control.Passing use stored_elsewhere
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, done, i32_of, i64_of, ◌then◌, ◌⨾◌
@@ -24,14 +24,17 @@ from WasmBackend.Proof.Arithmetic use reads_same
 from WasmBackend.Proof.Runs use Leads, leads_as, leads_done, leads_if, leads_straight, leads_then
 from WasmBackend.Proof.WordCode use
     Clear, Held, Helps, Runs, View, access_local, held_home, access_memory, after_both, after_some, code_frame_in, counts,
-    local_of, outside, same_width_is, sizes, unary_runs, word_runs, float_of_access, to_word_runs, of_word_runs, Small
+    local_of, outside, same_width_is, sizes, unary_runs, word_runs, float_of_access, to_word_runs, of_word_runs, Small,
+    Homes, at_most_8, clash_clear, clash_runs, home_runs, homes_held, out_held, out_home, out_length, out_outside, out_pages,
+    out_pointer, small_empty, swapped_bytes, swapped_in, swapped_out, swaps_run, view_swapped
 from WasmBackend.Proof.Commands use
     Does, Room, command_runs, written_none, get_set_other, get_set_same, inside_of, room_kept, same_stored, sets_local, stored_state, stores,
     writes_stored
 from WasmBackend.Words use
     Access, Promoted, access, indexed_below, address_code, as_address, command_code, fill_code, flush_code, frame_pointer, home_address,
     number_code, one, store_code, width_of, apart_all, home_access, in_local, in_memory, low_part, misses, refused,
-    same_width, valid, width_for, word_code, ◌>>◌, held_value, of_word, to_word, float_move, store_in
+    same_width, valid, width_for, word_code, ◌>>◌, held_value, of_word, to_word, float_move, store_in,
+    can_check, checked_store, clash_code, deepest, swapped_code
 from Rattle.assembler.specs.Lemmas.Bytes use load-lt
 from WasmBackend.Words use Frame as CodeFrame
 from WasmCompiler.Correct use IfSome, both, then-then
@@ -366,38 +369,38 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
     pub view : View promoted (scene_at bytes are) state
     pub held : Held promoted (scene_at bytes are) state
     pub room : Room t state
-    -- The memory in the promoted homes is as it was.
-    pub keeps_homes : (x : ℕ) → outside promoted frame.pointer x ≡ false
-        → state.store.memory.bytes x ≡ s.store.memory.bytes x
+    -- The memory in the promoted homes holds bytes, inside the memory.
+    pub small : Small promoted (scene_at bytes are) state
 
   abbrev pub DoesIn : List Promoted → Command → ℕ → Code → Type 0
   DoesIn promoted c t code =
       (bytes : ℕ → ℕ) (are : (address : ℕ) → bytes address < 256)
       → CanRun frame rights bytes c
-      → (s : State) → View promoted (scene_at bytes are) s → Held promoted (scene_at bytes are) s → Room t s
+      → (s : State) → View promoted (scene_at bytes are) s → Held promoted (scene_at bytes are) s
+      → Small promoted (scene_at bytes are) s → Room t s
       → (vs : Stack) → Reached promoted t (after frame c bytes) (after_has_bytes frame c bytes are) s vs code
 
   abbrev pub PushesIn : List Promoted → Word → Code → Type 0
   PushesIn promoted w code =
       (bytes : ℕ → ℕ) (are : (address : ℕ) → bytes address < 256) (s : State)
       → View promoted (scene_at bytes are) s → Held promoted (scene_at bytes are) s
-      → CanCompute frame rights bytes w
+      → Small promoted (scene_at bytes are) s → CanCompute frame rights bytes w
       → (vs : Stack) → Leads h m s vs code s (i64_of (value frame bytes w) ∷ vs)
 
   pub words_run_in : (promoted : List Promoted) (w : Word) → IfSome (word_code (frame_in promoted) w) (PushesIn promoted w)
   words_run_in promoted w = by_code (word_code (frame_in promoted) w) refl
     where
       by_code : (o : Option Code) → word_code (frame_in promoted) w ≡ o → IfSome o (PushesIn promoted w)
-      by_code (some code) is = λ bytes are s view held.
+      by_code (some code) is = λ bytes are s view held small.
         subst (λ o. IfSome o (Runs h m promoted (scene_at bytes are) s view held helps w)) is
-          (word_runs h m promoted (scene_at bytes are) s view held helps w)
+          (word_runs h m promoted (scene_at bytes are) s view held helps small w)
       by_code none _ = tt
 
   abbrev pub AddressesIn : List Promoted → Word → Code → Type 0
   AddressesIn promoted w code =
       (bytes : ℕ → ℕ) (are : (address : ℕ) → bytes address < 256) (s : State)
       → View promoted (scene_at bytes are) s → Held promoted (scene_at bytes are) s
-      → CanCompute frame rights bytes w
+      → Small promoted (scene_at bytes are) s → CanCompute frame rights bytes w
       → (vs : Stack) → Leads h m s vs code s (i32_of (value frame bytes w % 2 ^ 32) ∷ vs)
 
   pub addresses_run_in : (promoted : List Promoted) (w : Word)
@@ -406,8 +409,8 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
   addresses_run_in promoted w =
       after_some {P = PushesIn promoted w} {R = AddressesIn promoted w} (word_code (frame_in promoted) w) _
         (words_run_in promoted w)
-        λ code pushes bytes are s view held can vs.
-          leads_then h m (pushes bytes are s view held can vs) (leads_straight h m _ refl)
+        λ code pushes bytes are s view held small can vs.
+          leads_then h m (pushes bytes are s view held small can vs) (leads_straight h m _ refl)
 
   -- Bytes equal at every address are reached the same.
   pub reached_same : {promoted : List Promoted} {t : ℕ} {first second : ℕ → ℕ}
@@ -428,17 +431,17 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
     held = held_kept promoted (scene_at first are) (scene_at second are') it.state it.state refl refl
         (λ x _. sym (same x)) it.held;
     room = it.room;
-    keeps_homes = it.keeps_homes;
+    small = it.small;
   }
 
   -- With no promoted home, as before.
   pub from_plain : (c : Command) (t : ℕ) (code : Code)
       → Does h m frame fits rights helps c t code → DoesIn [] c t code
-  from_plain c t code does bytes are can s view _ room vs =
+  from_plain c t code does bytes are can s view _ _ room vs =
       let did = does bytes are can s view room vs in
       record {
         state = did.state; leads = did.leads; view = did.shows; held = tt; room = did.room;
-        keeps_homes = λ _ never. absurd (cc only never);
+        small = λ _ never. absurd (cc only never);
       }
 
   -- The low bytes of a word, as a store of `w` keeps them.
@@ -455,7 +458,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
   StoreTailIn promoted w a code =
       (bytes : ℕ → ℕ) (are : (address : ℕ) → bytes address < 256) (s : State)
       → View promoted (scene_at bytes are) s → Held promoted (scene_at bytes are) s
-      → CanCompute frame rights bytes a
+      → Small promoted (scene_at bytes are) s → CanCompute frame rights bytes a
       → (to : ℕ) → AllIn rights.may_write to (byte_count w)
       → (vs : Stack)
       → Leads h m s (i32_of to ∷ vs) code
@@ -467,12 +470,51 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
   store_tail_in promoted w a =
       after_some {P = PushesIn promoted a} {R = StoreTailIn promoted w a} (word_code (frame_in promoted) a) _
         (words_run_in promoted a)
-        λ code pushes bytes are s view held can to writable vs.
-          leads_then h m (pushes bytes are s view held can (i32_of to ∷ vs))
+        λ code pushes bytes are s view held small can to writable vs.
+          leads_then h m (pushes bytes are s view held small can (i32_of to ∷ vs))
             (leads_straight h m _ (stores h m frame fits rights helps w s to (value frame bytes a) vs
               (inside_of h m frame fits rights helps s to (byte_count w) (counts w)
                 λ address low high. (leb-eq-true_iff (address + 1) (s.store.memory.pages * page_size)).1
                   (omega only (view.writable address (writable address low high))))))
+
+  -- A store clear of every promoted home: the bytes change, and the homes and their locals stay.
+  pub stored_reached : (promoted : List Promoted) (t : ℕ) (w : Width) (to a : Word) (code : Code)
+      (bytes : ℕ → ℕ) (are : (address : ℕ) → bytes address < 256) (s : State) (vs : Stack)
+      → View promoted (scene_at bytes are) s → Held promoted (scene_at bytes are) s
+      → Small promoted (scene_at bytes are) s → Room t s
+      → Clear promoted frame.pointer (value frame bytes to) (byte_count w)
+      → Leads h m s vs code
+          (stored_state h m frame fits rights helps s (value frame bytes to) (byte_count w) (value frame bytes a)) vs
+      → Reached promoted t (after frame (store w to a) bytes) (after_has_bytes frame (store w to a) bytes are) s vs code
+  unfolding after
+  stored_reached promoted t w to a code bytes are s vs view held small room clear leads =
+      let place : ℕ = value frame bytes to in
+      let word : ℕ = value frame bytes a in
+      record {
+        state = stored_state h m frame fits rights helps s place (byte_count w) word;
+        leads = leads;
+        view = record {
+          pointer = view.pointer;
+          small = view.small;
+          readable = view.readable;
+          writable = view.writable;
+          has_bytes = λ address readable.
+            writes_stored (byte_count w) place word s.store.memory.bytes address
+            ∙ same_stored (byte_count w) place word bytes s.store.memory.bytes address
+                (view.has_bytes address readable);
+        };
+        held = held_kept promoted (scene_at bytes are)
+            (scene_at (after frame (store w to a) bytes) (after_has_bytes frame (store w to a) bytes are))
+            s (stored_state h m frame fits rights helps s place (byte_count w) word) refl refl
+            (λ x inside. stored_elsewhere (byte_count w) place word bytes x (missed clear x inside)) held;
+        room = record { apart = room.apart; fits = room.fits };
+        small = λ x inside.
+          (subst (λ v. v < 256)
+            (sym (writes_stored (byte_count w) place word s.store.memory.bytes x
+              ∙ stored_elsewhere (byte_count w) place word s.store.memory.bytes x (missed clear x inside)))
+            (small x inside).0,
+            (small x inside).1);
+      }
 
   -- A store that misses every promoted home.
   pub store_memory : (promoted : List Promoted) (t : ℕ) (w : Width) (to a : Word)
@@ -486,7 +528,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
         (address_code (frame_in promoted) to)
         (word_code (frame_in promoted) a >> some (W.store W.i64 (width_of w) 0 ⨾ done))
         (addresses_run_in promoted to) (store_tail_in promoted w a)
-        λ to' tail addressing storing bytes are can s view held room vs.
+        λ to' tail addressing storing bytes are can s view held small room vs.
           let place : ℕ = value frame bytes to in
           let word : ℕ = value frame bytes a in
           let some_bytes : 0 < byte_count w = counts w in
@@ -495,31 +537,142 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
           let wrapped : place ≡ place % 2 ^ 32 = omega only (last, view.small, some_bytes) in
           let clear : Clear promoted frame.pointer place (byte_count w) =
             access_memory (scene_at bytes are) promoted to w found can.0 in
-          record {
-            state = stored_state h m frame fits rights helps s place (byte_count w) word;
-            leads = leads_then h m (addressing bytes are s view held can.0 vs)
+          stored_reached promoted t w to a _ bytes are s vs view held small room clear
+            (leads_then h m (addressing bytes are s view held small can.0 vs)
               (subst (λ x. Leads h m s (i32_of x ∷ vs) tail
                   (stored_state h m frame fits rights helps s place (byte_count w) word) vs)
-                wrapped (storing bytes are s view held can.1 place can.2 vs));
+                wrapped (storing bytes are s view held small can.1 place can.2 vs)))
+
+  -- A store that the code cannot place: away from every home, as above; else with the homes in
+  -- memory around it.
+  checked_store_runs : (promoted : List Promoted) (t : ℕ) (w : Width) (to a : Word) (tc ac vc : Code)
+      → can_check promoted ≡ true
+      → PushesIn promoted to tc → AddressesIn promoted to ac → PushesIn promoted a vc
+      → DoesIn promoted (store w to a) t
+          (tc then clash_code promoted (byte_count w) then W.if W.plain
+            (ac then vc then swapped_code promoted (one (W.store W.i64 (width_of w) 0)))
+            (ac then vc then one (W.store W.i64 (width_of w) 0)) ⨾ done)
+  unfolding after CanRun
+  checked_store_runs promoted t w to a tc ac vc ok push_to addr_to push_a bytes are can s view held small room vs =
+      let fp : ℕ = frame.pointer in
+      let place : ℕ = value frame bytes to in
+      let word : ℕ = value frame bytes a in
+      let n : ℕ = byte_count w in
+      let A : ℕ = deepest promoted in
+      let valid_ok : valid promoted ≡ true = grind_qf only ok in
+      let shallow : A < 2 ^ 32 = grind_qf only ok in
+      let some_bytes : 0 < n = counts w in
+      let fp_small : fp < 2 ^ 64 = omega only fits.pointer in
+      let last : place + n - 1 < s.store.memory.pages * page_size =
+        view.writable _ (can.2 (place + n - 1) (omega only some_bytes) (omega only some_bytes)) in
+      let low_end : place + n ≤ 2 ^ 32 = omega only (last, view.small, some_bytes) in
+      let wrapped : place ≡ place % 2 ^ 32 = omega only (last, view.small, some_bytes) in
+      let whole : (s' : State)
+          → Leads h m s []
+              (cond (eqb (cond (ltb (((place + (A + n - 1) % 2 ^ 64) % 2 ^ 64 + (2 ^ 64 - fp)) % 2 ^ 64)
+                  ((A + n + 7) % 2 ^ 64)) 1 0) 0)
+                (ac then vc then one (W.store W.i64 (width_of w) 0))
+                (ac then vc then swapped_code promoted (one (W.store W.i64 (width_of w) 0))))
+              s' []
+          → Leads h m s vs
+              (tc then clash_code promoted n then W.if W.plain
+                (ac then vc then swapped_code promoted (one (W.store W.i64 (width_of w) 0)))
+                (ac then vc then one (W.store W.i64 (width_of w) 0)) ⨾ done)
+              s' vs = λ s' arm.
+        leads_then h m (push_to bytes are s view held small can.0 vs)
+          (leads_then h m (clash_runs h m s promoted n place fp vs view.pointer)
+            (leads_if h m {s' = s'} {inner = []} arm)) in
+      by_test (ltb (((place + (A + n - 1) % 2 ^ 64) % 2 ^ 64 + (2 ^ 64 - fp)) % 2 ^ 64) ((A + n + 7) % 2 ^ 64))
+        (λ near.
+          let homes : Homes promoted fp bytes s = homes_held promoted (scene_at bytes are) s held small in
+          let ts : State = swapped_in promoted fp bytes s in
+          let view_t : View [] (scene_at bytes are) ts = view_swapped promoted (scene_at bytes are) s view valid_ok homes in
+          let change : Memory → Memory = λ memory. record memory { bytes = write_number memory.bytes place n word } in
+          let inside_t : is_inside ts.store.memory place n ≡ true =
+            inside_of h m frame fits rights helps ts place n some_bytes λ x low high.
+              (leb-eq-true_iff (x + 1) (ts.store.memory.pages * page_size)).1 (omega only (view_t.writable x (can.2 x low high))) in
+          let inner : Leads h m ts (i64_of word ∷ i32_of place ∷ []) (one (W.store W.i64 (width_of w) 0))
+              (with_memory ts (change ts.store.memory)) [] =
+            leads_straight h m _ (stores h m frame fits rights helps w ts place word [] inside_t) in
+          let in_bytes : (y : ℕ) → outside promoted fp y ≡ false → ts.store.memory.bytes y ≡ bytes y = λ y o.
+            swapped_bytes promoted fp bytes are s valid_ok homes y ∙ rw o refl in
+          let changed : (x : ℕ) → outside promoted fp x ≡ false → (change ts.store.memory).bytes x < 256 = λ x o.
+            by_test (leb place x && ltb x (place + n))
+              (λ inside. rw inside (mod-lt _ (omega only)))
+              λ away. rw away (rw (in_bytes x o) (are x)) in
+          let slow : Leads h m s [] (ac then vc then swapped_code promoted (one (W.store W.i64 (width_of w) 0)))
+              (swapped_out promoted fp bytes change s) [] =
+            leads_then h m (addr_to bytes are s view held small can.0 [])
+              (subst (λ x. Leads h m s (i32_of x ∷ []) (vc then swapped_code promoted (one (W.store W.i64 (width_of w) 0)))
+                  (swapped_out promoted fp bytes change s) [])
+                wrapped
+                (leads_then h m (push_a bytes are s view held small can.1 (i32_of place ∷ []))
+                  (swaps_run h m promoted fp bytes are change _ (i64_of word ∷ i32_of place ∷ []) [] s view.pointer
+                    fp_small view.small valid_ok homes (λ x o. (small x o).0) (λ _. refl) changed inner))) in
+          let s2 : State = swapped_out promoted fp bytes change s in
+          let pages2 : s2.store.memory.pages ≡ s.store.memory.pages = out_pages promoted fp bytes change (λ _. refl) s in
+          let new_at : (y : ℕ) → ts.store.memory.bytes y ≡ bytes y
+              → (change ts.store.memory).bytes y ≡ stored n place word bytes y = λ y same.
+            writes_stored n place word ts.store.memory.bytes y ∙ same_stored n place word bytes ts.store.memory.bytes y same in
+          record {
+            state = s2;
+            leads = whole s2 (rw near slow);
             view = record {
-              pointer = view.pointer;
-              small = view.small;
-              readable = view.readable;
-              writable = view.writable;
-              has_bytes = λ address readable.
-                writes_stored (byte_count w) place word s.store.memory.bytes address
-                ∙ same_stored (byte_count w) place word bytes s.store.memory.bytes address
-                    (view.has_bytes address readable);
+              pointer = out_pointer promoted fp bytes change s valid_ok ∙ view.pointer;
+              small = rw pages2 view.small;
+              readable = λ x r. rw pages2 (view.readable x r);
+              writable = λ x wr. rw pages2 (view.writable x wr);
+              has_bytes = λ x r.
+                let out : outside promoted fp x ≡ true = grind_qf only r in
+                out_outside promoted fp bytes change s valid_ok homes x out
+                ∙ new_at x (swapped_bytes promoted fp bytes are s valid_ok homes x ∙ rw out (view.has_bytes x r));
             };
-            held = held_kept promoted (scene_at bytes are)
-                (scene_at (after frame (store w to a) bytes) (after_has_bytes frame (store w to a) bytes are))
-                s (stored_state h m frame fits rights helps s place (byte_count w) word) refl refl
-                (λ x inside. stored_elsewhere (byte_count w) place word bytes x (missed clear x inside)) held;
-            room = record { apart = room.apart; fits = room.fits };
-            keeps_homes = λ x inside.
-              writes_stored (byte_count w) place word s.store.memory.bytes x
-              ∙ stored_elsewhere (byte_count w) place word s.store.memory.bytes x (missed clear x inside);
-          }
+            held = out_held promoted fp bytes change s _ valid_ok homes refl (λ y o. new_at y (in_bytes y o));
+            room = record { apart = room.apart; fits = rw (out_length promoted fp bytes change s) room.fits };
+            small = λ x o.
+              (rw (out_home promoted fp bytes change s valid_ok homes (λ y o'. (small y o').0) x o) (small x o).0,
+                rw pages2 (small x o).1);
+          })
+        λ far.
+          let clear : Clear promoted fp place n =
+            clash_clear promoted n place fp some_bytes (at_most_8 w) low_end shallow fp_small far in
+          let inside : is_inside s.store.memory place n ≡ true =
+            inside_of h m frame fits rights helps s place n some_bytes λ x low high.
+              (leb-eq-true_iff (x + 1) (s.store.memory.pages * page_size)).1 (omega only (view.writable x (can.2 x low high))) in
+          let tail : Leads h m s (i32_of place ∷ []) (vc then one (W.store W.i64 (width_of w) 0))
+              (stored_state h m frame fits rights helps s place n word) [] =
+            leads_then h m (push_a bytes are s view held small can.1 (i32_of place ∷ []))
+              (leads_straight h m _ (stores h m frame fits rights helps w s place word [] inside)) in
+          let fast : Leads h m s [] (ac then vc then one (W.store W.i64 (width_of w) 0))
+              (stored_state h m frame fits rights helps s place n word) [] =
+            leads_then h m (addr_to bytes are s view held small can.0 [])
+              (subst (λ x. Leads h m s (i32_of x ∷ []) (vc then one (W.store W.i64 (width_of w) 0))
+                  (stored_state h m frame fits rights helps s place n word) [])
+                wrapped tail) in
+          stored_reached promoted t w to a _ bytes are s vs view held small room clear (whole _ (rw far fast))
+
+  neither : {R : Code → Type 0} (c : Bool) → IfSome (cond c none none) R
+  neither true = tt
+  neither false = tt
+
+  pub store_checked : (promoted : List Promoted) (t : ℕ) (w : Width) (to a : Word)
+      → IfSome (checked_store promoted w (word_code (frame_in promoted) to) (address_code (frame_in promoted) to)
+            (word_code (frame_in promoted) a))
+          (DoesIn promoted (store w to a) t)
+  store_checked promoted t w to a =
+      by_codes (word_code (frame_in promoted) to) (address_code (frame_in promoted) to) (word_code (frame_in promoted) a)
+        (words_run_in promoted to) (addresses_run_in promoted to) (words_run_in promoted a)
+    where
+      by_codes : (o1 o2 o3 : Option Code)
+          → IfSome o1 (PushesIn promoted to) → IfSome o2 (AddressesIn promoted to) → IfSome o3 (PushesIn promoted a)
+          → IfSome (checked_store promoted w o1 o2 o3) (DoesIn promoted (store w to a) t)
+      by_codes (some tc) (some ac) (some vc) r1 r2 r3 =
+          by_test (can_check promoted)
+            (λ ok. rw ok (checked_store_runs promoted t w to a tc ac vc ok r1 r2 r3))
+            λ no. rw no tt
+      by_codes none _ _ _ _ _ = neither (can_check promoted)
+      by_codes (some _) none _ _ _ _ = neither (can_check promoted)
+      by_codes (some _) (some _) none _ _ _ = neither (can_check promoted)
 
   -- A store of exactly a promoted home sets its local.
   pub store_local : (p : Promoted) (rest : List Promoted) → valid (p ∷ rest) ≡ true
@@ -531,7 +684,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
   store_local p rest ok t w depth a i f found =
       after_some {P = PushesIn (p ∷ rest) a} {R = DoesIn (p ∷ rest) (store w (below depth) a) t}
         (word_code (frame_in (p ∷ rest)) a) _ (words_run_in (p ∷ rest) a)
-        λ code pushes bytes are can s view held room vs.
+        λ code pushes bytes are can s view held homes_small room vs.
           let word : ℕ = value frame bytes a in
           let small : word < 2 ^ 64 = value_is_word {rights = rights} {bytes = bytes} fits a can.1 in
           let kept : ℕ = word % 2 ^ bit_count w in
@@ -546,7 +699,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
             λ x apart. stored_elsewhere (byte_count w) (frame.pointer - depth) word bytes x apart in
           record {
             state = record s { locals = set s.locals i (held_value f kept) };
-            leads = leads_then h m (pushes bytes are s view held can.1 vs)
+            leads = leads_then h m (pushes bytes are s view held homes_small can.1 vs)
               (leads_then h m (low_runs s w word small vs)
                 (leads_then h m (of_word_runs h m s f kept (low_small w word small) vs)
                   (leads_straight h m _ (sets_local h m frame fits rights helps s i (held_value f kept) vs inside))));
@@ -572,7 +725,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
                 (read_stored (byte_count w) (frame.pointer - depth) word bytes ∙ ap (λ k. word % k) (sym (powers w)))
                 held;
             room = room_kept h m frame fits rights helps s t i (held_value f kept) room;
-            keeps_homes = λ _ _. refl;
+            small = homes_small;
           }
 
   -- A float's copy from one f64 local to another.
@@ -582,7 +735,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
       → access (p ∷ rest) from Bits64 ≡ in_local i true
       → DoesIn (p ∷ rest) (store Bits64 (below depth) (load Bits64 from)) t (W.local_get i ⨾ W.local_set j ⨾ done)
   unfolding after CanRun CanCompute value compute
-  move_local p rest ok t depth from i j found_to found_from bytes are can s view held room vs =
+  move_local p rest ok t depth from i j found_to found_from bytes are can s view held homes_small room vs =
       let word : ℕ = value frame bytes (load Bits64 from) in
       let small : word < 2 ^ 64 = value_is_word {rights = rights} {bytes = bytes} fits (load Bits64 from) can.1 in
       let d_in : depth ≤ frame.pointer = can.0 in
@@ -623,7 +776,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
               ∙ mod-eq_of_lt small)
             held;
         room = room_kept h m frame fits rights helps s t j (held_value true word) room;
-        keeps_homes = λ _ _. refl;
+        small = homes_small;
       }
 
   -- `float_move`'s code, where it has some.
@@ -663,17 +816,18 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
       by_move (float_move (access (p ∷ rest) to w) (p ∷ rest) w a) refl
     where
       by_access : (x : Access) → access (p ∷ rest) to w ≡ x
-          → IfSome (store_code w (address_code (frame_in (p ∷ rest)) to) (word_code (frame_in (p ∷ rest)) a) x)
+          → IfSome (store_code (p ∷ rest) w (address_code (frame_in (p ∷ rest)) to) (word_code (frame_in (p ∷ rest)) a)
+              (word_code (frame_in (p ∷ rest)) to) x)
               (DoesIn (p ∷ rest) (store w to a) t)
       by_access (in_local i f) found = local_at p rest ok t w to a i f found
       by_access in_memory found = store_memory (p ∷ rest) t w to a found
-      by_access refused _ = tt
+      by_access refused _ = store_checked (p ∷ rest) t w to a
 
       by_move : (o : Option Code) → float_move (access (p ∷ rest) to w) (p ∷ rest) w a ≡ o
           → IfSome (elim o [
               | some code ↦ some code
-              | none ↦ store_code w (address_code (frame_in (p ∷ rest)) to) (word_code (frame_in (p ∷ rest)) a)
-                  (access (p ∷ rest) to w)
+              | none ↦ store_code (p ∷ rest) w (address_code (frame_in (p ∷ rest)) to) (word_code (frame_in (p ∷ rest)) a)
+                  (word_code (frame_in (p ∷ rest)) to) (access (p ∷ rest) to w)
             ]) (DoesIn (p ∷ rest) (store w to a) t)
       by_move (some code) is =
           subst (λ o. IfSome o (DoesIn (p ∷ rest) (store w to a) t)) is
@@ -728,10 +882,10 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
       → DoesIn promoted (store w to (load w from)) t code
       → DoesIn promoted (copy (byte_count w) to from) t code
   unfolding after CanRun CanCompute value
-  copy_as_store promoted t w to from code does bytes are can s view held room vs =
+  copy_as_store promoted t w to from code does bytes are can s view held small room vs =
       let can_store : CanRun frame rights bytes (store w to (load w from)) = (can.0, (can.1, can.3), can.2) in
       reached_same (λ x. sym (copy_stored (byte_count w) (value frame bytes to) (value frame bytes from) bytes are x))
-        (does bytes are can_store s view held room vs)
+        (does bytes are can_store s view held small room vs)
 
   -- IfSome, carried along a map of what it gives.
   pub after_some_same : {P R : Code → Type 0} (o : Option Code) → IfSome o P → ((code : Code) → P code → R code)
@@ -744,20 +898,20 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
   pub commands_run_cons : (p : Promoted) (rest : List Promoted) → valid (p ∷ rest) ≡ true
       → (t : ℕ) (c : Command) → IfSome (command_code (frame_in (p ∷ rest)) t c) (DoesIn (p ∷ rest) c t)
   unfolding command_code after CanRun compute
-  commands_run_cons p rest ok t skip = λ bytes are can s view held room vs.
+  commands_run_cons p rest ok t skip = λ bytes are can s view held small room vs.
       reached_same (λ _. refl)
-        (record { state = s; leads = leads_done h m; view = view; held = held; room = room; keeps_homes = λ _ _. refl })
+        (record { state = s; leads = leads_done h m; view = view; held = held; room = room; small = small })
   commands_run_cons p rest ok t (seq first later) =
       after_both {P = DoesIn (p ∷ rest) first t} {Q = DoesIn (p ∷ rest) later t} {R = DoesIn (p ∷ rest) (seq first later) t}
         (command_code (frame_in (p ∷ rest)) t first) (command_code (frame_in (p ∷ rest)) t later)
         (commands_run_cons p rest ok t first) (commands_run_cons p rest ok t later)
-        λ a b does_first does_later bytes are can s view held room vs.
-          let one = does_first bytes are can.0 s view held room vs in
+        λ a b does_first does_later bytes are can s view held small room vs.
+          let one = does_first bytes are can.0 s view held small room vs in
           let two = does_later (after frame first bytes) (after_has_bytes frame first bytes are) can.1
-            one.state one.view one.held one.room vs in
+            one.state one.view one.held one.small one.room vs in
           reached_same (λ _. refl)
             (record { state = two.state; leads = leads_then h m one.leads two.leads; view = two.view; held = two.held;
-              room = two.room; keeps_homes = λ x out. two.keeps_homes x out ∙ one.keeps_homes x out })
+              room = two.room; small = two.small })
   commands_run_cons p rest ok t (branch test a b) =
       both {Q = PushesIn (p ∷ rest) test} {P = DoesIn (p ∷ rest) (branch test a b) t}
         (word_code (frame_in (p ∷ rest)) test) (words_run_in (p ∷ rest) test) λ test' pushes.
@@ -765,44 +919,44 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
           (command_code (frame_in (p ∷ rest)) t a) (commands_run_cons p rest ok t a) λ a' does_a.
           both {Q = DoesIn (p ∷ rest) b t} {P = DoesIn (p ∷ rest) (branch test a b) t}
             (command_code (frame_in (p ∷ rest)) t b) (commands_run_cons p rest ok t b) λ b' does_b.
-            λ bytes are can s view held room vs.
+            λ bytes are can s view held small room vs.
               by_test (eqb (value frame bytes test) 0)
                 (λ zero.
                   let is_zero : value frame bytes test ≡ 0 = grind_qf only zero in
-                  let did = does_b bytes are (can.2 is_zero) s view held room [] in
+                  let did = does_b bytes are (can.2 is_zero) s view held small room [] in
                   let arm : Leads h m s [] (cond (eqb (cond (eqb (value frame bytes test) 0) 1 0) 0) a' b') did.state [] =
                     rw zero did.leads in
                   reached_same (λ x. ap (λ c. cond c (after frame b bytes) (after frame a bytes) x) (sym zero))
                     (record {
                       state = did.state;
-                      leads = leads_then h m (pushes bytes are s view held can.0 vs)
+                      leads = leads_then h m (pushes bytes are s view held small can.0 vs)
                         (leads_then h m {a = W.eqz W.i64 ⨾ done} {b = W.if W.plain b' a' ⨾ done} (leads_straight h m _ refl)
                           (leads_if h m {s' = did.state} {inner = []} arm));
                       view = did.view;
                       held = did.held;
                       room = did.room;
-                      keeps_homes = did.keeps_homes;
+                      small = did.small;
                     }))
                 λ other.
                   let not_zero : ¬ (value frame bytes test ≡ 0) = grind_qf only other in
-                  let did = does_a bytes are (can.1 not_zero) s view held room [] in
+                  let did = does_a bytes are (can.1 not_zero) s view held small room [] in
                   let arm : Leads h m s [] (cond (eqb (cond (eqb (value frame bytes test) 0) 1 0) 0) a' b') did.state [] =
                     rw other did.leads in
                   reached_same (λ x. ap (λ c. cond c (after frame b bytes) (after frame a bytes) x) (sym other))
                     (record {
                       state = did.state;
-                      leads = leads_then h m (pushes bytes are s view held can.0 vs)
+                      leads = leads_then h m (pushes bytes are s view held small can.0 vs)
                         (leads_then h m {a = W.eqz W.i64 ⨾ done} {b = W.if W.plain b' a' ⨾ done} (leads_straight h m _ refl)
                           (leads_if h m {s' = did.state} {inner = []} arm));
                       view = did.view;
                       held = did.held;
                       room = did.room;
-                      keeps_homes = did.keeps_homes;
+                      small = did.small;
                     })
   commands_run_cons p rest ok t (store w to a) = store_cons p rest ok t w to a
-  commands_run_cons p rest ok t (copy zero to from) = λ bytes are can s view held room vs.
+  commands_run_cons p rest ok t (copy zero to from) = λ bytes are can s view held small room vs.
       reached_same (λ x. sym (written_none (value frame bytes to) 0 (λ i. bytes (value frame bytes from + i)) bytes x refl))
-        (record { state = s; leads = leads_done h m; view = view; held = held; room = room; keeps_homes = λ _ _. refl })
+        (record { state = s; leads = leads_done h m; view = view; held = held; room = room; small = small })
   commands_run_cons p rest ok t (copy (suc size) to from) = by_width (width_for (suc size)) refl
     where
       by_width : (o : Option Width) → width_for (suc size) ≡ o
@@ -861,10 +1015,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
         view.writable _ (writable.0 (a + n - 1) (omega only some_bytes) (omega only some_bytes)) in
       let wrap : a % 2 ^ 32 ≡ a = mod-eq_of_lt (omega only (last, view.small, some_bytes)) in
       let addr : Leads h m s vs (home_address p) s (i32_of a ∷ vs) =
-        leads_as h m refl (ap (λ x. i32_of x ∷ vs) wrap)
-          (subst (λ c. Leads h m s vs c s (i32_of (a % 2 ^ 32) ∷ vs))
-            (then-then (W.local_get frame_pointer ⨾ number_code p.depth) (one (W.binary W.i64 W.sub)) as_address)
-            (addresses_run_in (p ∷ rest) (below p.depth) bytes are s view held held.0 vs)) in
+        home_runs h m s p fp vs view.pointer (omega only fits.pointer) held.0 (omega only (last, view.small, some_bytes)) in
       let get : execute (W.local_get p.index ⨾ done) s (i32_of a ∷ vs)
           ≡ some (s, held_value p.float v ∷ i32_of a ∷ vs) =
         gets_local s p.index (held_value p.float v) done (i32_of a ∷ vs) held.1 in
@@ -976,7 +1127,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
         leads_as h m refl (ap (λ x. i32_of x ∷ vs) wrap)
           (subst (λ c. Leads h m s vs c s (i32_of (a % 2 ^ 32) ∷ vs))
             (then-then (W.local_get frame_pointer ⨾ number_code p.depth) (one (W.binary W.i64 W.sub)) as_address)
-            (addresses_run_in [] (below p.depth) bytes are s view tt readable.0 vs)) in
+            (addresses_run_in [] (below p.depth) bytes are s view tt (small_empty {scene = scene_at bytes are} {s = s}) readable.0 vs)) in
       let load = loads_at s bytes are view p.width a vs readable.1 in
       let inside : p.index < length s.locals = indexed.0 in
       let held_v : W.Value = held_value p.float v in
@@ -1040,5 +1191,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
       (s s' : State) → View [] (scene_at bytes are) s → s'.store ≡ s.store → Readable promoted
       → Small promoted (scene_at bytes are) s'
   small_filled promoted bytes are s s' view same readable x out =
-      subst (λ (st : Store). st.memory.bytes x < 256) (sym same)
-        (subst (λ v. v < 256) (sym (view.has_bytes x (grind_qf only (readable_home promoted readable x out)))) (are x))
+      (subst (λ (st : Store). st.memory.bytes x < 256) (sym same)
+        (subst (λ v. v < 256) (sym (view.has_bytes x (grind_qf only (readable_home promoted readable x out)))) (are x)),
+        subst (λ (st : Store). x < st.memory.pages * page_size) (sym same)
+          (view.readable x (readable_home promoted readable x out)))

@@ -44,7 +44,7 @@ from WasmBackend.Proof.Returned use writable_is_readable
 from WasmBackend.Proof.Returning use home_own, passed_is_small, reach_of_shown
 from WasmBackend.Proof.Runs use Leads, leads_done, leads_then
 from WasmBackend.Proof.Spilling use AreInside
-from WasmBackend.Proof.WordCode use Held, Helps, View, code_frame_in, held_in, outside, shows_in, small_in, view_in
+from WasmBackend.Proof.WordCode use Held, Helps, Small, View, code_frame_in, held_in, outside, shows_in, small_in, view_in
 from WasmBackend.Words use Promoted, inside_homes
 from Rattle.x64_refinement.specs.Convention use Holds, bytes_from, type_of, type_size, word_bytes
 from Rattle.x64_refinement.specs.Lemmas.Values use holds_moves
@@ -188,18 +188,19 @@ mod _ (h : Host) (m : Module) (this : Activation) (helps : Helps h m) where
       → AreInside this passed
       → View promoted (scene_of this (record { memory = memory; touched = touched }) st.bytes st.well_formed.has_bytes) s
       → Held promoted (scene_of this (record { memory = memory; touched = touched }) st.bytes st.well_formed.has_bytes) s
+      → Small promoted (scene_of this (record { memory = memory; touched = touched }) st.bytes st.well_formed.has_bytes) s
       → (vs : Stack)
       → Leads h m s vs c s (reverse_aux (map (λ it. i64_of (word_for this st.bytes it)) passed) vs)
   unfolding all_words
-  pushes_words {s = s} st stack_limit [] c found _ _ _ vs =
+  pushes_words {s = s} st stack_limit [] c found _ _ _ _ vs =
       let same : done ≡ c = some-injective _ _ found in
       subst (λ x. Leads h m s vs x s vs) same (leads_done h m)
-  pushes_words {promoted} {s = s} st stack_limit (first ∷ rest) c found (inside, others) view held vs =
+  pushes_words {promoted} {s = s} st stack_limit (first ∷ rest) c found (inside, others) view held small vs =
       let (c1, is1, r) = bind_found (passed_word (code_frame_in promoted (the_frame this)) stack_limit first) _ found in
       let (c2, is2, same) = bind_found (all_words (code_frame_in promoted (the_frame this)) stack_limit rest) _ r in
       rw (← some-injective _ _ same)
-        (leads_then h m (pushes_passed_in h m this helps st stack_limit first c1 is1 inside s view held vs)
-          (pushes_words st stack_limit rest c2 is2 others view held (i64_of (word_for this st.bytes first) ∷ vs)))
+        (leads_then h m (pushes_passed_in h m this helps st stack_limit first c1 is1 inside s view held small vs)
+          (pushes_words st stack_limit rest c2 is2 others view held small (i64_of (word_for this st.bytes first) ∷ vs)))
 
 -- ---- The result's home
 
@@ -234,7 +235,7 @@ mod _ (this : Activation) (scope : Scope this) (touched : List History.Access) (
   entry_are x =
       by_test (outside this.promoted (frame_pointer this) x)
         (λ out. rw out (st.well_formed.has_bytes x))
-        λ home. rw home (small_in this.promoted st.shows x home)
+        λ home. rw home (small_in this.promoted st.shows x home).0
 
   pub entry_changes : (x : ℕ) → (entry_bytes x ≡ st.bytes x) ⊎ (IsOwn this x ⊎ IsScratch this scope x)
   entry_changes x =
@@ -469,7 +470,8 @@ mod _ (this : Activation) (scope : Scope this) (touched : List History.Access) (
             (scene_of this hp back_bytes back_well_formed.has_bytes)
             s (record s { store = store' }) refl refl (λ x home. rw home refl) (held_in this.promoted st.shows))
           (λ x home.
-            rw (exit.shown.has_bytes x (grind_qf only (home_private x home))) (exit.well_formed.has_bytes x));
+            (rw (exit.shown.has_bytes x (grind_qf only (home_private x home))) (exit.well_formed.has_bytes x),
+              (reach x (grind_qf only (home_private x home))).0));
         room = record { apart = st.room.apart; fits = st.room.fits };
       }
 
@@ -761,6 +763,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       } in
       let view = view_in this.promoted st.shows in
       let held = held_in this.promoted st.shows in
+      let small = small_in this.promoted st.shows in
       let inside = words_inside this values passed ws in
       let count : length passed ≡ length values = words_count this values passed ws in
       let low = st.well_formed.is_mapped (stack_pointer this)
@@ -770,18 +773,18 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         from_some {P = PushesIn h wasm (the_frame this) this.fits rights helps this.promoted (below (this.plan.size + 16))}
           (word_code cfp (below (this.plan.size + 16))) refl
           (words_run_in h wasm (the_frame this) this.fits rights helps this.promoted (below (this.plan.size + 16)))
-          st.bytes st.well_formed.has_bytes s view held
+          st.bytes st.well_formed.has_bytes s view held small
           (omega only (low.0, order.has_reserve, order.has_frame, order.has_plan)) vs in
       let push_result =
         from_some {P = PushesIn h wasm (the_frame this) this.fits rights helps this.promoted (below home.depth)}
           (word_code cfp (below home.depth)) refl
           (words_run_in h wasm (the_frame this) this.fits rights helps this.promoted (below home.depth))
-          st.bytes st.well_formed.has_bytes s view held
+          st.bytes st.well_formed.has_bytes s view held small
           (omega only (facts.is_inside, order.has_frame, order.has_plan))
           (i64_of (callee_pointer this) ∷ vs) in
       let push_words =
         pushes_words h wasm this helps st stack_limit (padded passed) words is_words
-          (take_inside this 4 (passed ++ replicate 4 (a_number 0)) (pad_inside this passed 4 inside)) view held
+          (take_inside this 4 (passed ++ replicate 4 (a_number 0)) (pad_inside this passed 4 inside)) view held small
           (i64_of (home_address this home) ∷ i64_of (callee_pointer this) ∷ vs) in
       let words_are : map i64_of (take 4 (map (word_for this st.bytes) passed ++ replicate 4 0))
           ≡ map (λ it. i64_of (word_for this st.bytes it)) (padded passed) =

@@ -5,7 +5,7 @@
 -- local that this code may use for itself. Memory takes an address of 32 bits, so this keeps
 -- everything below 4 GiB, and a word that is an address is wrapped to its low 32 bits.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
 from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
 from Rattle.assembler.specs.Machine use byte_count
 from native.Bool use eqb, leb, ltb
@@ -257,17 +257,6 @@ abbrev pub low_part : Width → Code
 low_part Bits64 = done
 low_part w = number_code (mask w) then one (W.binary W.i64 W.and)
 
-abbrev pub load_code : Width → (address : Option Code) → Access → Option Code
-load_code _ _ (in_local index float) = some (W.local_get index ⨾ to_word float)
-load_code w address in_memory = address >> some (as_address then one (W.load W.i64 (width_of w) W.unsigned 0))
-load_code _ _ refused = none
-
--- With the address code, as memory takes it, and the code for the value.
-abbrev pub store_code : Width → (address value : Option Code) → Access → Option Code
-store_code w _ value (in_local index float) = value >> some (low_part w then of_word float then one (W.local_set index))
-store_code w address value in_memory = address >> value >> some (one (W.store W.i64 (width_of w) 0))
-store_code _ _ _ refused = none
-
 -- A float's copy from one f64 local to another, with no word between.
 abbrev pub float_move : Access → List Promoted → Width → Word → Option Code
 float_move (in_local j true) promoted Bits64 (load Bits64 from) = elim (access promoted from Bits64) [
@@ -317,6 +306,98 @@ around (p ∷ rest) temporary code =
     cond (indexed_below temporary (p ∷ rest))
       (code >>= λ c. some (flush_code (p ∷ rest) then (c then fill_code (p ∷ rest)))) none
 
+-- ---- An access that may touch a promoted home
+
+-- A promoted home's local and its bytes in memory change places: the memory gets the number that
+-- the local holds, and the local the bytes that the memory had.
+abbrev pub swap_code : Promoted → Code
+swap_code p =
+    home_address p then W.local_get p.index ⨾ to_word p.float
+    then home_address p then W.load W.i64 (width_of p.width) W.unsigned 0 ⨾ of_word p.float
+    then W.local_set p.index ⨾ W.store W.i64 (width_of p.width) 0 ⨾ done
+
+-- The code, run with every promoted home's bytes in memory: each home changes places with its
+-- local before it, and back after it.
+unfoldable pub swapped_code : List Promoted → Code → Code
+swapped_code [] inner = inner
+swapped_code (p ∷ rest) inner = swap_code p then (swapped_code rest inner then swap_code p)
+
+-- The depth of the deepest promoted home (`max`, which finds the depth of the rest once).
+unfoldable pub deepest : List Promoted → ℕ
+deepest [] = 0
+deepest (p ∷ rest) = max p.depth (deepest rest)
+
+-- With an address on the stack: 1 if the `count` bytes there may touch a promoted home, which are
+-- all among the bytes from `deepest` below the frame pointer to 8 above it; else 0.
+abbrev pub clash_code : List Promoted → (count : ℕ) → Code
+clash_code promoted count =
+    number_code (deepest promoted + count - 1) then W.binary W.i64 W.add ⨾ W.local_get frame_pointer
+    ⨾ W.binary W.i64 W.sub ⨾ number_code (deepest promoted + count + 7)
+    then one (W.compare W.i64 (W.lt W.unsigned))
+
+-- How many homes are promoted.
+unfoldable pub home_count : List Promoted → ℕ
+home_count [] = 0
+home_count (_ ∷ rest) = suc (home_count rest)
+
+-- Whether the check can be made: the homes are apart, and none is deep. The code swaps each home
+-- twice at a check, so with many homes it would be long: then they stay in memory.
+abbrev pub can_check : List Promoted → Bool
+can_check promoted = valid promoted && ltb (deepest promoted) (2 ^ 32) && leb (home_count promoted) 8
+
+-- A load from an address that may be a promoted home's (`address`, its code): from memory when the
+-- check finds it apart from all of them; else with the homes' bytes in memory around the load
+-- itself, the address already on the stack.
+abbrev pub checked_load : List Promoted → Width → (address : Option Code) → Option Code
+checked_load promoted w address = cond (can_check promoted)
+    (address >>= λ a.
+      some (a then clash_code promoted (byte_count w) then W.if gives
+          (a then swapped_code promoted (as_address then one (W.load W.i64 (width_of w) W.unsigned 0)))
+          (a then as_address then one (W.load W.i64 (width_of w) W.unsigned 0)) ⨾ done))
+    none
+
+-- The same for a store: `to` is the code of its address, `address` that code as memory takes it,
+-- and `value` the code of what it stores. Both are on the stack before the homes go to memory.
+abbrev pub checked_store : List Promoted → Width → (to address value : Option Code) → Option Code
+checked_store promoted w to address value = cond (can_check promoted)
+    (to >>= λ t. address >>= λ a. value >>= λ v.
+      some (t then clash_code promoted (byte_count w) then W.if W.plain
+          (a then (v then swapped_code promoted (one (W.store W.i64 (width_of w) 0))))
+          (a then (v then one (W.store W.i64 (width_of w) 0))) ⨾ done))
+    none
+
+-- 1 for an access that is checked, else 0.
+abbrev pub checked_count : Access → ℕ
+checked_count refused = 1
+checked_count _ = 0
+
+-- How many checked loads a word has, one in another, at most: the code of each holds its address's
+-- code three times, so they may not go deep.
+unfoldable pub checks_in : List Promoted → Word → ℕ
+checks_in promoted (load w a) = checked_count (access promoted a w) + checks_in promoted a
+checks_in promoted (unary _ a) = checks_in promoted a
+checks_in promoted (binary _ a b) = max (checks_in promoted a) (checks_in promoted b)
+checks_in promoted (choose test a b) = max (checks_in promoted test) (max (checks_in promoted a) (checks_in promoted b))
+checks_in promoted (long_quotient _ a b c d) =
+    max (max (checks_in promoted a) (checks_in promoted b)) (max (checks_in promoted c) (checks_in promoted d))
+checks_in promoted (long_remainder _ a b c d) =
+    max (max (checks_in promoted a) (checks_in promoted b)) (max (checks_in promoted c) (checks_in promoted d))
+checks_in promoted (compare_bytes a b c) = max (checks_in promoted a) (max (checks_in promoted b) (checks_in promoted c))
+checks_in _ _ = 0
+
+-- A load: from the home's local, or from memory, or checked if `shallow` (its address has few checks).
+abbrev pub load_code : List Promoted → Width → (address : Option Code) (shallow : Bool) → Access → Option Code
+load_code _ _ _ _ (in_local index float) = some (W.local_get index ⨾ to_word float)
+load_code _ w address _ in_memory = address >> some (as_address then one (W.load W.i64 (width_of w) W.unsigned 0))
+load_code promoted w address shallow refused = cond shallow (checked_load promoted w address) none
+
+-- With the address code, as memory takes it, and the code for the value; and for a checked store,
+-- the address's own code.
+abbrev pub store_code : List Promoted → Width → (address value to : Option Code) → Access → Option Code
+store_code _ w _ value _ (in_local index float) = value >> some (low_part w then of_word float then one (W.local_set index))
+store_code _ w address value _ in_memory = address >> value >> some (one (W.store W.i64 (width_of w) 0))
+store_code promoted w address value to refused = checked_store promoted w to address value
+
 mod _ (frame : Frame) where
   abbrev pub address_for : Item → ℕ
   address_for item = elim (frame.places item) [ some offset ↦ frame.image + offset | none ↦ 0 ]
@@ -330,7 +411,9 @@ mod _ (frame : Frame) where
       some (W.local_get frame_pointer ⨾ number_code offset then one (W.binary W.i64 W.add))
   word_code (address_of item) = some (number_code (address_for item))
   word_code thread_pointer = some (number_code frame.thread)
-  word_code (load w address) = load_code w (word_code address) (access frame.promoted address w)
+  word_code (load w address) =
+      load_code frame.promoted w (word_code address) (leb (checks_in frame.promoted address) 2)
+        (access frame.promoted address w)
   word_code (unary op a) = word_code a >> some (unary_code op)
   -- Whether a product with a constant fits in a word: a compare instead of the helper.
   word_code (binary is_equal (binary multiply_high (number c) b) (number zero)) =
@@ -359,7 +442,7 @@ mod _ (frame : Frame) where
   abbrev pub store_in : Width → (to a : Word) → Option Code
   store_in w to a = elim (float_move (access frame.promoted to w) frame.promoted w a) [
     | some code ↦ some code
-    | none ↦ store_code w (address_code to) (word_code a) (access frame.promoted to w)
+    | none ↦ store_code frame.promoted w (address_code to) (word_code a) (word_code to) (access frame.promoted to w)
   ]
 
   -- Code for the command. `temporary` is the first local that it may use.

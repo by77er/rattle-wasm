@@ -726,7 +726,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                   (views_within {this = this} {promoted = promoted} {hp = record { memory = before; touched = st.seen }}
                     {later = hp} fewer (view_in promoted st.shows))
                   (held_kept_in promoted refl refl (held_in promoted st.shows))
-                  st.room vs in
+                  (small_in promoted st.shows) st.room vs in
               elim (did.leads.goes (inner_code then rest) fuel) [
                 | inl ran_out ↦
                     spent pauses
@@ -748,7 +748,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                           has_bytes = did.view.has_bytes;
                         })
                         (held_kept_in promoted refl refl did.held)
-                        (λ x out. subst (λ v. v < 256) (sym (did.keeps_homes x out)) (small_in promoted st.shows x out));
+                        did.small;
                       room = did.room;
                     } in
                     subst (λ o. ThenIn inner labels (now_of m1 here.trace) (Den.run_body this.context (local_types this.f) body changed) vs rest o)
