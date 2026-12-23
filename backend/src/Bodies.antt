@@ -935,17 +935,56 @@ keep_used used index (p ∷ rest) =
 -- when none of it goes around (a fast path, such as an allocator's, is straight-line code beside a
 -- slower loop): the others would cost at each `around` and at the start, and gain little. (A choice of the compiler: the code is proved
 -- whichever it makes.)
+abbrev pub kept_among : Frame → (stack_limit : ℕ) → Context → Plan → (base deepest : ℕ) → Body → List Promoted
+    → List Promoted
+kept_among frame stack_limit context plan base deepest body found =
+    let with_found = record frame { promoted = found } in
+    let temporary = base + length found in
+    cond (costly_body with_found stack_limit context plan temporary deepest body) []
+      (keep_used (loop_locals with_found stack_limit context plan temporary deepest
+        (not (straight_costly with_found stack_limit context plan temporary body)) body) base found)
+
+-- With more homes than `can_check` allows, no load or store through a pointer is direct, so the choice
+-- above keeps none. Then the eight homes that the direct statements of the deepest loops use most often
+-- are taken (`hottest`), and the choice is made among them: with fewer homes, the accesses are checked.
+unfoldable pub uses_of : ℕ → List ℕ → ℕ
+uses_of _ [] = 0
+uses_of i (j ∷ rest) = cond (eqb i j) (suc (uses_of i rest)) (uses_of i rest)
+
+-- The home used most often, of those not `taken` and used at all (the first, of equals).
+unfoldable pub most_used : List ℕ → (taken : List ℕ) → List Promoted → Option Promoted
+most_used _ _ [] = none
+most_used used taken (p ∷ rest) = elim (most_used used taken rest) [
+  | none ↦ cond (has_local p.index taken || eqb (uses_of p.index used) 0) none (some p)
+  | some q ↦ cond (has_local p.index taken || ltb (uses_of p.index used) (uses_of q.index used)) (some q) (some p)
+]
+
+unfoldable pub hottest : List ℕ → (taken : List ℕ) → List Promoted → (left : ℕ) → List ℕ
+hottest _ taken _ zero = taken
+hottest used taken found (suc left) = elim (most_used used taken found) [
+  | none ↦ taken
+  | some p ↦ hottest used (p.index ∷ taken) found left
+]
+
+-- The first list, unless it is empty.
+abbrev pub or_else : List Promoted → List Promoted → List Promoted
+or_else [] other = other
+or_else (p ∷ rest) _ = p ∷ rest
+
+-- All the homes that the choice above keeps; only when it keeps none, and the body has loops in
+-- loops, the choice among the hottest eight. (Each checked access swaps them all on its rare path:
+-- elsewhere the code would grow for little, and in a loop more homes than it uses crowd its registers.)
 abbrev pub chosen_among : Frame → (stack_limit : ℕ) → Context → Plan → (count locals : ℕ) → Body → (split : Bool)
     → List Promoted
 chosen_among frame stack_limit context plan count locals body split =
     let base = first_temporary count in
     let found = candidates split plan.home base 0 locals [] in
-    let with_found = record frame { promoted = found } in
-    let temporary = base + length found in
     let deepest = depth_body body in
-    cond (costly_body with_found stack_limit context plan temporary deepest body) []
-      (keep_used (loop_locals with_found stack_limit context plan temporary deepest
-        (not (straight_costly with_found stack_limit context plan temporary body)) body) base found)
+    or_else (kept_among frame stack_limit context plan base deepest body found)
+      (cond (leb (length found) 8 || ltb deepest 2) []
+      (kept_among frame stack_limit context plan base deepest body
+        (keep_used (hottest (loop_locals (record frame { promoted = found }) stack_limit context plan
+          (base + length found) deepest false body) [] found 8) base found)))
 
 -- The homes that a function's body keeps in locals, from its first own local on (its temporaries
 -- come after them), if they are apart and in the frame; else none.
