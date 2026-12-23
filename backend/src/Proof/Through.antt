@@ -1,7 +1,9 @@
 -- Accesses through MIR's pointers, with some homes promoted (`Words.mir_command`): the code goes to
 -- memory with no check, given that the access is clear of every promoted home (`Placed`). A load or
 -- a store statement's access is in one of MIR's blocks, which no promoted home is in
--- (`Proof.Placing`), and so it is.
+-- (`Proof.Placing`), and so it is. A small copy of another size than a word's goes through the
+-- temporaries, every load before any store, as `Commands` has it with no promoted home; its side in
+-- the frame misses every promoted home (`Words.misses_all`).
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Instructions use Width
@@ -24,9 +26,16 @@ from WasmBackend.Proof.Runs use Leads, leads_then, leads_straight
 from WasmBackend.Proof.WordCode use
     Clear, Held, Helps, View, Small, access_memory, after_both, after_some, counts, held_home, if_some_map, loads_shown,
     of_word_runs, outside
-from WasmBackend.Proof.Commands use Room, room_kept, sets_local, get_set_other, inside_of, stores, stored_state
+from WasmBackend.Proof.Commands use Room, room_kept, sets_local, get_set_other, get_set_same, inside_of, stores, stored_state
+from WasmBackend.Proof.Commands use
+    loads_run, locals_put, pages_put, pieces_span, pushed, put_state, puts_copied, span, stores_run
+from WasmBackend.Proof.WordCode use clear_empty
+from WasmBackend.Words use
+    copy_side, indexed_below, loads_of, misses, misses_all, pieces, small_copy, stores_of, through_temporaries
+from native.Bool use leb, ltb
+
 from WasmBackend.Proof.Promoting use
-    AddressesIn, DoesIn, PushesIn, Reached, addresses_run_in, copy_stored, found_inside, frame_in, held_set,
+    AddressesIn, DoesIn, PushesIn, Reached, addresses_run_in, copy_stored, found_inside, frame_in, held_kept, held_set,
     home_range, index_not_pointer, low_runs, low_small, powers, reached_same, read_stored, scene_at, stored_reached,
     width_size, words_run_in
 from WasmBackend.Words use
@@ -37,7 +46,7 @@ from WasmCompiler.Correct use IfSome
 from native.Bool use leb-eq-true_iff
 from native.List use get_elem?, length, set
 from std.Logic use inl, inr, ◌⊎◌
-from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -51,6 +60,57 @@ Placed promoted frame bytes (copy n to from) =
     (is_framed to ≡ false → Clear promoted frame.pointer (value frame bytes to) n)
     × (is_framed from ≡ false → Clear promoted frame.pointer (value frame bytes from) n)
 Placed _ _ _ _ = Unit {0}
+
+-- A part of the frame that `misses_all` finds apart from every promoted home is clear of them.
+pub misses_clear : (pointer : ℕ) (promoted : List Promoted) (depth count : ℕ)
+    → misses_all promoted depth count ≡ true → depth ≤ pointer
+    → Clear promoted pointer (pointer - depth) count
+unfolding misses_all
+misses_clear pointer [] depth count _ _ = clear_empty pointer (pointer - depth) count
+misses_clear pointer (p ∷ rest) depth count ok inside = λ address low high.
+    let apart : misses p depth count ≡ true = grind_qf only ok in
+    let later : outside rest pointer address ≡ true =
+      misses_clear pointer rest depth count (grind_qf only ok) inside address low high in
+    let first : (ltb (address + p.depth) pointer || leb (pointer + byte_count p.width) (address + p.depth)) ≡ true =
+      grind_qf only (apart, low, high, inside) in
+    rw (first, later) refl
+
+-- Setting a temporary keeps what the promoted homes' locals hold. As `FloatOps.held_temporary`.
+held_temp : (promoted : List Promoted) (scene : Scene) (s : State) (t : ℕ) (v : W.Value)
+    → indexed_below t promoted ≡ true → Held promoted scene s
+    → Held promoted scene (record s { locals = set s.locals t v })
+unfolding indexed_below
+held_temp [] _ _ _ _ _ _ = tt
+held_temp (p ∷ rest) scene s t v indexed held =
+    let lower : p.index < t = grind_qf only indexed in
+    (held.0,
+      get_set_other s.locals t p.index v (λ same. omega only (lower, same)) ∙ held.1,
+      held_temp rest scene s t v (grind_qf only indexed) held.2)
+
+indexed_up : (promoted : List Promoted) (t : ℕ) → indexed_below t promoted ≡ true
+    → indexed_below (t + 1) promoted ≡ true
+unfolding indexed_below
+indexed_up [] _ _ = refl
+indexed_up (p ∷ rest) t ok =
+    let lower : p.index < t = grind_qf only ok in
+    let later : indexed_below (t + 1) rest ≡ true = indexed_up rest t (grind_qf only ok) in
+    grind_qf only (lower, later)
+
+-- Setting a local other than the frame pointer's keeps what the state shows.
+set_view : {promoted : List Promoted} {scene : Scene} (s : State) (i : ℕ) (v : W.Value) → 0 < i
+    → View promoted scene s → View promoted scene (record s { locals = set s.locals i v })
+set_view s i v pos view = record {
+  pointer = get_set_other s.locals i 0 v (λ zero. omega only (pos, zero)) ∙ view.pointer;
+  small = view.small;
+  readable = view.readable;
+  writable = view.writable;
+  has_bytes = view.has_bytes;
+}
+
+-- Code that is there only when the test holds.
+if_true : {P : Code → Type 0} (b : Bool) (x : Option Code) → (b ≡ true → IfSome x P) → IfSome (cond b x none) P
+if_true true _ f = f refl
+if_true false _ _ = tt
 
 -- A store of a word's width, with its address and word on the stack.
 abbrev pub store_one : Width → Code
@@ -403,10 +463,133 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
             (addresses_run_in h m frame fits rights helps promoted to) (mir_load_runs promoted w from)
       by_access refused _ = tt
 
+  -- A side of a copy that `copy_side` takes is clear of every promoted home: one in the frame by
+  -- `misses_all`, and MIR's own as `Placed` has it.
+  pub side_clear : (promoted : List Promoted) (bytes : ℕ → ℕ) (w : Word) (count : ℕ)
+      → copy_side (frame_in h m frame fits rights helps promoted) w count ≡ true
+      → CanCompute frame rights bytes w
+      → (is_framed w ≡ false → Clear promoted frame.pointer (value frame bytes w) count)
+      → Clear promoted frame.pointer (value frame bytes w) count
+  unfolding CanCompute value
+  side_clear promoted bytes (below depth) count side can _ = misses_clear frame.pointer promoted depth count side can
+  side_clear _ _ _ _ _ _ placed = placed refl
+
+  -- A small copy through the temporaries, both of its sides clear of every promoted home: every load
+  -- before any store, as `Commands` has it with no promoted home.
+  pub small_mir : (promoted : List Promoted) (t size : ℕ) (to from : Word) (ws : List W.Width)
+      → span ws ≡ suc size → indexed_below t promoted ≡ true
+      → IfSome (through_temporaries t (word_code (frame_in h m frame fits rights helps promoted) to)
+            (word_code (frame_in h m frame fits rights helps promoted) from) ws)
+          (DoesWith promoted (copy (suc size) to from) t λ bytes.
+            Clear promoted frame.pointer (value frame bytes to) (suc size)
+            × Clear promoted frame.pointer (value frame bytes from) (suc size))
+  unfolding after CanRun
+  small_mir promoted t size to from ws covers indexed =
+      by_codes (word_code (frame_in h m frame fits rights helps promoted) to)
+        (word_code (frame_in h m frame fits rights helps promoted) from)
+        (words_run_in h m frame fits rights helps promoted to) (words_run_in h m frame fits rights helps promoted from)
+    where
+      by_codes : (o1 o2 : Option Code)
+          → IfSome o1 (PushesIn h m frame fits rights helps promoted to)
+          → IfSome o2 (PushesIn h m frame fits rights helps promoted from)
+          → IfSome (through_temporaries t o1 o2 ws)
+              (DoesWith promoted (copy (suc size) to from) t λ bytes.
+                Clear promoted frame.pointer (value frame bytes to) (suc size)
+                × Clear promoted frame.pointer (value frame bytes from) (suc size))
+      by_codes none _ _ _ = tt
+      by_codes (some _) none _ _ = tt
+      by_codes (some x) (some y) push_to push_from = λ bytes are can clears s view held small room vs.
+        let scene = scene_at h m frame fits rights helps bytes are in
+        let vt : ℕ = value frame bytes to in
+        let vf : ℕ = value frame bytes from in
+        let count : ℕ = suc size in
+        let old : ℕ → ℕ = s.store.memory.bytes in
+        let s1 : State = record s { locals = set s.locals t (i64_of vt) } in
+        let s2 : State = record s1 { locals = set s1.locals (t + 1) (i64_of vf) } in
+        let view1 : View promoted scene s1 = set_view s t (i64_of vt) room.apart view in
+        let view2 : View promoted scene s2 = set_view s1 (t + 1) (i64_of vf) (omega only room.apart) view1 in
+        let held1 : Held promoted scene s1 = held_temp promoted scene s t (i64_of vt) indexed held in
+        let held2 : Held promoted scene s2 =
+          held_temp promoted scene s1 (t + 1) (i64_of vf) (indexed_up promoted t indexed) held1 in
+        let room1 : Room t s1 = room_kept h m frame fits rights helps s t t _ room in
+        let room2 : Room t s2 = room_kept h m frame fits rights helps s1 t (t + 1) _ room1 in
+        let fits1 : t + 3 ≤ length s1.locals = room1.fits in
+        let get_to : get_elem? s2.locals t ≡ some (i64_of vt) =
+          get_set_other s1.locals (t + 1) t _ (λ same. omega only same)
+          ∙ get_set_same s.locals t _ (omega only room.fits) in
+        let get_from : get_elem? s2.locals (t + 1) ≡ some (i64_of vf) =
+          get_set_same s1.locals (t + 1) _ (omega only fits1) in
+        let last_to : vt + count - 1 < s.store.memory.pages * page_size =
+          view.writable _ (can.2 (vt + count - 1) (omega only) (omega only)) in
+        let last_from : vf + count - 1 < s.store.memory.pages * page_size =
+          view.readable _ (can.3 (vf + count - 1) (omega only) (omega only)) in
+        let wrap_to : vt % 2 ^ 32 ≡ vt = omega only (last_to, view.small) in
+        let wrap_from : vf % 2 ^ 32 ≡ vf = omega only (last_from, view.small) in
+        let loads : Leads h m s2 vs (loads_of t 0 ws) s2 (pushed old vt vf 0 ws vs) =
+          loads_run h m frame fits rights helps t vt vf count s2 get_to get_from wrap_to wrap_from
+            (omega only last_from) 0 ws (omega only covers) vs in
+        let stores : Leads h m s2 (pushed old vt vf 0 ws vs) (stores_of 0 ws) (put_state old vt vf 0 ws s2) vs =
+          stores_run h m frame fits rights helps vt vf count old s2 (omega only last_to) 0 ws (omega only covers) vs in
+        let final : State = put_state old vt vf 0 ws s2 in
+        let pages : final.store.memory.pages ≡ s.store.memory.pages = pages_put old vt vf 0 ws s2 in
+        let same_locals : final.locals ≡ s2.locals = locals_put old vt vf 0 ws s2 in
+        let clear_to = clears.0 in
+        let clear_from = clears.1 in
+        let source_shown : (a : ℕ) → vf ≤ a → a < vf + count → old a ≡ bytes a = λ a low high.
+          view.has_bytes a
+            (grind_qf only (clear_from a low high, can.3 a low high)) in
+        let sources : (address : ℕ) → vf + 0 ≤ address → address < vf + 0 + span ws → old address < 256 =
+          λ address low high.
+            subst (λ v. v < 256) (sym (source_shown address (omega only low) (omega only (high, covers))))
+              (are address) in
+        let away : (x : ℕ) → outside promoted frame.pointer x ≡ false
+            → (leb vt x && ltb x (vt + count)) ≡ false =
+          λ x out. by_test (leb vt x && ltb x (vt + count))
+            (λ inside. absurd (cc only (sym out ∙ clear_to x (grind_qf only inside) (grind_qf only inside))))
+            λ elsewhere. elsewhere in
+        record {
+          state = final;
+          leads = leads_then h m {a = x} (push_to bytes are s view held small can.0 vs)
+            (leads_then h m {a = W.local_set t ⨾ done}
+              (leads_straight h m _ (sets_local h m frame fits rights helps s t _ vs (omega only room.fits)))
+              (leads_then h m {a = y} (push_from bytes are s1 view1 held1 small can.1 vs)
+                (leads_then h m {a = W.local_set (t + 1) ⨾ done}
+                  (leads_straight h m _ (sets_local h m frame fits rights helps s1 (t + 1) _ vs (omega only fits1)))
+                  (leads_then h m loads stores))));
+          view = record {
+            pointer = rw same_locals view2.pointer;
+            small = rw pages view.small;
+            readable = λ address may. rw pages (view.readable address may);
+            writable = λ address may. rw pages (view.writable address may);
+            has_bytes = λ address r.
+              puts_copied old vt vf 0 ws s2 sources address
+              ∙ by_test (leb vt address && ltb address (vt + count))
+                  (λ inside.
+                    let low : vt ≤ address = grind_qf only inside in
+                    let high : address < vt + count = grind_qf only inside in
+                    let starts : (leb (vt + 0) address && ltb address (vt + 0 + span ws)) ≡ true =
+                      grind_qf only (low, high, covers) in
+                    rw (starts, inside) (source_shown (vf + (address - vt)) (omega only) (omega only (low, high))))
+                  λ elsewhere.
+                    let apart : (leb (vt + 0) address && ltb address (vt + 0 + span ws)) ≡ false =
+                      grind_qf only (elsewhere, covers) in
+                    rw (apart, elsewhere) (view.has_bytes address r);
+          };
+          held = held_kept promoted scene
+            (scene_at h m frame fits rights helps (after frame (copy (suc size) to from) bytes)
+              (after_has_bytes frame (copy (suc size) to from) bytes are))
+            s2 final refl same_locals (λ x out. rw (away x out) refl) held2;
+          room = record { apart = room.apart; fits = rw same_locals room2.fits };
+          small = λ x out.
+            let apart : (leb (vt + 0) x && ltb x (vt + 0 + span ws)) ≡ false =
+              grind_qf only (away x out, covers) in
+            (rw (puts_copied old vt vf 0 ws s2 sources x, apart) (small x out).0, rw pages (small x out).1);
+        }
+
   -- `mir_command`'s code does the command, given that its access through MIR's pointer is `Placed`.
   pub mir_runs : (promoted : List Promoted) → valid promoted ≡ true → (t : ℕ) (c : Command)
-      → IfSome (mir_command (frame_in h m frame fits rights helps promoted) c) (DoesMir promoted c t)
-  unfolding mir_command
+      → IfSome (mir_command (frame_in h m frame fits rights helps promoted) t c) (DoesMir promoted c t)
+  unfolding mir_command CanRun
   mir_runs promoted ok t (store w to a) = by_framed (is_framed to) refl
     where
       by_framed : (b : Bool) → is_framed to ≡ b
@@ -457,10 +640,10 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
       by_from _ false _ false _ = tt
 
       by_width : (o : Option Width) → width_for (suc size) ≡ o
-          → IfSome (mir_command (frame_in h m frame fits rights helps promoted) (copy (suc size) to from))
+          → IfSome (mir_command (frame_in h m frame fits rights helps promoted) t (copy (suc size) to from))
               (DoesMir promoted (copy (suc size) to from) t)
       by_width (some w) is =
-          let code_is : mir_command (frame_in h m frame fits rights helps promoted) (copy (suc size) to from)
+          let code_is : mir_command (frame_in h m frame fits rights helps promoted) t (copy (suc size) to from)
               ≡ cond (is_framed from)
                   (cond (is_framed to) none
                     (mir_store (frame_in h m frame fits rights helps promoted) w to
@@ -478,5 +661,24 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
                 (DoesMir promoted (copy k to from) t))
               size_is
               (by_from w (is_framed from) refl (is_framed to) refl))
-      by_width none is = rw is tt
+      by_width none is =
+          let test : Bool =
+            leb (suc size) small_copy && copy_side (frame_in h m frame fits rights helps promoted) to (suc size)
+            && copy_side (frame_in h m frame fits rights helps promoted) from (suc size) && indexed_below t promoted in
+          let small_code : Option Code =
+            through_temporaries t (word_code (frame_in h m frame fits rights helps promoted) to)
+              (word_code (frame_in h m frame fits rights helps promoted) from) (pieces (suc size) (suc size)) in
+          let code_is : mir_command (frame_in h m frame fits rights helps promoted) t (copy (suc size) to from)
+              ≡ cond test small_code none = rw is refl in
+          rw code_is (if_true {P = DoesMir promoted (copy (suc size) to from) t} test small_code λ yes.
+            if_some_map {P = DoesWith promoted (copy (suc size) to from) t λ bytes.
+                Clear promoted frame.pointer (value frame bytes to) (suc size)
+                × Clear promoted frame.pointer (value frame bytes from) (suc size)}
+              {Q = DoesMir promoted (copy (suc size) to from) t} small_code
+              (small_mir promoted t size to from (pieces (suc size) (suc size))
+                (pieces_span (suc size) (suc size) (omega only)) (grind_qf only yes))
+              λ code does bytes are can placed.
+                does bytes are can
+                  (side_clear promoted bytes to (suc size) (grind_qf only yes) can.0 placed.0,
+                    side_clear promoted bytes from (suc size) (grind_qf only yes) can.1 placed.1))
   mir_runs _ _ _ _ = tt

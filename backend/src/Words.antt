@@ -219,6 +219,11 @@ home_access (p ∷ rest) depth w =
     cond (eqb p.depth depth && same_width p.width w) (in_local p.index p.float)
       (cond (misses p depth (byte_count w)) (home_access rest depth w) refused)
 
+-- The `count` bytes `depth` below the frame pointer miss every promoted home.
+unfoldable pub misses_all : List Promoted → (depth count : ℕ) → Bool
+misses_all [] _ _ = true
+misses_all (p ∷ rest) depth count = misses p depth count && misses_all rest depth count
+
 -- Each home after `p` has another local and other bytes.
 unfoldable pub apart_all : Promoted → List Promoted → Bool
 apart_all _ [] = true
@@ -523,14 +528,25 @@ mod _ (frame : Frame) where
     | refused ↦ none
   ]
 
-  -- The command of a load or a store statement, of a word's width, whose access through MIR's pointer
-  -- goes to memory with no check; else none.
-  unfoldable pub mir_command : Command → Option Code
-  mir_command (store w to a) = cond (is_framed to) none (mir_store w to (word_code a))
-  mir_command (copy (suc size) to from) = elim (width_for (suc size)) [
+  -- A side of a small copy through MIR's pointer, of `count` bytes: MIR's own, or a part of the frame
+  -- that no promoted home has a byte of.
+  abbrev pub copy_side : Word → (count : ℕ) → Bool
+  copy_side (below depth) count = misses_all frame.promoted depth count
+  copy_side _ _ = true
+
+  -- The command of a load or a store statement whose access through MIR's pointer goes to memory with
+  -- no check; else none. A copy of a word's width is a load and a store; a small one of another size
+  -- goes through the temporaries from `t` on, as with no promoted home, when its side in the frame
+  -- misses every promoted home.
+  unfoldable pub mir_command : (t : ℕ) → Command → Option Code
+  mir_command _ (store w to a) = cond (is_framed to) none (mir_store w to (word_code a))
+  mir_command t (copy (suc size) to from) = elim (width_for (suc size)) [
     | some w ↦ cond (is_framed from)
         (cond (is_framed to) none (mir_store w to (word_code (load w from))))
         (cond (is_framed to) (mir_load_to w to from) none)
-    | none ↦ none
+    | none ↦ cond (leb (suc size) small_copy && copy_side to (suc size) && copy_side from (suc size)
+          && indexed_below t frame.promoted)
+        (through_temporaries t (word_code to) (word_code from) (pieces (suc size) (suc size)))
+        none
   ]
-  mir_command _ = none
+  mir_command _ _ = none

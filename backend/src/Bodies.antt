@@ -10,7 +10,7 @@
 -- a word. Its locals are those, then the temporaries of `Words`. The rest of its words are below the
 -- caller's frame, as the bootstrap backend leaves them: the callee's frame is 16 bytes below that.
 
-from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌^◌
+from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
 from Rattle.assembler.specs.Instructions use Bits64, Bits8
 from Rattle.object.types use symbol-Runtime as Runtime
 from RattleDenotation.Context use Context, concrete
@@ -59,7 +59,8 @@ from Wasm.Syntax use Code, FloatTy, FunctionType, Instr, ValueTy, done, i64_of, 
 from WasmBackend.Words use
     Frame, Promoted, apart_all, around, as_address, command_code, fill_code, flush_code, frame_pointer, guarded, home_access,
     in_local, in_memory, refused, low_part,
-    indexed_below, inside_homes, load_code, number_code, one, temporaries, valid, width_for, word_code, mir_command
+    indexed_below, inside_homes, load_code, number_code, one, temporaries, valid, width_for, word_code, mir_command,
+    misses_all
 from WasmBackend.Words use of_word as home_of_word, to_word
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_elem?, length, replicate, take
@@ -245,10 +246,10 @@ is_access (Statement_store _ _) = true
 is_access _ = false
 
 -- Such a statement's command, with some promoted homes: its access through MIR's pointer goes to
--- memory with no check (`mir_command`).
-abbrev pub through_mir : Frame → Statement → Command → Option Code
-through_mir frame statement command =
-    cond (is_access statement) (if_promoted frame.promoted (mir_command frame command)) none
+-- memory with no check (`mir_command`), with the temporaries from `temporary` on.
+abbrev pub through_mir : Frame → (temporary : ℕ) → Statement → Command → Option Code
+through_mir frame temporary statement command =
+    cond (is_access statement) (if_promoted frame.promoted (mir_command frame temporary command)) none
 
 mod _ (frame : Frame) (stack_limit : ℕ) where
   -- ---- Words that a call passes
@@ -420,7 +421,7 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
 
     abbrev pub simply : Statement → Option Code
     simply statement = Simple.simple context plan frame.places statement >>= λ command.
-        either (through_mir frame statement command) λ _. command_or_around command
+        either (through_mir frame temporary statement command) λ _. command_or_around command
 
     abbrev pub call_statement : (to : ℕ) → FunctionRef → List Operand → (top : ℕ) → Option Code
     call_statement to name arguments top = do
@@ -609,17 +610,31 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       some (it' then float_change from into then kept)
     float_code _ _ = none
 
-    -- A direct call of at most four words, each a word itself, whose result is a word or has no
-    -- bytes (as a panic's `!`, whose word `keep_in` drops).
+    -- Where a kept call's result goes: a word as `keep_in` has it; else the callee has written it in
+    -- the home, whose bytes, padded to whole words, no promoted home has, and its word is dropped.
+    -- Only a result of at most 8 bytes, as a box: the proof takes any size, but measured, keeping the
+    -- homes in their locals across a call with a larger result (a pair, a vector) is slower (vsieve's
+    -- `main`, and vtrees' `make`, which then keeps three homes, filled at its start and put back at
+    -- its return).
+    abbrev pub kept_result : Home → Option Code
+    kept_result home = elim (is_word home.type) [
+      | true ↦ keep_in home
+      | false ↦
+          cond (eqb home.size 0 || (leb home.size 8 && misses_all frame.promoted home.depth ((home.size + 7) / 8 * 8)))
+            (some (one W.drop)) none
+    ]
+
+    -- A direct call of at most four words, each a word itself, whose result is a word, or is written
+    -- in a home apart from the promoted ones (as a box), or has no bytes (as a panic's `!`).
     unfoldable pub kept_direct : (to : ℕ) → FunctionRef → List Operand → Option Code
     kept_direct to (function id generics) arguments = do
       home ← plan.home to
       target ← Operands.callee_code context plan frame.places (function id generics)
       passed ← traverse (as_word context plan) arguments
-      _ ← only_if (leb (length passed) 4 && (is_word home.type || eqb home.size 0)) tt
+      _ ← only_if (leb (length passed) 4) tt
       how ← call_target target (length passed)
       words ← all_words (padded passed)
-      kept ← keep_in home
+      kept ← kept_result home
       some (callee_frame plan
           then ((W.local_get frame_pointer ⨾ number_code home.depth then one (W.binary W.i64 W.sub))
             then (words then (how then kept))))
@@ -757,7 +772,7 @@ is_cold _ = false
 
 -- A statement's command with the promoted homes in their locals: through MIR's pointer, or as any.
 abbrev pub direct_command : Frame → (temporary : ℕ) → Statement → Command → Option Code
-direct_command frame temporary statement command = elim (through_mir frame statement command) [
+direct_command frame temporary statement command = elim (through_mir frame temporary statement command) [
   | some code ↦ some code
   | none ↦ command_code frame temporary command
 ]

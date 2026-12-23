@@ -152,12 +152,12 @@ same_stored (suc count) to word old new a same =
 -- ---- Small copies, as loads and stores
 
 -- How many bytes the pieces cover.
-abbrev span : List W.Width → ℕ
+abbrev pub span : List W.Width → ℕ
 span [] = 0
 span (w ∷ ws) = size_of w + span ws
 
 -- The pieces cover the copy.
-pieces_span : (fuel left : ℕ) → left ≤ fuel → span (pieces fuel left) ≡ left
+pub pieces_span : (fuel left : ℕ) → left ≤ fuel → span (pieces fuel left) ≡ left
 unfolding pieces
 pieces_span zero left nothing = omega only nothing
 pieces_span (suc fuel) left enough =
@@ -201,7 +201,7 @@ read_digit bytes at (suc count) (suc k) are below =
 
 -- The state once the pieces from `at` on are stored, the last first, each with the bytes that its
 -- load read from `old`.
-put_state : (old : ℕ → ℕ) (vt vf at : ℕ) → List W.Width → State → State
+pub put_state : (old : ℕ → ℕ) (vt vf at : ℕ) → List W.Width → State → State
 put_state _ _ _ _ [] s = s
 put_state old vt vf at (w ∷ ws) s =
     with_memory (put_state old vt vf (at + size_of w) ws s)
@@ -210,13 +210,13 @@ put_state old vt vf at (w ∷ ws) s =
           (size_of w) (read_number old (vf + at) (size_of w));
       })
 
-pages_put : (old : ℕ → ℕ) (vt vf at : ℕ) (ws : List W.Width) (s : State)
+pub pages_put : (old : ℕ → ℕ) (vt vf at : ℕ) (ws : List W.Width) (s : State)
     → (put_state old vt vf at ws s).store.memory.pages ≡ s.store.memory.pages
 unfolding put_state
 pages_put _ _ _ _ [] _ = refl
 pages_put old vt vf at (w ∷ ws) s = pages_put old vt vf (at + size_of w) ws s
 
-locals_put : (old : ℕ → ℕ) (vt vf at : ℕ) (ws : List W.Width) (s : State)
+pub locals_put : (old : ℕ → ℕ) (vt vf at : ℕ) (ws : List W.Width) (s : State)
     → (put_state old vt vf at ws s).locals ≡ s.locals
 unfolding put_state
 locals_put _ _ _ _ [] _ = refl
@@ -224,7 +224,7 @@ locals_put old vt vf at (w ∷ ws) s = locals_put old vt vf (at + size_of w) ws 
 
 -- The stores copy: each byte that they cover is the one as far into the source, as it was before
 -- them; the rest are as they were.
-puts_copied : (old : ℕ → ℕ) (vt vf at : ℕ) (ws : List W.Width) (s : State)
+pub puts_copied : (old : ℕ → ℕ) (vt vf at : ℕ) (ws : List W.Width) (s : State)
     → ((address : ℕ) → vf + at ≤ address → address < vf + at + span ws → old address < 256)
     → (a : ℕ)
     → (put_state old vt vf at ws s).store.memory.bytes a
@@ -258,7 +258,7 @@ puts_copied old vt vf at (w ∷ ws) s are a =
             rw (elsewhere, wide) (rest ∙ rw before refl)
 
 -- What the loads leave on the stack: for each piece, its destination and the bytes it read.
-pushed : (old : ℕ → ℕ) (vt vf at : ℕ) → List W.Width → Stack → Stack
+pub pushed : (old : ℕ → ℕ) (vt vf at : ℕ) → List W.Width → Stack → Stack
 pushed _ _ _ _ [] vs = vs
 pushed old vt vf at (w ∷ ws) vs =
     pushed old vt vf (at + size_of w) ws (i64_of (read_number old (vf + at) (size_of w)) ∷ i32_of vt ∷ vs)
@@ -639,7 +639,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
   -- ---- Small copies
 
   -- The loads keep the state, and leave each piece's destination and bytes on the stack.
-  loads_run : (t vt vf count : ℕ) (s : State)
+  pub loads_run : (t vt vf count : ℕ) (s : State)
       → get_elem? s.locals t ≡ some (i64_of vt) → get_elem? s.locals (t + 1) ≡ some (i64_of vf)
       → vt % 2 ^ 32 ≡ vt → vf % 2 ^ 32 ≡ vf
       → vf + count ≤ s.store.memory.pages * page_size
@@ -657,7 +657,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
           (i64_of (read_number s.store.memory.bytes (vf + at) (size_of w)) ∷ i32_of vt ∷ vs))
 
   -- The stores, the last piece first, each with what its load left.
-  stores_run : (vt vf count : ℕ) (old : ℕ → ℕ) (s : State)
+  pub stores_run : (vt vf count : ℕ) (old : ℕ → ℕ) (s : State)
       → vt + count ≤ s.store.memory.pages * page_size
       → (at : ℕ) (ws : List W.Width) → at + span ws ≤ count → (vs : Stack)
       → Leads h m s (pushed old vt vf at ws vs) (stores_of at ws) (put_state old vt vf at ws s) vs

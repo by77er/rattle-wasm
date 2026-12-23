@@ -637,10 +637,10 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   simply_case scope labels statement code found =
       let (command, is_simple, is_code) =
         bind_found (simple this.context this.plan this.places statement) _ found in
-      by_mir command is_simple (B.through_mir (cfQ this.promoted) statement command) refl is_code
+      by_mir command is_simple (B.through_mir (cfQ this.promoted) t statement command) refl is_code
     where
       by_mir : (command : Command) → simple this.context this.plan this.places statement ≡ some command
-          → (o : Option Code) → B.through_mir (cfQ this.promoted) statement command ≡ o
+          → (o : Option Code) → B.through_mir (cfQ this.promoted) t statement command ≡ o
           → B.either (cframe h wasm platform answers this touched t Gives limit stack_limit result) stack_limit
               this.context this.plan t o
               (λ _. B.command_or_around (cframe h wasm platform answers this touched t Gives limit stack_limit result)
@@ -648,7 +648,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
             ≡ some code
           → F scope labels (λ locals. Den.run_statement this.context (local_types this.f) statement locals) code
       by_mir command is_simple (some c) is is_code =
-          let (access, is_mir) = mir_found (cfQ this.promoted) statement command c is in
+          let (access, is_mir) = mir_found (cfQ this.promoted) t statement command c is in
           done_by_mir h wasm platform answers this scope touched t helps (Gives scope) limit {labels = labels}
             (leaves.mir_done scope statement command access is_simple) (is_mir ∙ is_code)
       by_mir command is_simple none _ is_code =
