@@ -6,6 +6,7 @@
 
 from WasmBackend.Proof.Storage use storage_ok
 from WasmBackend.Proof.Simple use Apart, simple_is_done
+from WasmBackend.Proof.Placing use mir_is_done
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Operations use Call, Invocation, Op, for_frame, for_tables, reserve
 from RattleDenotation.Denotation use
@@ -686,6 +687,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
               let leaves : Leaves h wasm platform (answers (suc depth)) this touched t (Gives this c.result)
                   (suc depth) stack_limit c.result = record {
                 simple_done = λ scope. simple_is_done target this scope ((rest this refl t depth c.result).apart scope);
+                mir_done = λ scope. mir_is_done target this scope;
                 specials = (rest this refl t depth c.result).specials;
                 floats = (rest this refl t depth c.result).floats this.promoted this.promoted_valid;
                 calls = calls_ok h wasm platform (answers (suc depth)) this touched t helps (Gives this c.result)

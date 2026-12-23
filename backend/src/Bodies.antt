@@ -30,6 +30,8 @@ from RattleLanguage.Types use scalar
 from RattleLanguage.Syntax use Local, local_types
 from RattleLanguage.Syntax use add as Rvalue_add
 from RattleLanguage.Syntax use sub as Rvalue_sub
+from RattleLanguage.Syntax use load as Rvalue_load
+from RattleLanguage.Syntax use store as Statement_store
 from RattleLanguage.Types use Concrete, Declarations
 from RattleLanguage.Value use Callee
 from RattleMini.Control use bits_of, is_one_of, plan_for, storage_at
@@ -57,7 +59,7 @@ from Wasm.Syntax use Code, FloatTy, FunctionType, Instr, ValueTy, done, i64_of, 
 from WasmBackend.Words use
     Frame, Promoted, apart_all, around, as_address, command_code, fill_code, flush_code, frame_pointer, guarded, home_access,
     in_local, in_memory, refused, low_part,
-    indexed_below, inside_homes, load_code, number_code, one, temporaries, valid, width_for, word_code
+    indexed_below, inside_homes, load_code, number_code, one, temporaries, valid, width_for, word_code, mir_command
 from WasmBackend.Words use of_word as home_of_word, to_word
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_elem?, length, replicate, take
@@ -236,6 +238,18 @@ abbrev pub if_promoted : List Promoted → Option Code → Option Code
 if_promoted [] _ = none
 if_promoted (_ ∷ _) code = code
 
+-- The statements whose one access through a pointer is MIR's own: a load and a store.
+abbrev pub is_access : Statement → Bool
+is_access (assign _ (Rvalue_load _)) = true
+is_access (Statement_store _ _) = true
+is_access _ = false
+
+-- Such a statement's command, with some promoted homes: its access through MIR's pointer goes to
+-- memory with no check (`mir_command`).
+abbrev pub through_mir : Frame → Statement → Command → Option Code
+through_mir frame statement command =
+    cond (is_access statement) (if_promoted frame.promoted (mir_command frame command)) none
+
 mod _ (frame : Frame) (stack_limit : ℕ) where
   -- ---- Words that a call passes
 
@@ -405,7 +419,8 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
         λ _. around frame.promoted temporary (command_code (record frame { promoted = [] }) temporary command)
 
     abbrev pub simply : Statement → Option Code
-    simply statement = Simple.simple context plan frame.places statement >>= command_or_around
+    simply statement = Simple.simple context plan frame.places statement >>= λ command.
+        either (through_mir frame statement command) λ _. command_or_around command
 
     abbrev pub call_statement : (to : ℕ) → FunctionRef → List Operand → (top : ℕ) → Option Code
     call_statement to name arguments top = do
@@ -740,6 +755,13 @@ is_cold (then_body unreachable _) = true
 is_cold (then_body (abort _) _) = true
 is_cold _ = false
 
+-- A statement's command with the promoted homes in their locals: through MIR's pointer, or as any.
+abbrev pub direct_command : Frame → (temporary : ℕ) → Statement → Command → Option Code
+direct_command frame temporary statement command = elim (through_mir frame statement command) [
+  | some code ↦ some code
+  | none ↦ command_code frame temporary command
+]
+
 -- Whether the statement's code keeps the promoted homes in their locals, rather than putting them
 -- back in the frame around it (`around`), as a call does. Control statements are taken as such.
 abbrev pub is_direct : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → Statement → Bool
@@ -757,10 +779,10 @@ is_direct _ _ _ _ _ (label _) = true
 is_direct _ _ _ _ _ (abort _) = true
 is_direct _ _ _ _ _ unreachable = true
 is_direct frame stack_limit context plan temporary (assign to rvalue) =
-    is_some (Simple.simple context plan frame.places (assign to rvalue) >>= command_code frame temporary)
+    is_some (Simple.simple context plan frame.places (assign to rvalue) >>= direct_command frame temporary (assign to rvalue))
     || is_some (float_code frame stack_limit context plan temporary to rvalue)
 is_direct frame _ context plan temporary statement =
-    is_some (Simple.simple context plan frame.places statement >>= command_code frame temporary)
+    is_some (Simple.simple context plan frame.places statement >>= direct_command frame temporary statement)
 
 -- How deep a body's loops go: 0 if it has none.
 unfoldable mutual
@@ -864,14 +886,14 @@ unfoldable mutual
 -- The code of a statement that is direct, as `is_direct` finds it.
 abbrev pub direct_code : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → Statement → Option Code
 direct_code frame stack_limit context plan temporary (assign to rvalue) =
-    elim (Simple.simple context plan frame.places (assign to rvalue) >>= command_code frame temporary) [
+    elim (Simple.simple context plan frame.places (assign to rvalue) >>= direct_command frame temporary (assign to rvalue)) [
       | some code ↦ some code
       | none ↦ float_code frame stack_limit context plan temporary to rvalue
     ]
 direct_code frame stack_limit context plan temporary (call to name arguments) =
     kept_call frame stack_limit context plan temporary to name arguments
 direct_code frame _ context plan temporary statement =
-    Simple.simple context plan frame.places statement >>= command_code frame temporary
+    Simple.simple context plan frame.places statement >>= direct_command frame temporary statement
 
 -- The locals that the direct statements of a body's deepest loops use, and those of its code outside
 -- every loop, with the homes of `frame` in locals (`left` as in `costly_body`; `outer` says whether

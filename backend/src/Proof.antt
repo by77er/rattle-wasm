@@ -6,6 +6,7 @@ pub mod Arithmetic
 pub mod WordCode
 pub mod Commands
 pub mod Promoting
+pub mod Through
 pub mod Alone
 pub mod Reaches
 pub mod Host
@@ -20,6 +21,8 @@ pub mod Assigning
 pub mod Reading
 pub mod Simple
 pub mod Statements
+pub mod Owing
+pub mod Placing
 pub mod Structure
 pub mod Tests
 pub mod Calling

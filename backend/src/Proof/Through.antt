@@ -1,0 +1,482 @@
+-- Accesses through MIR's pointers, with some homes promoted (`Words.mir_command`): the code goes to
+-- memory with no check, given that the access is clear of every promoted home (`Placed`). A load or
+-- a store statement's access is in one of MIR's blocks, which no promoted home is in
+-- (`Proof.Placing`), and so it is.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Instructions use Width
+from Rattle.assembler.specs.Machine use bit_count, byte_count, load as read, stored
+from RattleFunction.Proofs.Blocks use by_test
+from RattleMini.Words use
+    Command, Word, above, address_of, below, binary, branch, choose, compare_bytes, copy, fill_bytes, load, long_quotient,
+    long_remainder, move_bytes, number, skip, spread, store, store_long, thread_pointer, unary
+from RattleMini.Words use ◌⨾◌ as seq
+from RattleMiniProof.Machine.Meaning use AllIn, CanCompute, CanRun, Frame, Rights, after, value
+from RattleMiniProof.Machine.Scene use Fits, Scene
+from RattleMiniProof.Machine.Words use after_has_bytes, value_is_word
+from RattleMiniProof.Control.Passing use stored_elsewhere
+from Wasm.Interpreter use Host
+from Wasm.Step use Stack, State
+from Wasm.Memory use page_size
+use Wasm.Syntax as W
+from Wasm.Syntax use Code, Module, done, i32_of, i64_of, ◌then◌, ◌⨾◌
+from WasmBackend.Proof.Runs use Leads, leads_then, leads_straight
+from WasmBackend.Proof.WordCode use
+    Clear, Held, Helps, View, Small, access_memory, after_both, after_some, counts, held_home, if_some_map, loads_shown,
+    of_word_runs, outside
+from WasmBackend.Proof.Commands use Room, room_kept, sets_local, get_set_other, inside_of, stores, stored_state
+from WasmBackend.Proof.Promoting use
+    AddressesIn, DoesIn, PushesIn, Reached, addresses_run_in, copy_stored, found_inside, frame_in, held_set,
+    home_range, index_not_pointer, low_runs, low_small, powers, reached_same, read_stored, scene_at, stored_reached,
+    width_size, words_run_in
+from WasmBackend.Words use
+    Access, Promoted, access, address_code, as_address, home_access, in_local, in_memory, refused, is_framed,
+    low_part, mir_command, mir_load, mir_load_to, mir_store, of_word, held_value, valid, width_for, width_of, word_code,
+    ◌>>◌
+from WasmCompiler.Correct use IfSome
+from native.Bool use leb-eq-true_iff
+from native.List use get_elem?, length, set
+from std.Logic use inl, inr, ◌⊎◌
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What the code of `mir_command` takes of the scene: the access through MIR's pointer is clear of
+-- every promoted home.
+abbrev pub Placed : List Promoted → Frame → (bytes : ℕ → ℕ) → Command → Type 0
+Placed promoted frame bytes (store w to _) =
+    is_framed to ≡ false → Clear promoted frame.pointer (value frame bytes to) (byte_count w)
+Placed promoted frame bytes (copy n to from) =
+    (is_framed to ≡ false → Clear promoted frame.pointer (value frame bytes to) n)
+    × (is_framed from ≡ false → Clear promoted frame.pointer (value frame bytes from) n)
+Placed _ _ _ _ = Unit {0}
+
+-- A store of a word's width, with its address and word on the stack.
+abbrev pub store_one : Width → Code
+store_one w = W.store W.i64 (width_of w) 0 ⨾ done
+
+-- ---- Rights with no write to a promoted home
+
+and_true : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+and_true true true _ = (refl, refl)
+and_true true false never = absurd (cc only never)
+and_true false _ never = absurd (cc only never)
+
+-- What MIR's own store may write: no promoted home. Reading is as before.
+abbrev pub narrowed : List Promoted → (pointer : ℕ) → Rights → Rights
+narrowed promoted pointer rights = record {
+  may_read = rights.may_read;
+  may_write = λ address. rights.may_write address && outside promoted pointer address;
+}
+
+-- Computing a word reads only, so it needs the same rights either way.
+pub computes_narrowed : (promoted : List Promoted) (frame : Frame) (rights : Rights) (bytes : ℕ → ℕ) (w : Word)
+    → CanCompute frame rights bytes w → CanCompute frame (narrowed promoted frame.pointer rights) bytes w
+unfolding CanCompute
+computes_narrowed promoted frame rights bytes (load _ a) can =
+    (computes_narrowed promoted frame rights bytes a can.0, can.1)
+computes_narrowed promoted frame rights bytes (unary _ a) can = computes_narrowed promoted frame rights bytes a can
+computes_narrowed promoted frame rights bytes (binary _ a b) can =
+    (computes_narrowed promoted frame rights bytes a can.0, computes_narrowed promoted frame rights bytes b can.1, can.2)
+computes_narrowed promoted frame rights bytes (choose test a b) can =
+    (computes_narrowed promoted frame rights bytes test can.0,
+      (λ other. computes_narrowed promoted frame rights bytes a (can.1 other)),
+      λ zero. computes_narrowed promoted frame rights bytes b (can.2 zero))
+computes_narrowed promoted frame rights bytes (long_quotient _ a b c d) can =
+    (computes_narrowed promoted frame rights bytes a can.0, computes_narrowed promoted frame rights bytes b can.1,
+      computes_narrowed promoted frame rights bytes c can.2, computes_narrowed promoted frame rights bytes d can.3, can.4)
+computes_narrowed promoted frame rights bytes (long_remainder _ a b c d) can =
+    (computes_narrowed promoted frame rights bytes a can.0, computes_narrowed promoted frame rights bytes b can.1,
+      computes_narrowed promoted frame rights bytes c can.2, computes_narrowed promoted frame rights bytes d can.3, can.4)
+computes_narrowed promoted frame rights bytes (compare_bytes l r c) can =
+    (computes_narrowed promoted frame rights bytes l can.0, computes_narrowed promoted frame rights bytes r can.1,
+      computes_narrowed promoted frame rights bytes c can.2, can.3, can.4)
+computes_narrowed _ _ _ _ _ can = can
+
+pub computes_widened : (promoted : List Promoted) (frame : Frame) (rights : Rights) (bytes : ℕ → ℕ) (w : Word)
+    → CanCompute frame (narrowed promoted frame.pointer rights) bytes w → CanCompute frame rights bytes w
+unfolding CanCompute
+computes_widened promoted frame rights bytes (load _ a) can =
+    (computes_widened promoted frame rights bytes a can.0, can.1)
+computes_widened promoted frame rights bytes (unary _ a) can = computes_widened promoted frame rights bytes a can
+computes_widened promoted frame rights bytes (binary _ a b) can =
+    (computes_widened promoted frame rights bytes a can.0, computes_widened promoted frame rights bytes b can.1, can.2)
+computes_widened promoted frame rights bytes (choose test a b) can =
+    (computes_widened promoted frame rights bytes test can.0,
+      (λ other. computes_widened promoted frame rights bytes a (can.1 other)),
+      λ zero. computes_widened promoted frame rights bytes b (can.2 zero))
+computes_widened promoted frame rights bytes (long_quotient _ a b c d) can =
+    (computes_widened promoted frame rights bytes a can.0, computes_widened promoted frame rights bytes b can.1,
+      computes_widened promoted frame rights bytes c can.2, computes_widened promoted frame rights bytes d can.3, can.4)
+computes_widened promoted frame rights bytes (long_remainder _ a b c d) can =
+    (computes_widened promoted frame rights bytes a can.0, computes_widened promoted frame rights bytes b can.1,
+      computes_widened promoted frame rights bytes c can.2, computes_widened promoted frame rights bytes d can.3, can.4)
+computes_widened promoted frame rights bytes (compare_bytes l r c) can =
+    (computes_widened promoted frame rights bytes l can.0, computes_widened promoted frame rights bytes r can.1,
+      computes_widened promoted frame rights bytes c can.2, can.3, can.4)
+computes_widened _ _ _ _ _ can = can
+
+pub wider_writes : (promoted : List Promoted) (pointer : ℕ) (rights : Rights) (start count : ℕ)
+    → AllIn (narrowed promoted pointer rights).may_write start count → AllIn rights.may_write start count
+wider_writes _ _ _ _ _ all x low high = (and_true _ _ (all x low high)).0
+
+-- What a command may do with no write to a promoted home, it may do.
+pub runs_widened : (promoted : List Promoted) (frame : Frame) (rights : Rights) (bytes : ℕ → ℕ) (c : Command)
+    → CanRun frame (narrowed promoted frame.pointer rights) bytes c → CanRun frame rights bytes c
+unfolding CanRun
+runs_widened _ _ _ _ skip _ = tt
+runs_widened promoted frame rights bytes (seq first rest) can =
+    (runs_widened promoted frame rights bytes first can.0,
+      runs_widened promoted frame rights (after frame first bytes) rest can.1)
+runs_widened promoted frame rights bytes (branch test a b) can =
+    (computes_widened promoted frame rights bytes test can.0,
+      (λ other. runs_widened promoted frame rights bytes a (can.1 other)),
+      λ zero. runs_widened promoted frame rights bytes b (can.2 zero))
+runs_widened promoted frame rights bytes (store w to a) can =
+    (computes_widened promoted frame rights bytes to can.0, computes_widened promoted frame rights bytes a can.1,
+      wider_writes promoted frame.pointer rights _ _ can.2)
+runs_widened promoted frame rights bytes (store_long to a b) can =
+    (computes_widened promoted frame rights bytes to can.0, computes_widened promoted frame rights bytes a can.1,
+      computes_widened promoted frame rights bytes b can.2, wider_writes promoted frame.pointer rights _ _ can.3)
+runs_widened promoted frame rights bytes (copy size to from) can =
+    (computes_widened promoted frame rights bytes to can.0, computes_widened promoted frame rights bytes from can.1,
+      wider_writes promoted frame.pointer rights _ _ can.2, can.3, can.4)
+runs_widened promoted frame rights bytes (move_bytes to from count) can =
+    (computes_widened promoted frame rights bytes to can.0, computes_widened promoted frame rights bytes from can.1,
+      computes_widened promoted frame rights bytes count can.2, wider_writes promoted frame.pointer rights _ _ can.3, can.4)
+runs_widened promoted frame rights bytes (fill_bytes to byte count) can =
+    (computes_widened promoted frame rights bytes to can.0, computes_widened promoted frame rights bytes byte can.1,
+      computes_widened promoted frame rights bytes count can.2, wider_writes promoted frame.pointer rights _ _ can.3)
+runs_widened promoted frame rights bytes (spread to size count) can =
+    (computes_widened promoted frame rights bytes to can.0, can.1, can.2,
+      wider_writes promoted frame.pointer rights _ _ can.3, can.4)
+
+-- A write that may not be to a promoted home is clear of them.
+pub clear_of_narrowed : (promoted : List Promoted) (pointer : ℕ) (rights : Rights) (start count : ℕ)
+    → AllIn (narrowed promoted pointer rights).may_write start count → Clear promoted pointer start count
+clear_of_narrowed _ _ _ _ _ all x low high = (and_true _ _ (all x low high)).1
+
+-- A store with no write to a promoted home is placed.
+pub placed_store_narrowed : (promoted : List Promoted) (frame : Frame) (rights : Rights) (bytes : ℕ → ℕ)
+    (w : Width) (to a : Word)
+    → CanRun frame (narrowed promoted frame.pointer rights) bytes (store w to a) → Placed promoted frame bytes (store w to a)
+unfolding CanRun
+placed_store_narrowed promoted frame rights bytes w to a can = λ _.
+    clear_of_narrowed promoted frame.pointer rights _ _ can.2
+
+-- A copy from a home, with no write to a promoted home, is placed.
+pub placed_copy_narrowed : (promoted : List Promoted) (frame : Frame) (rights : Rights) (bytes : ℕ → ℕ)
+    (size : ℕ) (to from : Word) → is_framed from ≡ true
+    → CanRun frame (narrowed promoted frame.pointer rights) bytes (copy size to from)
+    → Placed promoted frame bytes (copy size to from)
+unfolding CanRun
+placed_copy_narrowed promoted frame rights bytes size to from framed can =
+    ((λ _. clear_of_narrowed promoted frame.pointer rights _ _ can.2), λ other. absurd (cc only (sym framed ∙ other)))
+
+mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Rights) (helps : Helps h m) where
+  -- The code does the command, given `Extra` of the bytes as well.
+  abbrev pub DoesWith : List Promoted → Command → ℕ → ((ℕ → ℕ) → Type 0) → Code → Type 0
+  DoesWith promoted c t Extra code =
+      (bytes : ℕ → ℕ) (are : (address : ℕ) → bytes address < 256)
+      → CanRun frame rights bytes c → Extra bytes
+      → (s : State) → View promoted (scene_at h m frame fits rights helps bytes are) s
+      → Held promoted (scene_at h m frame fits rights helps bytes are) s
+      → Small promoted (scene_at h m frame fits rights helps bytes are) s → Room t s
+      → (vs : Stack)
+      → Reached h m frame fits rights helps promoted t (after frame c bytes) (after_has_bytes frame c bytes are) s vs code
+
+  abbrev pub DoesMir : List Promoted → Command → ℕ → Code → Type 0
+  DoesMir promoted c t = DoesWith promoted c t λ bytes. Placed promoted frame bytes c
+
+  -- A load clear of every promoted home pushes what the bytes there make.
+  abbrev pub LoadsIn : List Promoted → Width → Word → Code → Type 0
+  LoadsIn promoted w from code =
+      (bytes : ℕ → ℕ) (are : (address : ℕ) → bytes address < 256) (s : State)
+      → View promoted (scene_at h m frame fits rights helps bytes are) s
+      → Held promoted (scene_at h m frame fits rights helps bytes are) s
+      → Small promoted (scene_at h m frame fits rights helps bytes are) s
+      → CanCompute frame rights bytes (load w from)
+      → Clear promoted frame.pointer (value frame bytes from) (byte_count w)
+      → (vs : Stack) → Leads h m s vs code s (i64_of (value frame bytes (load w from)) ∷ vs)
+
+  pub mir_load_runs : (promoted : List Promoted) (w : Width) (from : Word)
+      → IfSome (mir_load w (word_code (frame_in h m frame fits rights helps promoted) from)) (LoadsIn promoted w from)
+  unfolding CanCompute value
+  mir_load_runs promoted w from =
+      after_some {P = PushesIn h m frame fits rights helps promoted from} {R = LoadsIn promoted w from}
+        (word_code (frame_in h m frame fits rights helps promoted) from) _
+        (words_run_in h m frame fits rights helps promoted from)
+        λ code pushes bytes are s view held small can clear vs.
+          leads_then h m (pushes bytes are s view held small can.0 vs)
+            (leads_straight h m _
+              (loads_shown promoted (scene_at h m frame fits rights helps bytes are) s view w (value frame bytes from) vs
+                can.1 clear))
+
+  -- A store to memory clear of every promoted home, with the code for the stored word given.
+  pub store_clear_by : (promoted : List Promoted) (t : ℕ) (w : Width) (to a : Word) (ac vc : Code)
+      → AddressesIn h m frame fits rights helps promoted to ac
+      → (bytes : ℕ → ℕ) (are : (address : ℕ) → bytes address < 256)
+      → CanRun frame rights bytes (store w to a)
+      → Clear promoted frame.pointer (value frame bytes to) (byte_count w)
+      → (s : State) → View promoted (scene_at h m frame fits rights helps bytes are) s
+      → Held promoted (scene_at h m frame fits rights helps bytes are) s
+      → Small promoted (scene_at h m frame fits rights helps bytes are) s → Room t s
+      → (vs : Stack)
+      → ((vs' : Stack) → Leads h m s vs' vc s (i64_of (value frame bytes a) ∷ vs'))
+      → Reached h m frame fits rights helps promoted t (after frame (store w to a) bytes)
+          (after_has_bytes frame (store w to a) bytes are) s vs (ac then (vc then store_one w))
+  unfolding CanRun
+  store_clear_by promoted t w to a ac vc addressing bytes are can clear s view held small room vs pushes =
+      let place : ℕ = value frame bytes to in
+      let word : ℕ = value frame bytes a in
+      let some_bytes : 0 < byte_count w = counts w in
+      let last : place + byte_count w - 1 < s.store.memory.pages * page_size =
+        view.writable _ (can.2 (place + byte_count w - 1) (omega only some_bytes) (omega only some_bytes)) in
+      let wrapped : place ≡ place % 2 ^ 32 = omega only (last, view.small, some_bytes) in
+      let inside =
+        inside_of h m frame fits rights helps s place (byte_count w) some_bytes λ address low high.
+          (leb-eq-true_iff (address + 1) (s.store.memory.pages * page_size)).1
+            (omega only (view.writable address (can.2 address low high))) in
+      let tail : Leads h m s (i32_of place ∷ vs) (vc then store_one w)
+          (stored_state h m frame fits rights helps s place (byte_count w) word) vs =
+        leads_then h m (pushes (i32_of place ∷ vs))
+          (leads_straight h m _ (stores h m frame fits rights helps w s place word vs inside)) in
+      stored_reached h m frame fits rights helps promoted t w to a _ bytes are s vs view held small room clear
+        (leads_then h m (addressing bytes are s view held small can.0 vs)
+          (subst (λ x. Leads h m s (i32_of x ∷ vs) (vc then store_one w)
+              (stored_state h m frame fits rights helps s place (byte_count w) word) vs)
+            wrapped tail))
+  -- A store of exactly a promoted home sets its local, with the code for the stored word given.
+  pub store_local_by : (p : Promoted) (rest : List Promoted) → valid (p ∷ rest) ≡ true
+      → (t : ℕ) (w : Width) (depth : ℕ) (a : Word) (i : ℕ) (f : Bool) (vc : Code)
+      → home_access (p ∷ rest) depth w ≡ in_local i f
+      → (bytes : ℕ → ℕ) (are : (address : ℕ) → bytes address < 256)
+      → CanRun frame rights bytes (store w (below depth) a)
+      → (s : State) → View (p ∷ rest) (scene_at h m frame fits rights helps bytes are) s
+      → Held (p ∷ rest) (scene_at h m frame fits rights helps bytes are) s
+      → Small (p ∷ rest) (scene_at h m frame fits rights helps bytes are) s → Room t s
+      → (vs : Stack)
+      → Leads h m s vs vc s (i64_of (value frame bytes a) ∷ vs)
+      → Reached h m frame fits rights helps (p ∷ rest) t (after frame (store w (below depth) a) bytes)
+          (after_has_bytes frame (store w (below depth) a) bytes are) s vs
+          (vc then (low_part w then of_word f then W.local_set i ⨾ done))
+  unfolding after CanRun CanCompute value
+  store_local_by p rest ok t w depth a i f vc found bytes are can s view held homes_small room vs pushes =
+      let word : ℕ = value frame bytes a in
+      let small : word < 2 ^ 64 = value_is_word {rights = rights} {bytes = bytes} fits a can.1 in
+      let kept : ℕ = word % 2 ^ bit_count w in
+      let d_in : depth ≤ frame.pointer = can.0 in
+      let old : get_elem? s.locals i
+          ≡ some (held_value f (read (byte_count w) (frame.pointer - depth) bytes)) =
+        held_home (scene_at h m frame fits rights helps bytes are) s (p ∷ rest) depth w i f found held in
+      let inside : i < length s.locals = found_inside s.locals i _ old in
+      let new_bytes : ℕ → ℕ = stored (byte_count w) (frame.pointer - depth) word bytes in
+      let away : (x : ℕ) → (x < frame.pointer - depth) ⊎ (frame.pointer - depth + byte_count w ≤ x)
+          → new_bytes x ≡ bytes x =
+        λ x apart. stored_elsewhere (byte_count w) (frame.pointer - depth) word bytes x apart in
+      record {
+        state = record s { locals = set s.locals i (held_value f kept) };
+        leads = leads_then h m pushes
+          (leads_then h m (low_runs h m frame fits rights helps s w word small vs)
+            (leads_then h m (of_word_runs h m s f kept (low_small w word small) vs)
+              (leads_straight h m _ (sets_local h m frame fits rights helps s i (held_value f kept) vs inside))));
+        view = record {
+          pointer =
+            get_set_other s.locals i 0 (held_value f kept) (index_not_pointer (p ∷ rest) depth w i found ok)
+            ∙ view.pointer;
+          small = view.small;
+          readable = view.readable;
+          writable = view.writable;
+          has_bytes = λ x r.
+            let out : outside (p ∷ rest) frame.pointer x ≡ true = grind_qf only r in
+            let apart : (x < frame.pointer - depth) ⊎ (frame.pointer - depth + byte_count w ≤ x) =
+              elim (home_range (p ∷ rest) depth w i frame.pointer x found out) [
+                | inl low ↦ inl (omega only (low, d_in))
+                | inr high ↦ inr (omega only (high, d_in))
+              ] in
+            view.has_bytes x r ∙ sym (away x apart);
+        };
+        held = held_set (p ∷ rest) depth w i (scene_at h m frame fits rights helps bytes are)
+            (scene_at h m frame fits rights helps new_bytes (after_has_bytes frame (store w (below depth) a) bytes are))
+            s kept found ok refl d_in away
+            (read_stored (byte_count w) (frame.pointer - depth) word bytes ∙ ap (λ k. word % k) (sym (powers w)))
+            held;
+        room = room_kept h m frame fits rights helps s t i (held_value f kept) room;
+        small = homes_small;
+      }
+
+  -- The copy as the store of a load, when its size is a width.
+  pub copy_with : (promoted : List Promoted) (t : ℕ) (w : Width) (to from : Word) (code : Code)
+      (Extra : (ℕ → ℕ) → Type 0)
+      → DoesWith promoted (store w to (load w from)) t Extra code
+      → ((bytes : ℕ → ℕ) → Placed promoted frame bytes (copy (byte_count w) to from) → Extra bytes)
+      → DoesMir promoted (copy (byte_count w) to from) t code
+  unfolding after CanRun CanCompute value
+  copy_with promoted t w to from code Extra does extra bytes are can placed s view held small room vs =
+      let can_store : CanRun frame rights bytes (store w to (load w from)) = (can.0, (can.1, can.3), can.2) in
+      reached_same h m frame fits rights helps
+        (λ x. sym (copy_stored h m frame fits rights helps (byte_count w) (value frame bytes to)
+          (value frame bytes from) bytes are x))
+        (does bytes are can_store (extra bytes placed) s view held small room vs)
+
+  -- A store through MIR's pointer.
+  pub store_mir : (promoted : List Promoted) (t : ℕ) (w : Width) (to a : Word)
+      → IfSome (mir_store (frame_in h m frame fits rights helps promoted) w to
+            (word_code (frame_in h m frame fits rights helps promoted) a))
+          (DoesWith promoted (store w to a) t λ bytes. Clear promoted frame.pointer (value frame bytes to) (byte_count w))
+  unfolding CanRun
+  store_mir promoted t w to a =
+      by_codes (address_code (frame_in h m frame fits rights helps promoted) to)
+        (word_code (frame_in h m frame fits rights helps promoted) a)
+        (addresses_run_in h m frame fits rights helps promoted to) (words_run_in h m frame fits rights helps promoted a)
+    where
+      by_codes : (o1 o2 : Option Code)
+          → IfSome o1 (AddressesIn h m frame fits rights helps promoted to)
+          → IfSome o2 (PushesIn h m frame fits rights helps promoted a)
+          → IfSome (o1 >> o2 >> some (W.store W.i64 (width_of w) 0 ⨾ done))
+              (DoesWith promoted (store w to a) t λ bytes. Clear promoted frame.pointer (value frame bytes to) (byte_count w))
+      by_codes (some ac) (some vc) r1 r2 = λ bytes are can clear s view held small room vs.
+          store_clear_by promoted t w to a ac vc r1 bytes are can clear s view held small room vs
+            λ vs'. r2 bytes are s view held small can.1 vs'
+      by_codes none _ _ _ = tt
+      by_codes (some _) none _ _ = tt
+
+  -- A load through MIR's pointer into exactly a promoted home.
+  local_by : (promoted : List Promoted) → valid promoted ≡ true → (t : ℕ) (w : Width) (to from : Word) (i : ℕ) (f : Bool)
+      → access promoted to w ≡ in_local i f → (lc : Code) → LoadsIn promoted w from lc
+      → DoesWith promoted (store w to (load w from)) t
+          (λ bytes. Clear promoted frame.pointer (value frame bytes from) (byte_count w))
+          (lc then (low_part w then of_word f then W.local_set i ⨾ done))
+  unfolding CanRun
+  local_by [] _ _ _ _ _ _ _ never _ _ = absurd (cc only never)
+  local_by (p ∷ rest) ok t w (below depth) from i f found lc loads = λ bytes are can clear s view held small room vs.
+      store_local_by p rest ok t w depth (load w from) i f lc found bytes are can s view held small room vs
+        (loads bytes are s view held small can.1 clear vs)
+  local_by (_ ∷ _) _ _ _ _ _ _ _ never _ _ = absurd (cc only never)
+
+  -- A load through MIR's pointer into a home: its local, or its bytes in memory.
+  pub load_mir : (promoted : List Promoted) → valid promoted ≡ true → (t : ℕ) (w : Width) (to from : Word)
+      → IfSome (mir_load_to (frame_in h m frame fits rights helps promoted) w to from)
+          (DoesWith promoted (store w to (load w from)) t
+            λ bytes. Clear promoted frame.pointer (value frame bytes from) (byte_count w))
+  unfolding CanRun
+  load_mir promoted ok t w to from = by_access (access promoted to w) refl
+    where
+      by_codes : access promoted to w ≡ in_memory → (o1 o2 : Option Code)
+          → IfSome o1 (AddressesIn h m frame fits rights helps promoted to)
+          → IfSome o2 (LoadsIn promoted w from)
+          → IfSome (o1 >> o2 >> some (W.store W.i64 (width_of w) 0 ⨾ done))
+              (DoesWith promoted (store w to (load w from)) t
+                λ bytes. Clear promoted frame.pointer (value frame bytes from) (byte_count w))
+      by_codes found (some ac) (some lc) r1 r2 = λ bytes are can clear s view held small room vs.
+          store_clear_by promoted t w to (load w from) ac lc r1 bytes are can
+            (access_memory (scene_at h m frame fits rights helps bytes are) promoted to w found can.0)
+            s view held small room vs
+            λ vs'. r2 bytes are s view held small can.1 clear vs'
+      by_codes _ none _ _ _ = tt
+      by_codes _ (some _) none _ _ = tt
+
+      by_access : (x : Access) → access promoted to w ≡ x
+          → IfSome (elim x [
+              | in_local index float ↦
+                  mir_load w (word_code (frame_in h m frame fits rights helps promoted) from)
+                  >> some (low_part w then of_word float then W.local_set index ⨾ done)
+              | in_memory ↦
+                  address_code (frame_in h m frame fits rights helps promoted) to
+                  >> mir_load w (word_code (frame_in h m frame fits rights helps promoted) from)
+                  >> some (W.store W.i64 (width_of w) 0 ⨾ done)
+              | refused ↦ none
+            ])
+            (DoesWith promoted (store w to (load w from)) t
+              λ bytes. Clear promoted frame.pointer (value frame bytes from) (byte_count w))
+      by_access (in_local i f) found =
+          after_some {P = LoadsIn promoted w from}
+            {R = DoesWith promoted (store w to (load w from)) t
+              λ bytes. Clear promoted frame.pointer (value frame bytes from) (byte_count w)}
+            (mir_load w (word_code (frame_in h m frame fits rights helps promoted) from)) _
+            (mir_load_runs promoted w from)
+            λ lc loads. local_by promoted ok t w to from i f found lc loads
+      by_access in_memory found =
+          by_codes found (address_code (frame_in h m frame fits rights helps promoted) to)
+            (mir_load w (word_code (frame_in h m frame fits rights helps promoted) from))
+            (addresses_run_in h m frame fits rights helps promoted to) (mir_load_runs promoted w from)
+      by_access refused _ = tt
+
+  -- `mir_command`'s code does the command, given that its access through MIR's pointer is `Placed`.
+  pub mir_runs : (promoted : List Promoted) → valid promoted ≡ true → (t : ℕ) (c : Command)
+      → IfSome (mir_command (frame_in h m frame fits rights helps promoted) c) (DoesMir promoted c t)
+  unfolding mir_command
+  mir_runs promoted ok t (store w to a) = by_framed (is_framed to) refl
+    where
+      by_framed : (b : Bool) → is_framed to ≡ b
+          → IfSome (cond b none (mir_store (frame_in h m frame fits rights helps promoted) w to
+                (word_code (frame_in h m frame fits rights helps promoted) a)))
+              (DoesMir promoted (store w to a) t)
+      by_framed true _ = tt
+      by_framed false not_framed =
+          if_some_map {P = DoesWith promoted (store w to a) t
+              λ bytes. Clear promoted frame.pointer (value frame bytes to) (byte_count w)}
+            {Q = DoesMir promoted (store w to a) t}
+            (mir_store (frame_in h m frame fits rights helps promoted) w to
+              (word_code (frame_in h m frame fits rights helps promoted) a))
+            (store_mir promoted t w to a)
+            λ code does bytes are can placed. does bytes are can (placed not_framed)
+  mir_runs promoted ok t (copy (suc size) to from) = by_width (width_for (suc size)) refl
+    where
+      by_from : (w : Width) (bf : Bool) → is_framed from ≡ bf → (bt : Bool) → is_framed to ≡ bt
+          → IfSome
+              (cond bf
+                (cond bt none
+                  (mir_store (frame_in h m frame fits rights helps promoted) w to
+                    (word_code (frame_in h m frame fits rights helps promoted) (load w from))))
+                (cond bt (mir_load_to (frame_in h m frame fits rights helps promoted) w to from) none))
+              (DoesMir promoted (copy (byte_count w) to from) t)
+      by_from _ true _ true _ = tt
+      by_from w true _ false to_no =
+          if_some_map {P = DoesWith promoted (store w to (load w from)) t
+              λ bytes. Clear promoted frame.pointer (value frame bytes to) (byte_count w)}
+            {Q = DoesMir promoted (copy (byte_count w) to from) t}
+            (mir_store (frame_in h m frame fits rights helps promoted) w to
+              (word_code (frame_in h m frame fits rights helps promoted) (load w from)))
+            (store_mir promoted t w to (load w from))
+            λ code does.
+              copy_with promoted t w to from code
+                (λ bytes. Clear promoted frame.pointer (value frame bytes to) (byte_count w)) does
+                λ bytes placed. placed.0 to_no
+      by_from w false from_no true _ =
+          if_some_map {P = DoesWith promoted (store w to (load w from)) t
+              λ bytes. Clear promoted frame.pointer (value frame bytes from) (byte_count w)}
+            {Q = DoesMir promoted (copy (byte_count w) to from) t}
+            (mir_load_to (frame_in h m frame fits rights helps promoted) w to from)
+            (load_mir promoted ok t w to from)
+            λ code does.
+              copy_with promoted t w to from code
+                (λ bytes. Clear promoted frame.pointer (value frame bytes from) (byte_count w)) does
+                λ bytes placed. placed.1 from_no
+      by_from _ false _ false _ = tt
+
+      by_width : (o : Option Width) → width_for (suc size) ≡ o
+          → IfSome (mir_command (frame_in h m frame fits rights helps promoted) (copy (suc size) to from))
+              (DoesMir promoted (copy (suc size) to from) t)
+      by_width (some w) is =
+          let code_is : mir_command (frame_in h m frame fits rights helps promoted) (copy (suc size) to from)
+              ≡ cond (is_framed from)
+                  (cond (is_framed to) none
+                    (mir_store (frame_in h m frame fits rights helps promoted) w to
+                      (word_code (frame_in h m frame fits rights helps promoted) (load w from))))
+                  (cond (is_framed to) (mir_load_to (frame_in h m frame fits rights helps promoted) w to from) none) =
+            rw is refl in
+          let size_is : byte_count w ≡ suc size = sym (width_size (suc size) w is) in
+          rw code_is
+            (subst (λ k. IfSome
+                (cond (is_framed from)
+                  (cond (is_framed to) none
+                    (mir_store (frame_in h m frame fits rights helps promoted) w to
+                      (word_code (frame_in h m frame fits rights helps promoted) (load w from))))
+                  (cond (is_framed to) (mir_load_to (frame_in h m frame fits rights helps promoted) w to from) none))
+                (DoesMir promoted (copy k to from) t))
+              size_is
+              (by_from w (is_framed from) refl (is_framed to) refl))
+      by_width none is = rw is tt
+  mir_runs _ _ _ _ = tt

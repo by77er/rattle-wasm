@@ -72,6 +72,8 @@ from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers, ends, 
 from WasmBackend.Proof.Kept use Spends
 from WasmBackend.Proof.Statements use cond_ok, decides_here, done_by, from_some
 from WasmBackend.Proof.Assigning use IsDoneBy
+from WasmBackend.Proof.Owing use IsDoneByMir, done_by_mir, mir_found
+from WasmBackend.Bodies use is_access
 from RattleMini.Simple use simple
 from WasmBackend.Proof.Simple use Apart, simple_is_done
 from RattleMini.Words use Command
@@ -180,6 +182,12 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
     pub simple_done : (scope : Scope this) (statement : Statement) (command : Command)
         → simple this.context this.plan this.places statement ≡ some command
         → IsDoneBy platform.target this scope
+            (λ locals. Den.run_statement this.context (local_types this.f) statement locals) command
+    -- A load or a store statement, through MIR's pointer: its access is placed (`Placing.mir_is_done`).
+    pub mir_done : (scope : Scope this) (statement : Statement) (command : Command)
+        → is_access statement ≡ true
+        → simple this.context this.plan this.places statement ≡ some command
+        → IsDoneByMir platform.target this scope
             (λ locals. Den.run_statement this.context (local_types this.f) statement locals) command
     -- The assignments that have code of their own.
     -- The specials and calls are proved with no promoted home: with some, their code is `around`
@@ -629,7 +637,23 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   simply_case scope labels statement code found =
       let (command, is_simple, is_code) =
         bind_found (simple this.context this.plan this.places statement) _ found in
-      command_case scope labels statement command code is_simple (command_code (cfQ this.promoted) t command) refl is_code
+      by_mir command is_simple (B.through_mir (cfQ this.promoted) statement command) refl is_code
+    where
+      by_mir : (command : Command) → simple this.context this.plan this.places statement ≡ some command
+          → (o : Option Code) → B.through_mir (cfQ this.promoted) statement command ≡ o
+          → B.either (cframe h wasm platform answers this touched t Gives limit stack_limit result) stack_limit
+              this.context this.plan t o
+              (λ _. B.command_or_around (cframe h wasm platform answers this touched t Gives limit stack_limit result)
+                stack_limit this.context this.plan t command)
+            ≡ some code
+          → F scope labels (λ locals. Den.run_statement this.context (local_types this.f) statement locals) code
+      by_mir command is_simple (some c) is is_code =
+          let (access, is_mir) = mir_found (cfQ this.promoted) statement command c is in
+          done_by_mir h wasm platform answers this scope touched t helps (Gives scope) limit {labels = labels}
+            (leaves.mir_done scope statement command access is_simple) (is_mir ∙ is_code)
+      by_mir command is_simple none _ is_code =
+          command_case scope labels statement command code is_simple (command_code (cfQ this.promoted) t command) refl
+            is_code
 
   assign_case : (to : ℕ) (rvalue : Rvalue) → P (assign to rvalue)
   unfolding run_statement B.atomic B.host_call B.call_word B.all_passed B.fetch_with

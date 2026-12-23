@@ -366,6 +366,18 @@ checked_store promoted w to address value = cond (can_check promoted)
           (a then (v then one (W.store W.i64 (width_of w) 0))) ⨾ done))
     none
 
+-- ---- An access through one of MIR's pointers
+
+-- Whether a word is an address in the frame, which the code places itself.
+abbrev pub is_framed : Word → Bool
+is_framed (below _) = true
+is_framed _ = false
+
+-- A load through one of MIR's pointers, whose code is `address`: the address is in one of MIR's
+-- blocks, where no promoted home is (`Proof.Through`), so the load goes to memory with no check.
+abbrev pub mir_load : Width → (address : Option Code) → Option Code
+mir_load w address = address >> some (as_address then one (W.load W.i64 (width_of w) W.unsigned 0))
+
 -- 1 for an access that is checked, else 0.
 abbrev pub checked_count : Access → ℕ
 checked_count refused = 1
@@ -497,3 +509,28 @@ mod _ (frame : Frame) where
             ⨾ W.local_set (t + 1) ⨾ W.br 0 ⨾ done)
           ⨾ done)
         ⨾ done))
+
+  -- A store through one of MIR's pointers, `to`, with no check.
+  abbrev pub mir_store : Width → (to : Word) → (value : Option Code) → Option Code
+  mir_store w to value = address_code to >> value >> some (one (W.store W.i64 (width_of w) 0))
+
+  -- A load through one of MIR's pointers, `from`, into a home: its local, or its bytes in memory.
+  abbrev pub mir_load_to : Width → (to from : Word) → Option Code
+  mir_load_to w to from = elim (access frame.promoted to w) [
+    | in_local index float ↦
+        mir_load w (word_code from) >> some (low_part w then of_word float then one (W.local_set index))
+    | in_memory ↦ address_code to >> mir_load w (word_code from) >> some (one (W.store W.i64 (width_of w) 0))
+    | refused ↦ none
+  ]
+
+  -- The command of a load or a store statement, of a word's width, whose access through MIR's pointer
+  -- goes to memory with no check; else none.
+  unfoldable pub mir_command : Command → Option Code
+  mir_command (store w to a) = cond (is_framed to) none (mir_store w to (word_code a))
+  mir_command (copy (suc size) to from) = elim (width_for (suc size)) [
+    | some w ↦ cond (is_framed from)
+        (cond (is_framed to) none (mir_store w to (word_code (load w from))))
+        (cond (is_framed to) (mir_load_to w to from) none)
+    | none ↦ none
+  ]
+  mir_command _ = none

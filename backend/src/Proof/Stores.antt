@@ -87,7 +87,7 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap}
         ] in
       (stored.catches_up new stands elsewhere, stored.stays_formed new are_new elsewhere)
 
-  picks_nans : (tg : Target) {goal : Memory → Computation → Type 0} (test : Bool)
+  pub picks_nans : (tg : Target) {goal : Memory → Computation → Type 0} (test : Bool)
       (nans : ℕ) (next : ℕ → Computation)
       → At tg goal h.memory (next (cond test nans 0))
       → At tg goal h.memory (cond test (node (choose ω pure)) (pure 0) >>= next)
@@ -115,7 +115,7 @@ scalar_has_bits _ _ _ found = absurd (cc only found)
 
 mod _ (this : Activation) where
   -- A constant that the code writes is no NaN without bits.
-  has_no_nan :
+  pub has_no_nan :
       (ty : Ty) (bits : ℕ) (to : Object) (command : Command) (value : Value) (locals : Locals)
       → write this.context this.plan this.places (constant ty bits) to ≡ some command
       → Meaning.read this.context locals (constant ty bits) ≡ some value
@@ -164,11 +164,11 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap}
     (is_public : PublicIn this h.memory pointer.provenance) (layout : Layout)
     (has_layout : layout_of this.context.declarations to.type ≡ some layout)
     (has_size : size this.context.declarations to.type ≡ some layout.size) (value : Value) where
-  abbrev start : ℕ
+  abbrev pub start : ℕ
   start = pointer.address % 2 ^ 64
 
   -- With this choice of bits for NaNs, the command stores what MIR does.
-  abbrev Stores : (nans : ℕ) → Type 0
+  abbrev pub Stores : (nans : ℕ) → Type 0
   Stores nans =
       (encoded : Bytes) (memory : Memory)
       → layout.encode nans value ≡ some encoded
@@ -176,7 +176,7 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap}
           (needed_align name layout.align) encoded memory
       → IsOwed this scope command locals (record { memory = memory; touched = h.touched }) bytes
 
-  is_owed :
+  pub is_owed :
       (encoded : Bytes) (memory : Memory)
       (stored : HasStored h bytes now.frame now.well_formed pointer is_public layout.size
         (needed_align name layout.align) encoded memory)
@@ -199,7 +199,7 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap}
         well_formed = caught.1;
       }
 
-  stores_operand : (a : Operand)
+  pub stores_operand : (a : Operand)
       → write this.context this.plan this.places a to ≡ some command
       → Meaning.read this.context locals a ≡ some value
       → (nans : ℕ) × Stores (cond (has_nan value) nans 0)
