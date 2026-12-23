@@ -947,24 +947,112 @@ keep_used used index (p ∷ rest) =
       (record p { index = index } ∷ keep_used used (suc index) rest)
       (keep_used used index rest)
 
+-- Whether a statement in some loop is not direct and not on its way to a trap (`inside` says whether
+-- the body is in a loop).
+unfoldable mutual
+  pub loops_costly : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (inside : Bool) → Body → Bool
+  loops_costly _ _ _ _ _ _ skip = false
+  loops_costly frame stack_limit context plan temporary inside (then_body first rest) =
+      loops_statement frame stack_limit context plan temporary inside first rest
+      || loops_costly frame stack_limit context plan temporary inside rest
+
+  pub loops_statement : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (inside : Bool)
+      → Statement → (rest : Body) → Bool
+  loops_statement frame stack_limit context plan temporary inside (with_storage _ _ body) _ =
+      loops_costly frame stack_limit context plan temporary inside body
+  loops_statement frame stack_limit context plan temporary inside (Statement.cond _ on_true on_false) _ =
+      loops_costly frame stack_limit context plan temporary inside on_true
+      || loops_costly frame stack_limit context plan temporary inside on_false
+  loops_statement frame stack_limit context plan temporary inside (switch _ arms) _ =
+      loops_arms frame stack_limit context plan temporary inside arms
+  loops_statement frame stack_limit context plan temporary inside (block body) _ =
+      loops_costly frame stack_limit context plan temporary inside body
+  loops_statement frame stack_limit context plan temporary _ (loop body) _ =
+      loops_costly frame stack_limit context plan temporary true body
+  loops_statement _ _ _ _ _ _ (assign _ (intrinsic (system_call _) _)) _ = false
+  loops_statement frame stack_limit context plan temporary inside statement rest =
+      inside && not (is_cold rest) && not (is_direct frame stack_limit context plan temporary statement)
+
+  pub loops_arms : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (inside : Bool) → Arms → Bool
+  loops_arms frame stack_limit context plan temporary inside (otherwise body) =
+      loops_costly frame stack_limit context plan temporary inside body
+  loops_arms frame stack_limit context plan temporary inside (arm _ body rest) =
+      loops_costly frame stack_limit context plan temporary inside body
+      || loops_arms frame stack_limit context plan temporary inside rest
+
+-- The locals that the direct statements in every loop use (`inside` as in `loops_costly`).
+unfoldable mutual
+  pub inner_locals : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (inside : Bool) → Body
+      → List ℕ
+  inner_locals _ _ _ _ _ _ skip = []
+  inner_locals frame stack_limit context plan temporary inside (then_body first rest) =
+      inner_statement frame stack_limit context plan temporary inside first
+      ++ inner_locals frame stack_limit context plan temporary inside rest
+
+  pub inner_statement : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (inside : Bool)
+      → Statement → List ℕ
+  inner_statement frame stack_limit context plan temporary inside (with_storage _ _ body) =
+      inner_locals frame stack_limit context plan temporary inside body
+  inner_statement frame stack_limit context plan temporary inside (Statement.cond _ on_true on_false) =
+      inner_locals frame stack_limit context plan temporary inside on_true
+      ++ inner_locals frame stack_limit context plan temporary inside on_false
+  inner_statement frame stack_limit context plan temporary inside (switch _ arms) =
+      inner_arms frame stack_limit context plan temporary inside arms
+  inner_statement frame stack_limit context plan temporary inside (block body) =
+      inner_locals frame stack_limit context plan temporary inside body
+  inner_statement frame stack_limit context plan temporary _ (loop body) =
+      inner_locals frame stack_limit context plan temporary true body
+  inner_statement frame stack_limit context plan temporary inside statement =
+      cond inside
+        (elim (direct_code frame stack_limit context plan temporary statement) [
+          | some code ↦ code_locals code
+          | none ↦ []
+        ])
+        []
+
+  pub inner_arms : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (inside : Bool) → Arms
+      → List ℕ
+  inner_arms frame stack_limit context plan temporary inside (otherwise body) =
+      inner_locals frame stack_limit context plan temporary inside body
+  inner_arms frame stack_limit context plan temporary inside (arm _ body rest) =
+      inner_locals frame stack_limit context plan temporary inside body
+      ++ inner_arms frame stack_limit context plan temporary inside rest
+
+unfoldable pub count_of : ℕ → List ℕ → ℕ
+count_of _ [] = 0
+count_of i (j ∷ rest) = cond (eqb i j) (suc (count_of i rest)) (count_of i rest)
+
+-- The locals of the homes among `found` that `used` has at least three times.
+unfoldable pub often : List ℕ → List Promoted → List ℕ
+often _ [] = []
+often used (p ∷ rest) = cond (leb 3 (count_of p.index used)) (p.index ∷ often used rest) (often used rest)
+
 -- Each statement that is not direct costs a store and a load of every promoted home (a direct call
 -- with words keeps them in their locals, `kept_call`, so it counts as direct). The deepest loops
 -- decide: the homes stay in the frame if a statement there is not direct, unless it is on its way to
 -- a trap or is a system call. Shallower loops run their statements once for many runs of a deeper
 -- one, so they may go around, calls with more than four words among them. A body without loops,
--- such as a recursive function's, is its own deepest part. Of the homes, only those that the direct
--- statements of the deepest loops use are kept in locals, and those of the code outside every loop
--- when none of it goes around (a fast path, such as an allocator's, is straight-line code beside a
--- slower loop): the others would cost at each `around` and at the start, and gain little. (A choice of the compiler: the code is proved
--- whichever it makes.)
+-- such as a recursive function's, is its own deepest part.
+-- In a body with loops, the homes kept in locals are those that the direct statements of the deepest
+-- loops use, and, when no statement in any loop goes around, those of every loop (as a sort's outer
+-- loop, around its scans). Homes of the code outside loops are left out: a home costs a load at the
+-- start, and a store when a result that is not a word goes back, which straight-line code beside a
+-- loop (such as an allocator's fast path) does not win back. In a body without loops, the homes that
+-- its code uses at least three times, for the same reason. (A choice of the compiler: the code is
+-- proved whichever it makes.)
 abbrev pub kept_among : Frame → (stack_limit : ℕ) → Context → Plan → (base deepest : ℕ) → Body → List Promoted
     → List Promoted
 kept_among frame stack_limit context plan base deepest body found =
     let with_found = record frame { promoted = found } in
     let temporary = base + length found in
     cond (costly_body with_found stack_limit context plan temporary deepest body) []
-      (keep_used (loop_locals with_found stack_limit context plan temporary deepest
-        (not (straight_costly with_found stack_limit context plan temporary body)) body) base found)
+      (keep_used
+        (cond (eqb deepest 0)
+          (often (loop_locals with_found stack_limit context plan temporary 0 true body) found)
+          (loop_locals with_found stack_limit context plan temporary deepest false body
+            ++ cond (loops_costly with_found stack_limit context plan temporary false body) []
+              (inner_locals with_found stack_limit context plan temporary false body)))
+        base found)
 
 -- With more homes than `can_check` allows, no load or store through a pointer is direct, so the choice
 -- above keeps none. Then the eight homes that the direct statements of the deepest loops use most often
