@@ -1,0 +1,157 @@
+-- A run that ran out of fuel, where one with more fuel has made more requests.
+--
+-- `Seen` relates the host's history to the requests and replies of a trace that MIR may have. An earlier
+-- part of that history shows a trace that MIR may have, too (`earlier_had`): the machine
+-- (`RattleMachine.Machine`, Apache-2.0, Anthropic PBC) logs one event at a time, so it had each part of the
+-- trace's calls that a request follows. The proof goes along the machine's steps as Rattle's
+-- `Rattle.linux.specs.Lemmas.Traces` does (Apache-2.0, Anthropic PBC).
+
+from Rattle.linux.specs.Lemmas.Traces use after_performing, either_way, is_request, logs_request
+from RattleDenotation.Operations use Invocation
+from RattleDenotation.Platform use Event, SystemRequest, calls_in, is_refusal, replied, requested
+from RattleDenotation.Program use Program
+from RattleMachine.Machine use
+    MayHaveTrace, Starts, State, Step, Steps, calls_platform, first_step, no_steps, performs, schedules, spawn_fails,
+    start, trace_of
+from RattleMemory.Memory use Memory, ThreadId
+from RattleMemory.Result use Result, impossible
+from Wasm.Step use Event as HostEvent
+from WasmBackend.Proof.HostHistory use Seen, calls_skip
+from WasmBackend.Proof.PlatformSolo use one_step, steps_then
+from WasmBackend.Proof.Reaches use Platform
+from std.Bool use Bool, cond, false, true
+from std.List use IsSuffix, List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lists
+
+-- A list with `e` somewhere in it, and `last` at its end: either `e` is that one, or it is before it.
+where_in : {A : Type 0} (part : List A) (e : A) (more list : List A) (last : A)
+    → part ++ (e ∷ more) ≡ list ++ [ last ]
+    → ((part ≡ list) × (e ≡ last)) ⊎ ((rest : List A) × (part ++ (e ∷ rest) ≡ list))
+where_in [] e _ [] last same = inl (refl, grind_qf only same)
+where_in [] e _ (y ∷ list) last same = inr (list, grind_qf only same)
+where_in (z ∷ []) e _ [] last same = absurd (grind_qf only same)
+where_in (z ∷ _ ∷ _) e _ [] last same = absurd (grind_qf only same)
+where_in (z ∷ part) e more (y ∷ list) last same =
+    elim (where_in part e more list last (grind_qf only same)) [
+      | inl (is_all, is_last) ↦ inl (grind_qf only (same, is_all), is_last)
+      | inr (rest, is) ↦ inr (rest, grind_qf only (same, is))
+    ]
+
+-- An event that is a call comes after the trace's others.
+calls_one : (trace : List Event) (e : Event) → is_refusal e ≡ false → calls_in (trace ++ [ e ]) ≡ calls_in trace ++ [ e ]
+calls_one [] e not_one = ap (λ (b : Bool). cond b [] [ e ]) not_one
+calls_one (x ∷ rest) e not_one =
+    ap (λ kept. cond (is_refusal x) kept (x ∷ kept)) (calls_one rest e not_one) ∙ either (is_refusal x)
+  where
+    either : (b : Bool) → cond b (calls_in rest ++ [ e ]) (x ∷ (calls_in rest ++ [ e ]))
+        ≡ cond b (calls_in rest) (x ∷ calls_in rest) ++ [ e ]
+    either true = refl
+    either false = refl
+
+-- ---- The machine
+
+mod _ (program : Program) (main : Invocation) where
+  abbrev Had : List Event → Type 0
+  Had = MayHaveTrace program main
+
+  -- Each part of the trace's calls that a request follows is the calls of a trace that MIR may have.
+  abbrev Parts : List Event → Type 0
+  Parts trace =
+      (part : List Event) (e : Event) (more : List Event) → is_request e ≡ true
+      → part ++ (e ∷ more) ≡ calls_in trace
+      → (had : List Event) × Had had × (calls_in had ≡ part)
+
+  with_more : (trace : List Event) (event : Event) → is_request event ≡ false → Parts trace
+      → Parts (trace ++ [ event ])
+  with_more trace event not_one parts part e more asks same = by_kind (is_refusal event) refl
+    where
+      by_kind : (b : Bool) → is_refusal event ≡ b → (had : List Event) × Had had × (calls_in had ≡ part)
+      by_kind true is = parts part e more asks (same ∙ calls_skip trace event is)
+      by_kind false is = elim (where_in part e more (calls_in trace) event (same ∙ calls_one trace event is)) [
+        | inl (_, is_last) ↦ absurd (cc only (sym asks ∙ ap is_request is_last ∙ not_one))
+        | inr (rest, before) ↦ parts part e rest asks before
+      ]
+
+  with_request : (trace : List Event) (me : ThreadId) (request : SystemRequest) → Had trace → Parts trace
+      → Parts (trace ++ [ requested me request ])
+  with_request trace me request had parts part e more asks same =
+      elim (where_in part e more (calls_in trace) (requested me request)
+          (same ∙ calls_one trace (requested me request) refl)) [
+        | inl (is_all, _) ↦ (trace, had, sym is_all)
+        | inr (rest, before) ↦ parts part e rest asks before
+      ]
+
+  after_step : {before after : State} → Step program before after → Had (trace_of before)
+      → Parts (trace_of before) → Parts (trace_of after)
+  after_step (schedules _ world me _ _ _ (performs request _ _ choice _ _ same)) _ parts =
+      after_performing Parts program.declarations.target me with_more request choice world same parts
+  after_step (schedules _ world me _ _ _ (calls_platform name operands _ _ junk it _ same)) had parts =
+      let grows = subst Parts
+        (logs_request program.declarations.target me (program.system_calls name) name operands junk world same)
+        (with_request world.trace me it.request had parts) in
+      either_way (λ state. Parts (trace_of state)) it.row.exits _ _ grows grows
+  after_step (schedules _ world _ _ _ _ (spawn_fails _ _ _)) _ parts = with_more world.trace _ refl parts
+  after_step _ _ parts = parts
+
+  along : {first a b : State} → Starts program main first → Steps program first a → Steps program a b
+      → Parts (trace_of a) → Parts (trace_of b)
+  along _ _ (no_steps _) parts = parts
+  along {first} {a} starts before (first_step step more) parts =
+      along starts (steps_then before (one_step step)) more
+        (after_step step (first, a, starts, before, refl) parts)
+
+  first_trace : (memory : Result Memory) (state : State) → start main memory ≡ some state → trace_of state ≡ []
+  first_trace impossible state never = absurd (none-ne-some state never)
+  first_trace _ _ same = ap trace_of (sym (some-injective _ _ same))
+
+  parts_of : {trace : List Event} → Had trace → Parts trace
+  parts_of (first, last, starts, steps, same) =
+      subst Parts same (along starts (no_steps first) steps
+        (subst Parts (sym (first_trace _ first starts.1)) nothing))
+    where
+      nothing : Parts []
+      nothing [] _ _ _ never = absurd (grind_qf only never)
+      nothing (_ ∷ _) _ _ _ never = absurd (grind_qf only never)
+
+  -- ---- What the host has seen
+
+  abbrev Asks : List Event → Type 0
+  Asks [] = Unit {0}
+  Asks (e ∷ _) = is_request e ≡ true
+
+  asks_then : (more : List Event) (me : ThreadId) (request : SystemRequest) (after : List Event) → Asks more
+      → Asks (more ++ (requested me request ∷ after))
+  asks_then [] _ _ _ _ = refl
+  asks_then (_ ∷ _) _ _ _ asks = asks
+
+  -- An earlier part of the history shows the first of the calls.
+  earlier_seen : {platform : Platform} {history earlier : List HostEvent} {calls : List Event}
+      → Seen platform history calls → IsSuffix earlier history
+      → (part more : List Event) × (part ++ more ≡ calls) × Seen platform earlier part × Asks more
+  earlier_seen {platform} {calls = calls} seen ([], same) =
+      (calls, [], append-nil calls, subst (λ history. Seen platform history calls) (sym same) seen, tt)
+  earlier_seen Seen.nothing (_ ∷ _, never) = absurd (grind_qf only never)
+  earlier_seen (Seen.maps _ seen) (_ ∷ after, same) = earlier_seen seen (after, grind_qf only same)
+  earlier_seen (Seen.calls _ seen) (_ ∷ after, same) =
+      let (part, more, is, shows, asks) = earlier_seen seen (after, grind_qf only same) in
+      (part, more ++ [ requested _ _, replied _ _ ],
+        sym (append_assoc part more _) ∙ ap (λ list. list ++ [ requested _ _, replied _ _ ]) is, shows,
+        asks_then more _ _ _ asks)
+
+  pub earlier_had : {platform : Platform} {trace : List Event} {history earlier : List HostEvent}
+      → MayHaveTrace program main trace → Seen platform history (calls_in trace) → IsSuffix earlier history
+      → (had : List Event) × MayHaveTrace program main had × Seen platform earlier (calls_in had)
+  earlier_had {platform} {trace} {earlier = earlier} had seen before =
+      let (part, more, is, shows, asks) = earlier_seen seen before in by_rest part more is shows asks
+    where
+      by_rest : (part more : List Event) → part ++ more ≡ calls_in trace → Seen platform earlier part → Asks more
+          → (had : List Event) × MayHaveTrace program main had × Seen platform earlier (calls_in had)
+      by_rest part [] is shows _ =
+          (trace, had, subst (Seen platform earlier) (sym (append-nil part) ∙ is) shows)
+      by_rest part (e ∷ more) is shows asks =
+          let (other, may, same) = parts_of had part e more asks is in
+          (other, may, subst (Seen platform earlier) (sym same) shows)

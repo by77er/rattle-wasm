@@ -9,6 +9,7 @@
 -- this backend's own: one thread, no history of accesses, the free in every way out of the body,
 -- and `IsWellFormed` carried through (`Stack`).
 
+from WasmBackend.Proof.Lists use all_at, append_nil
 from WasmBackend.Bodies use Link
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.x64_refinement.specs.Convention use bytes_from, type_size, word_bytes
@@ -69,12 +70,12 @@ from WasmBackend.Proof.Reaches use
     returned, stops-bind, pauses, pauses-bind
 from WasmBackend.Proof.Returning use Gives
 from WasmBackend.Proof.Stack use
-    Shrinks, added_formed, all_at, append_nil, clear_misses, is_found, killed_shrinks, readable_before,
+    Shrinks, added_formed, clear_misses, is_found, killed_shrinks, readable_before,
     readable_was_private, shrunk_formed
 from WasmBackend.Proof.Statements use from_some
 from WasmBackend.Proof.Steps use gives_word
 from WasmBackend.Proof.Structure use Proves, ProvesBody, cframe
-from WasmBackend.Proof.WordCode use Helps, Shows
+from WasmBackend.Proof.WordCode use Helps
 from WasmBackend.Words use Promoted, command_code
 from WasmBackend.Proof.Framed use set_framed, storage_framed
 from WasmBackend.Proof.Promoting use DoesIn, commands_run_in, held_kept_in
@@ -240,31 +241,6 @@ writable_readable memory a has =
     RattleFunction.Proofs.Blocks.any_at (has_byte a) memory id block get (grind_qf only passes)
 
 mod _ {this : Activation} where
-  -- The state shows a scene with fewer rights as it showed the one with more.
-  pub shows_within : {hp later : Heap} {bytes : ℕ → ℕ}
-      {are are' : (address : ℕ) → bytes address < 256} {s : State}
-      → ((a : ℕ) → is_readable_in this.setting later.memory a ≡ true
-          → is_readable_in this.setting hp.memory a ≡ true)
-      → Shows (scene_of this hp bytes are) s → Shows (scene_of this later bytes are') s
-  shows_within {hp} {later} fewer it =
-    let local = this.has_tables.in_locals in
-    let widen : (a : ℕ) → (is_readable_in this.setting later.memory a || local a) ≡ true
-          → (is_readable_in this.setting hp.memory a || local a) ≡ true =
-      λ a r. by_test (local a) (λ yes. grind_qf only yes)
-        λ no. grind_qf only (fewer a (grind_qf only (r, no))) in
-    record {
-      pointer = it.pointer;
-      small = it.small;
-      readable = λ a r. it.readable a (widen a r);
-      writable = λ a w.
-          it.readable a (widen a (by_test (local a) (λ yes. grind_qf only yes)
-            λ not_local.
-              by_test (any (λ (b : Block). has_byte a b && b.writable) later.memory)
-                (λ yes. grind_qf only (writable_readable later.memory a yes))
-                λ no. grind_qf only (w, no, not_local)));
-      has_bytes = λ a r. it.has_bytes a (widen a r);
-    }
-
   -- And so with promoted homes.
   pub views_within : {promoted : List Promoted} {hp later : Heap} {bytes : ℕ → ℕ}
       {are are' : (address : ℕ) → bytes address < 256} {s : State}

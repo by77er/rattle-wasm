@@ -9,23 +9,15 @@
 -- The rule is V8's own (`BudgetScaleFactor` in src/wasm/inlining-tree.h, and `kSmallFunctionThreshold` in
 -- src/wasm/module-decoder-impl.h; since February 2024, and the same in V8 13.6, 15.9 and 16.0), and it may change:
 -- then these functions do nothing. Other engines compile some empty functions more. No code calls them, so they change
--- nothing that a program does (`Proof.Padding`).
+-- nothing that a program does (`Proof.Replacing`).
 
 from Prim.Native.Nat use ℕ
 use Wasm.Syntax as W
-from Wasm.Syntax use Module, done
-from native.List use length, replicate
-from std.List use List, [], ◌++◌, ◌∷◌
+from Wasm.Syntax use done
+from std.List use []
 
 abbrev pub empty_function : W.Function
 empty_function = record { type = W.plain; locals = []; body = done }
-
--- More functions, before the last one. That is the entry, and stays the last: whoever runs a module calls the last
--- function that it exports.
-unfoldable pub before_last : (more : List W.Function) → List W.Function → List W.Function
-before_last _ [] = []
-before_last more (last ∷ []) = more ++ [ last ]
-before_last more (first ∷ next ∷ rest) = first ∷ before_last more (next ∷ rest)
 
 -- As many as the module has functions, so at least half are small, where V8 allows the most. Each takes 10 to 13
 -- bytes, most of them for its export: 0.3% of the fib benchmark's module, and 0.8% of sort's.
@@ -33,6 +25,3 @@ before_last more (first ∷ next ∷ rest) = first ∷ before_last more (next �
 -- 0.94 to 0.98; the others don't change. V8 spends a few milliseconds more on compiling, and Wasmtime one or two.)
 abbrev pub padding : (count : ℕ) → ℕ
 padding count = count
-
-abbrev pub padded : Module → Module
-padded m = record m { functions = before_last (replicate (padding (length m.functions)) empty_function) m.functions }

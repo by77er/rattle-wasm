@@ -36,7 +36,8 @@ from std.Path use refl, subst, ◌∙◌, ◌≡◌
 
 -- ---- Traces
 
-same_parts : (a b : List Event) (x y : Event) → a ++ [ x ] ≡ b ++ [ y ] → (a ≡ b) × (x ≡ y)
+-- After `Rattle.linux.specs.Lemmas.Claim.executable_meets_claim` (Apache-2.0, Anthropic PBC).
+pub same_parts : (a b : List Event) (x y : Event) → a ++ [ x ] ≡ b ++ [ y ] → (a ≡ b) × (x ≡ y)
 same_parts [] [] _ _ same = (refl, grind_qf)
 same_parts [] [ _ ] _ _ never = absurd grind_qf
 same_parts [] (_ ∷ _) _ _ never = absurd grind_qf

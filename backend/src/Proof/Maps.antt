@@ -6,8 +6,10 @@
 -- `unmap` follow the bootstrap's `RattleFunction.Proofs.Blocks` (`free_kills`) and
 -- `RattleMemory.Proofs.Memory` (`after_access`), Copyright 2026 Anthropic PBC, Apache-2.0.
 
+from WasmBackend.Proof.Lists use all_of, any_more, append_nil, set_other, set_same
+from WasmBackend.Proof.Copies use clear_unless_shared
 from WasmBackend.Bodies use Link
-from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.x64_refinement.specs.Convention use Holds, word_bytes
 from Rattle.x64_refinement.specs.Lemmas.Values use holds_int, holds_of_represents, holds_unit
 from RattleDenotation.Context use as_number, as_usize, performs
@@ -24,8 +26,8 @@ from RattleFunction.Proofs.Frame use block_found, change_agrees, change_grows, o
 use RattleLanguage.Syntax as Syn
 from RattleLanguage.Syntax use Operand, local_types
 from RattleLanguage.MemoryOp use unmap_pages
-from RattleLanguage.Bytes use Range, end_of, in_range, overlap, range
-from RattleLanguage.Options use all, any, is_some, traverse
+from RattleLanguage.Bytes use end_of, in_range, range
+from RattleLanguage.Options use all, is_some, traverse
 from RattleLanguage.Target use Target, address_space, unsigned_word, x86_64
 from RattleLanguage.Value use BlockId, Pointer, Value, byte, int, no_provenance, unit
 from RattleIntegers.Integer use pos
@@ -67,13 +69,12 @@ from WasmBackend.Proof.Reaches use Answers, Now, Platform, Trace, now_of
 from WasmBackend.Proof.Runs use Leads
 from WasmBackend.Proof.HostHistory use Seen, heard_after, heard_map
 from RattleDenotation.Platform use calls_in
-from WasmBackend.Proof.Stack use Kept, Shrinks, append_nil, is_found, readable_before, shrunk_formed
+from WasmBackend.Proof.Stack use Kept, Shrinks, is_found, readable_before, shrunk_formed
 from WasmBackend.Proof.Storage use shown_within
-from WasmBackend.Proof.Accesses use set_other, set_same
 from WasmBackend.Proof.WordCode use Helps, code_frame_in
 from native.List use get_elem?, length, set
-from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
-from native.Bool use all_below_of_forall, eqb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from native.Bool use eqb, ltb
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, none-ne-some, some, some-injective
@@ -146,30 +147,6 @@ mod _ (memory : Memory) (pointer : Pointer) (size : ℕ) where
 
 -- ---- Lists and clear ranges, after `Copies` (`clear_unless_shared` is `RattleFunction.Proofs.Moves`',
 -- Apache-2.0, Anthropic PBC)
-
-any_snoc : {A : Type 0} (test : A → Bool) (xs : List A) (y : A)
-    → any test (xs ++ [ y ]) ≡ (any test xs || test y)
-any_snoc _ [] _ = grind_qf
-any_snoc test (_ ∷ xs) y = grind_qf only (any_snoc test xs y)
-
-all_of : {A : Type 0} (test : A → Bool) (xs : List A)
-    → ((k : ℕ) (x : A) → get_elem? xs k ≡ some x → test x ≡ true)
-    → all test xs ≡ true
-all_of _ [] _ = refl
-all_of test (x ∷ xs) each =
-    grind_qf only (each 0 x refl, all_of test xs (λ k y found. each (suc k) y found))
-
-clear_unless_shared : (new : Range) (old : Block)
-    → ((address : ℕ) → in_range new address ≡ true → ¬ (has_address old address ≡ true))
-    → is_clear_of new old ≡ true
-clear_unless_shared new old apart =
-    by_test (old.live && overlap old.addresses new)
-      (λ overlaps. rw overlaps (
-        all_below_of_forall new.size (λ i. not (has_address old (new.start + i)))
-          λ i less.
-            by_test (has_address old (new.start + i))
-              (λ has. absurd (apart (new.start + i) (grind_qf only less) has)) (ap not)))
-      λ is_apart. rw is_apart
 
 -- A mapping is not on the stack.
 not_stack : (kind : BlockKind) → is_pages kind ≡ true → is_stack kind ≡ false
@@ -565,7 +542,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
     readable_after a r =
         by_test (has_byte a nb)
           (λ yes. inr (grind_qf only yes))
-          λ no. inl (grind_qf only (r, no, any_snoc (has_byte a) before nb))
+          λ no. inl (grind_qf only (r, no, any_more (has_byte a) before nb))
 
     byte_in : (a : ℕ) (k : BlockId) → block_is (has_byte a) later k ≡ true
         → ((k ≡ length before) × (has_address nb a ≡ true)) ⊎ (block_is (has_byte a) before k ≡ true)
@@ -611,7 +588,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
             (λ yes.
               let inside = in_new a (grind_qf only yes) in
               grind_qf only (inside, fresh.not_null, fresh.at_page, fresh.inside, fresh.small, page_is))
-            λ no. sees.well_formed.is_mapped a (grind_qf only (holds, no, any_snoc (has_byte a) before nb));
+            λ no. sees.well_formed.is_mapped a (grind_qf only (holds, no, any_more (has_byte a) before nb));
       image_is_apart = λ a out.
           let image : is_some (this.setting.image.bytes a) ≡ true = grind_qf only (out, no_cache a) in
           let not_new : has_byte a nb ≡ false =
@@ -620,7 +597,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                 (in_new a (grind_qf only yes)).0, fresh.past)))
               λ no. no in
           grind_qf only (sees.well_formed.image_is_apart a out, not_new,
-            any_snoc (λ (b : Block). has_byte a b && b.writable) before nb);
+            any_more (λ (b : Block). has_byte a b && b.writable) before nb);
       cache_is_apart = λ a cached. absurd (grind_qf only (cached, no_cache a));
       has_statics = λ k b item get holds.
           elim (block_after k b get) [

@@ -9,6 +9,14 @@
 -- learned (`learned_holds`) and where a known result is checked (`decided_holds`). An `if` whose
 -- condition the facts decide becomes the branch it takes (`by_old_cond`).
 
+from RattleDenotation.Denotation use denotation
+from RattleMirOptimizer.Proofs.Refinement use refines_refl
+from RattleMirOptimizer.Proofs.Refinement.Relation use EntersRefining
+from RattleLanguage.Syntax use local_types
+from RattleLanguage.Types use Concrete
+from RattleDenotation.Program use Program
+from WasmBackend.Proof.Passed use IsRefining, body_enters, setting_for
+from WasmBackend.Checks use check_function, checked_with
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Context use Context, has_type
 from RattleDenotation.Context use gives
@@ -1437,3 +1445,24 @@ mod _ (setting : Setting) (context : Context) (types : List Ty) where
     sim_arms (otherwise body) K G exits free plain ok _ =
         by_weakening (λ _ _ h. h) (λ l m h. out_unit K _ l m h)
           (sim_body body K G exits free plain ok)
+
+-- ---- A function
+
+-- Dropping the tests refines each function; `Proof.Passed` takes it from there to programs, crates and indices.
+pub checking_refines : (source : Program) → IsRefining check_function source
+checking_refines source old = by_plain (plain old.body) refl
+  where
+    by_plain : (b : Bool) → plain old.body ≡ b
+        → (generic_args : List Concrete) (values : List Value) (result : Concrete)
+        → EntersRefining (setting_for source)
+            (denotation source.declarations (checked_with old b) generic_args values result)
+            (denotation source.declarations old generic_args values result)
+    by_plain true is_plain generic_args values result =
+        let types = local_types old in
+        body_enters source old (check_body types [] old.body).0
+          (λ context. Out (setting_for source) context types [] (check_body types [] old.body).1) (λ _ _ l m. l ≡ m)
+          (λ context locals.
+            (sim_body (setting_for source) context types old.body [] [] (λ _ l m. l ≡ m) refl is_plain
+              (λ _ _ _ same _. same)).runs locals locals (refl, tt, tt))
+          generic_args values result
+    by_plain false _ _ _ _ = inl (refines_refl _)

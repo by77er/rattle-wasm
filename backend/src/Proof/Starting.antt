@@ -4,6 +4,7 @@
 -- `adds_static` and `adds_statics`; Apache-2.0, Anthropic PBC), with the places of the WebAssembly
 -- module instead of a linked executable's: `initial_memory` succeeds, and gives these blocks.
 
+from WasmBackend.Proof.Lists use append_nil
 from Prim.Native.Nat use ◌%◌, ◌+◌, ◌<◌, ◌^◌
 from Rattle.runtime_theory.specs.Lemmas.Memory.Statics use
     AreDistinct, Each, each_passes, each_weaken, each_with_last
@@ -25,11 +26,7 @@ from native.List use length, length-append
 from std.Bool use false, not, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, some
-from std.Path use Path, ap, refl, ◌∙◌, ◌≡◌
-
-pub append_nil : {A : Type 0} (xs : List A) → xs ≡ xs ++ []
-append_nil [] = refl
-append_nil (first ∷ rest) = ap (λ later. first ∷ later) (append_nil rest)
+from std.Path use Path, ap, refl, sym, ◌∙◌, ◌≡◌
 
 with_required : {A B : Type 0} {found : Option A} {a : A} (next : A → Result B) {result : Result B}
     → found ≡ some a
@@ -165,7 +162,7 @@ mod _ (program : Program) (placement : Placement program.declarations.target)
           × Each (IsStatic fill []) larger
           × (length larger ≡ length memory + length rest)
           × (larger ≡ memory ++ blocks_of fill rest emitted)
-    adds_statics [] _ _ _ memory earlier = (memory, refl, earlier, omega, append_nil memory)
+    adds_statics [] _ _ _ memory earlier = (memory, refl, earlier, omega, sym (append_nil memory))
     adds_statics (item ∷ rest) (emitted, others) (differs, distinct) (apart, aparts) memory earlier =
         let block = block_of item emitted (fill emitted.bytes) in
         let still =

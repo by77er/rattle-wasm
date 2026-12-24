@@ -8,14 +8,17 @@
 -- Finding an exposed pointer gives the provenance of the exposed block that holds the address, which
 -- the frame says other code can reach (`IsLaidOut.exposed_are_real`, `WasmBackend.Proof.Exposed`).
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from WasmBackend.Proof.Lists use any_set, set_other, set_same
+from WasmBackend.Proof.Exposed use exposing, is_some_real
+from WasmBackend.Proof.Areas use found_in
+from Prim.Native.Nat use ℕ
 from RattleDenotation.Context use as_usize, usize_value
 from RattleDenotation.Denotation use or_fault, run_action
 use RattleDenotation.Expressions as Meaning
 from RattleDenotation.Intrinsics use intrinsic_action
 from RattleFunction.Agreement use IsPublic, IsWellFormed, block_is, has_byte, is_real
 from RattleFunction.Processor use Setting
-from RattleFunction.Proofs.Blocks use by_equality, by_test
+from RattleFunction.Proofs.Blocks use by_equality
 from RattleFunction.Proofs.Moves use public_is_shared
 from RattleIntegers.Integer use pos
 from RattleLanguage.Options use any, traverse
@@ -43,45 +46,12 @@ from WasmBackend.Proof.Moves use At, along, if_found, no_action, remembering
 from WasmBackend.Proof.Reading use reads
 from WasmBackend.Proof.Steps use after_exposing, sets_home
 from native.List use get_elem?, set
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, true, ◌&&◌
 from std.List use List, [], ◌∷◌
-from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ## Exposing changes no block but for its flag
-
-abbrev exposing : Memory → BlockId → Option Block → Memory
-exposing memory id found = elim found [
-  | some it ↦ set memory id (record it { exposed = true })
-  | none ↦ memory
-]
-
-any_set : {A : Type 0} (test : A → Bool) (list : List A) (index : ℕ) (old new : A)
-    → get_elem? list index ≡ some old
-    → test new ≡ test old
-    → any test (set list index new) ≡ any test list
-any_set _ [] _ old _ found _ = absurd (none-ne-some old found)
-any_set test (first ∷ rest) zero old new found same =
-    ap (λ b. b || any test rest) (same ∙ sym (ap test (some-injective _ _ found)))
-any_set test (first ∷ rest) (suc index) old new found same =
-    ap (λ b. test first || b) (any_set test rest index old new found same)
-
-set_same : {A : Type 0} (list : List A) (index : ℕ) (old new : A)
-    → get_elem? list index ≡ some old
-    → get_elem? (set list index new) index ≡ some new
-set_same [] _ old _ found = absurd (none-ne-some old found)
-set_same (_ ∷ _) zero _ _ _ = refl
-set_same (_ ∷ rest) (suc index) old new found = set_same rest index old new found
-
-set_other : {A : Type 0} (list : List A) (index other : ℕ) (new : A)
-    → ¬ (other ≡ index)
-    → get_elem? (set list index new) other ≡ get_elem? list other
-set_other [] _ _ _ _ = refl
-set_other (_ ∷ _) zero zero _ differs = absurd (differs refl)
-set_other (_ ∷ _) zero (suc _) _ _ = refl
-set_other (_ ∷ _) (suc _) zero _ _ = refl
-set_other (_ ∷ rest) (suc index) (suc other) new differs =
-    set_other rest index other new λ same. differs (ap suc same)
 
 exposing_any : (test : Block → Bool)
     → ((b : Block) → test (record b { exposed = true }) ≡ test b)
@@ -189,28 +159,6 @@ exposed_rights this h found =
 
 -- ## Exposed blocks
 
-abbrev is_some_real : Option Block → Bool
-is_some_real found = elim found [ some it ↦ is_real it | none ↦ false ]
-
-found_block : (test : Block → Bool) (first : ℕ) (memory : Memory) (id : BlockId) (it : Block)
-    → find_block test first memory ≡ some (id, it)
-    → (index : ℕ) × (id ≡ first + index) × (get_elem? memory index ≡ some it) × (test it ≡ true)
-found_block _ _ [] _ _ found = absurd (cc only found)
-found_block test first (head ∷ rest) id it found =
-    let by_head = λ (b : Bool) (is : test head ≡ b).
-      ap (λ c. cond c (some (first, head)) (find_block test (first + 1) rest)) (sym is) ∙ found in
-    by_test (test head)
-      (λ passes.
-        let same : ◌≡◌ {A = BlockId × Block} (first, head) (id, it) =
-          cc only (by_head true passes) in
-        let is_head = ap (λ (pair : BlockId × Block). pair.1) same in
-        (0, omega only (ap (λ (pair : BlockId × Block). pair.0) same), ap some is_head,
-          ap test (sym is_head) ∙ passes))
-      λ fails.
-        let (index, is_id, has_block, passes) =
-          found_block test (first + 1) rest id it (by_head false fails) in
-        (suc index, omega only is_id, has_block, passes)
-
 mod _ (Describes : Provenance → Type 0) (memory : Memory) (address : ℕ)
     (real : ExposedAreReal memory) (P : Pointer → Type 0)
     (rest : (provenance : Provenance)
@@ -222,7 +170,7 @@ mod _ (Describes : Provenance → Type 0) (memory : Memory) (address : ℕ)
   cast_found none _ = rest no_provenance tt
   cast_found (some found) is_found =
       let (index, is_id, has_block, passes) =
-        found_block (exposes address) 0 memory found.0 found.1 is_found in
+        found_in (exposes address) 0 memory found.0 found.1 is_found in
       let is_index : found.0 ≡ index = omega only is_id in
       let is_exposed : found.1.exposed ≡ true = grind_qf only passes in
       rest (to_block found.0)

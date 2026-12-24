@@ -131,7 +131,8 @@ which every claim allows, so you still need to run a program to know that it mak
   `tools/listing/optimize.rt` that calls them. They aren't checked again here, as Rattle's own `-O3`
   build trusts them. Our own two passes after them, sinking panic locations (`Sinking`) and dropping
   checks that earlier checks decide (`Checks`), are computed in AnTT during the build and proved, so
-  they add nothing to this list.
+  they add nothing to this list. Nor does the optimizer over the finished WebAssembly (`Tidy`): its
+  theorem holds for every function, whoever made it.
 - **The encoding**: the theorem is about the module as a syntax tree. Its numbers are written as
   shortest LEB128, with a proved decoder (`Wasm.Leb`), and a function's locals in groups of one type,
   proved to say the same locals (`Wasm.Encoder`, `same_locals`). The rest of the encoding, and
@@ -187,18 +188,18 @@ From `bench/RESULTS.md`: six compute-bound programs in plain Rattle, whose helpe
 proves never to panic and whose arithmetic it proves free of overflow, so it compiles to bare instructions.
 Each is built from the MIR that the verdict verified, with `OPTIMIZE=1`, and timed against the same program
 in Rust release (`opt-level=3`, LTO, Binaryen's `wasm-opt -O3`). Wall time of the whole process at
-v0.1.7, the best of 9 runs that took turns, in seconds:
+v0.1.8, the best of 9 runs that took turns, in seconds:
 
 | | Rust release, Wasmtime | **ours, Wasmtime** | ours / Rust | Rust release, Node | **ours, Node** | ours / Rust |
 |---|---|---|---|---|---|---|
-| collatz | 0.674 | **0.668** | 0.99× | 1.263 | **1.028** | 0.81× |
-| fib | 0.481 | **0.486** | 1.01× | 0.300 | **0.345** | 1.15× |
-| sieve | 0.409 | **0.488** | 1.19× | 0.899 | **0.532** | 0.59× |
-| sort | 0.546 | **0.671** | 1.23× | 0.584 | **0.825** | 1.41× |
-| mandel | 0.500 | **0.474** | 0.95× | 0.678 | **0.884** | 1.30× |
-| trees | 0.441 | **0.377** | 0.85× | 0.455 | **0.451** | 0.99× |
+| collatz | 0.656 | **0.604** | 0.92× | 1.197 | **0.521** | 0.44× |
+| fib | 0.485 | **0.489** | 1.01× | 0.293 | **0.355** | 1.21× |
+| sieve | 0.418 | **0.505** | 1.21× | 0.923 | **0.465** | 0.50× |
+| sort | 0.580 | **0.676** | 1.17× | 0.598 | **0.731** | 1.22× |
+| mandel | 0.489 | **0.494** | 1.01× | 0.669 | **0.850** | 1.27× |
+| trees | 0.439 | **0.350** | 0.80× | 0.431 | **0.350** | 0.81× |
 
-- Ours takes 0.9 to 1.2 times as long as Rust release in Wasmtime, and 0.6 to 1.4 times in Node. The PC
+- Ours takes 0.8 to 1.2 times as long as Rust release in Wasmtime, and 0.4 to 1.3 times in Node. The PC
   was in use, so differences of a few percent are noise.
 - What is proved is that they don't panic or overflow, and that the module keeps the claim that Rattle
   verified; that the output is right is checked by running them in x86-64, Node, Wasmtime, workerd and

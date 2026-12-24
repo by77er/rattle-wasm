@@ -1,0 +1,2419 @@
+-- The tidied code of a function may stand for its code.
+--
+-- `walk` runs a function's code with expressions in place of values. The proof runs both codes at once,
+-- with `Following.follow`, whose fuel no instruction spends that `walk` takes away. `Same` says what the
+-- two states share: all but the locals that go. `Waits` says that the stack of the first has what the
+-- expressions that wait start from, where the stack of the second has their values, and `Knows` that
+-- what is known of a local that went is what the second state has in it. Each step of `walk` keeps the
+-- three. An expression with a lost value has no value here, so nothing is said of it; and `fine` says
+-- that none of them came out.
+
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, bit_or
+from Wasm.Floats use
+    Changed, changed, chosen as chosen_bits, float_binary_of, float_bits, float_compare_of, float_unary_of, float_width, ill_typed,
+    int_like, int_operand, is_float, is_int, is_value, with_operand
+from Wasm.Fuel use Labelled, Grown, grown_refl
+from Wasm.Interpreter use
+    Host, Outcome, after_call, after_label, branching, compute, finish_change, finished, out_of_fuel, returning,
+    stuck, trapping, Reply, after_host, run
+from Wasm.Memory use Memory, copied, filled, grown, is_inside, read_number, size_of, write_number
+from Wasm.Numbers use binary_bits, bits_of, compare_bits, extend, flag, unary_bits, value as number, width, width_bits
+from Wasm.Step use Stack, State, Store, split, with_memory, answered, entered, entry_in, is_reply, same_type
+use Wasm.Syntax as W
+from Wasm.Syntax use Code, Instr, Module, Value, done, i32_of, i64_of, ◌⨾◌, Callee, function_in, host, own, type_of
+from WasmBackend.Tidy use
+    Expr, Known, Next, all_pushed, any_reads, before_last, choose_from, chosen, do_other, drop_from, fine, forgotten,
+    get_from, has_top, held, is_binary, is_flag, is_total, is_unary, known_after, last_of, leaves, local, lost,
+    made_choice, made_one, made_two, may_trap, negated, one, opposite, pushed, reads, set_to, simple_choice,
+    simple_two, tee_to, tested, top, two, value, walk, widened, has, lost_from, needed_in, tidied, tidy_once, walked
+from RattleFunction.Proofs.Blocks use by_test
+from WasmBackend.Proof.Commands use get_set_other, get_set_same
+from WasmBackend.Proof.Following use act, deeper, follow, go, Returns, ahead_returns, follow_runs, run_follows
+from native.Bits use bit_and-two-pow-sub-one, bit_and_comm, zero-bit_and
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, length-set, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+from WasmBackend.Proof.Replacing use StandsFor, ahead_trans
+
+-- ---- What the instructions give that only turn values into another
+
+-- Somewhere to run them: they don't look.
+abbrev nowhere : State
+nowhere = record {
+  store = record { memory = record { pages = 0; bytes = λ _. 0 }; globals = []; history = [] };
+  locals = [];
+}
+
+abbrev only_value : Outcome → Option Value
+only_value (finished _ (v ∷ [])) = some v
+only_value _ = none
+
+-- What an instruction makes of these values, the last on top.
+abbrev gives : Instr → Stack → Option Value
+gives i vs = only_value (compute i nowhere vs)
+
+-- A value put on the stack, or nothing that the instruction could work on.
+abbrev given : Option Value → State → Stack → Outcome
+given (some v) s vs = finished s (v ∷ vs)
+given none _ _ = stuck
+
+abbrev is_trap : Changed → Bool
+is_trap (is_int _ none) = true
+is_trap _ = false
+
+-- A conversion that doesn't cut a float never traps.
+total_change : (c : W.Conversion) (v : Value) → is_total c ≡ true → is_trap (changed c v) ≡ false
+total_change c v is = by_kind c is
+  where
+    on_operand : (o : Option ℕ) {f : ℕ → Changed} → ((a : ℕ) → is_trap (f a) ≡ false)
+        → is_trap (with_operand o f) ≡ false
+    on_operand (some a) gives = gives a
+    on_operand none _ = refl
+    by_kind : (c : W.Conversion) → is_total c ≡ true → is_trap (changed c v) ≡ false
+    by_kind W.wrap_i64 _ = on_operand (int_operand W.i64 v) λ _. refl
+    by_kind (W.extend_i32 _) _ = on_operand (int_operand W.i32 v) λ _. refl
+    by_kind (W.extend_low ty _) _ = on_operand (int_operand ty v) λ _. refl
+    by_kind (W.truncate _ _ _) never = absurd (cc only never)
+    by_kind (W.truncate_saturating _ from _) _ = on_operand (float_bits from v) λ _. refl
+    by_kind (W.convert _ from _) _ = on_operand (int_operand from v) λ _. refl
+    by_kind W.demote _ = on_operand (float_bits W.f64 v) λ _. refl
+    by_kind W.promote _ = on_operand (float_bits W.f32 v) λ _. refl
+    by_kind (W.to_float ty) _ = on_operand (int_operand (int_like ty) v) λ _. refl
+    by_kind (W.to_int ty) _ = on_operand (float_bits ty v) λ _. refl
+
+unary_gives : (i : Instr) → is_unary i ≡ true → (s : State) (v : Value) (vs : Stack)
+    → compute i s (v ∷ vs) ≡ given (gives i (v ∷ [])) s vs
+unfolding compute
+unary_gives (W.unary ty op) _ s v vs = by_bits (bits_of ty v)
+  where
+    by_bits : (o : Option ℕ)
+        → elim o [ some a ↦ finished s (number ty (unary_bits op (width ty) a) ∷ vs) | none ↦ stuck ]
+          ≡ given (only_value
+              (elim o [ some a ↦ finished nowhere (number ty (unary_bits op (width ty) a) ∷ []) | none ↦ stuck ])) s vs
+    by_bits (some _) = refl
+    by_bits none = refl
+unary_gives (W.eqz ty) _ s v vs = by_bits (bits_of ty v)
+  where
+    by_bits : (o : Option ℕ)
+        → elim o [ some a ↦ finished s (flag (eqb a 0) ∷ vs) | none ↦ stuck ]
+          ≡ given (only_value (elim o [ some a ↦ finished nowhere (flag (eqb a 0) ∷ []) | none ↦ stuck ])) s vs
+    by_bits (some _) = refl
+    by_bits none = refl
+unary_gives (W.float_unary ty op) _ s v vs = by_bits (float_bits ty v)
+  where
+    by_bits : (o : Option ℕ)
+        → elim o [ some a ↦ finished s (W.float_of ty (chosen_bits ty (float_unary_of ty op a)) ∷ vs) | none ↦ stuck ]
+          ≡ given (only_value (elim o [
+              | some a ↦ finished nowhere (W.float_of ty (chosen_bits ty (float_unary_of ty op a)) ∷ [])
+              | none ↦ stuck
+            ])) s vs
+    by_bits (some _) = refl
+    by_bits none = refl
+unary_gives (W.change c) is s v vs = by_change (changed c v) (total_change c v is)
+  where
+    by_change : (x : Changed) → is_trap x ≡ false
+        → finish_change s vs x ≡ given (only_value (finish_change nowhere [] x)) s vs
+    by_change (is_int _ (some _)) _ = refl
+    by_change (is_int _ none) never = absurd (cc only never)
+    by_change (is_float _ _ _) _ = refl
+    by_change (is_value _) _ = refl
+    by_change ill_typed _ = refl
+unary_gives _ never _ _ _ = absurd (cc only never)
+
+-- These never trap.
+total_binary : (op : W.BinaryOp) (n a b : ℕ) → not (may_trap op) ≡ true → ¬ (binary_bits op n a b ≡ none)
+total_binary W.add _ _ _ _ never = cc only never
+total_binary W.sub _ _ _ _ never = cc only never
+total_binary W.mul _ _ _ _ never = cc only never
+total_binary W.and _ _ _ _ never = cc only never
+total_binary W.or _ _ _ _ never = cc only never
+total_binary W.xor _ _ _ _ never = cc only never
+total_binary W.shl _ _ _ _ never = cc only never
+total_binary W.rotl _ _ _ _ never = cc only never
+total_binary W.rotr _ _ _ _ never = cc only never
+total_binary (W.shr _) _ _ _ _ never = cc only never
+total_binary (W.div _) _ _ _ never _ = cc only never
+total_binary (W.rem _) _ _ _ never _ = cc only never
+
+binary_gives : (i : Instr) → is_binary i ≡ true → (s : State) (u v : Value) (vs : Stack)
+    → compute i s (u ∷ v ∷ vs) ≡ given (gives i (u ∷ v ∷ [])) s vs
+unfolding compute
+binary_gives (W.binary ty op) is s u v vs = by_bits (bits_of ty u) (bits_of ty v) (λ a b. total_binary op (width ty) a b is)
+  where
+    by_result : (o : Option ℕ) → ¬ (o ≡ none)
+        → elim o [ some c ↦ finished s (number ty c ∷ vs) | none ↦ trapping s.store ]
+          ≡ given (only_value (elim o [ some c ↦ finished nowhere (number ty c ∷ []) | none ↦ trapping nowhere.store ])) s vs
+    by_result (some _) _ = refl
+    by_result none never = absurd (never refl)
+    by_bits : (o p : Option ℕ) → ((a b : ℕ) → ¬ (binary_bits op (width ty) a b ≡ none))
+        → elim o [
+            | some b ↦ elim p [
+              | some a ↦ elim (binary_bits op (width ty) a b) [
+                | some c ↦ finished s (number ty c ∷ vs)
+                | none ↦ trapping s.store
+              ]
+              | none ↦ stuck
+            ]
+            | none ↦ stuck
+          ]
+          ≡ given (only_value (elim o [
+              | some b ↦ elim p [
+                | some a ↦ elim (binary_bits op (width ty) a b) [
+                  | some c ↦ finished nowhere (number ty c ∷ [])
+                  | none ↦ trapping nowhere.store
+                ]
+                | none ↦ stuck
+              ]
+              | none ↦ stuck
+            ])) s vs
+    by_bits (some b) (some a) total = by_result (binary_bits op (width ty) a b) (total a b)
+    by_bits (some _) none _ = refl
+    by_bits none _ _ = refl
+binary_gives (W.compare ty op) _ s u v vs = by_bits (bits_of ty u) (bits_of ty v)
+  where
+    by_bits : (o p : Option ℕ)
+        → elim o [
+            | some b ↦ elim p [
+              | some a ↦ finished s (flag (compare_bits op (width ty) a b) ∷ vs)
+              | none ↦ stuck
+            ]
+            | none ↦ stuck
+          ]
+          ≡ given (only_value (elim o [
+              | some b ↦ elim p [
+                | some a ↦ finished nowhere (flag (compare_bits op (width ty) a b) ∷ [])
+                | none ↦ stuck
+              ]
+              | none ↦ stuck
+            ])) s vs
+    by_bits (some _) (some _) = refl
+    by_bits (some _) none = refl
+    by_bits none _ = refl
+binary_gives (W.float_binary ty op) _ s u v vs = by_bits (float_bits ty u) (float_bits ty v)
+  where
+    by_bits : (o p : Option ℕ)
+        → elim o [
+            | some b ↦ elim p [
+              | some a ↦ finished s (W.float_of ty (chosen_bits ty (float_binary_of ty op a b)) ∷ vs)
+              | none ↦ stuck
+            ]
+            | none ↦ stuck
+          ]
+          ≡ given (only_value (elim o [
+              | some b ↦ elim p [
+                | some a ↦ finished nowhere (W.float_of ty (chosen_bits ty (float_binary_of ty op a b)) ∷ [])
+                | none ↦ stuck
+              ]
+              | none ↦ stuck
+            ])) s vs
+    by_bits (some _) (some _) = refl
+    by_bits (some _) none = refl
+    by_bits none _ = refl
+binary_gives (W.float_compare ty op) _ s u v vs = by_bits (float_bits ty u) (float_bits ty v)
+  where
+    by_bits : (o p : Option ℕ)
+        → elim o [
+            | some b ↦ elim p [
+              | some a ↦ finished s (flag (float_compare_of ty op a b) ∷ vs)
+              | none ↦ stuck
+            ]
+            | none ↦ stuck
+          ]
+          ≡ given (only_value (elim o [
+              | some b ↦ elim p [
+                | some a ↦ finished nowhere (flag (float_compare_of ty op a b) ∷ [])
+                | none ↦ stuck
+              ]
+              | none ↦ stuck
+            ])) s vs
+    by_bits (some _) (some _) = refl
+    by_bits (some _) none = refl
+    by_bits none _ = refl
+binary_gives _ never _ _ _ _ = absurd (cc only never)
+
+select_gives : (s : State) (c b a : Value) (vs : Stack)
+    → compute W.select s (c ∷ b ∷ a ∷ vs) ≡ given (gives W.select (c ∷ b ∷ a ∷ [])) s vs
+unfolding compute
+select_gives _ (i32_of _) _ _ _ = refl
+select_gives _ (i64_of _) _ _ _ = refl
+select_gives _ (W.float_of _ _) _ _ _ = refl
+
+-- ---- The value of an expression
+
+-- `on` is the value on top of the stack, for an expression that starts with it. A lost value is none.
+unfoldable eval : State → (on : Option Value) → Expr → Option Value
+eval _ on top = on
+eval _ _ (value v) = some v
+eval s _ (local x) = get_elem? s.locals x
+eval s on (one i a) = cond (is_unary i) (elim (eval s on a) [ some v ↦ gives i (v ∷ []) | none ↦ none ]) none
+eval s on (two i a b) = cond (is_binary i)
+    (elim (eval s on a) [
+      | some v ↦ elim (eval s none b) [ some u ↦ gives i (u ∷ v ∷ []) | none ↦ none ]
+      | none ↦ none
+    ])
+    none
+eval s on (chosen a b test) = elim (eval s on a) [
+  | some v ↦ elim (eval s none b) [
+    | some u ↦ elim (eval s none test) [ some c ↦ gives W.select (c ∷ u ∷ v ∷ []) | none ↦ none ]
+    | none ↦ none
+  ]
+  | none ↦ none
+]
+eval _ _ (lost _ _) = none
+
+-- What an option holds, if what is made of it is not none.
+found_in : {A B : Type 0} (o : Option A) (f : A → Option B) {b : B}
+    → elim o [ some a ↦ f a | none ↦ none ] ≡ some b
+    → (a : A) × (o ≡ some a) × (f a ≡ some b)
+found_in (some a) _ is = (a, refl, is)
+found_in none _ {b} never = absurd (none-ne-some b never)
+
+test_in : {B : Type 0} (t : Bool) (o : Option B) {b : B} → cond t o none ≡ some b → (t ≡ true) × (o ≡ some b)
+test_in true _ is = (refl, is)
+test_in false _ {b} never = absurd (none-ne-some b never)
+
+one_parts : (s : State) (on : Option Value) (i : Instr) (a : Expr) {v : Value} → eval s on (one i a) ≡ some v
+    → (is_unary i ≡ true) × (u : Value) × (eval s on a ≡ some u) × (gives i (u ∷ []) ≡ some v)
+unfolding eval
+one_parts s on i a is =
+    let (kind, more) = test_in (is_unary i) _ is in
+    let (u, first, last) = found_in (eval s on a) (λ u. gives i (u ∷ [])) more in (kind, u, first, last)
+
+two_parts : (s : State) (on : Option Value) (i : Instr) (a b : Expr) {v : Value} → eval s on (two i a b) ≡ some v
+    → (is_binary i ≡ true)
+      × (x y : Value) × (eval s on a ≡ some x) × (eval s none b ≡ some y) × (gives i (y ∷ x ∷ []) ≡ some v)
+unfolding eval
+two_parts s on i a b is =
+    let (kind, more) = test_in (is_binary i) _ is in
+    let (x, first, rest) =
+      found_in (eval s on a) (λ x. elim (eval s none b) [ some y ↦ gives i (y ∷ x ∷ []) | none ↦ none ]) more in
+    let (y, second, last) = found_in (eval s none b) (λ y. gives i (y ∷ x ∷ [])) rest in
+    (kind, x, y, first, second, last)
+
+chosen_parts : (s : State) (on : Option Value) (a b test : Expr) {v : Value} → eval s on (chosen a b test) ≡ some v
+    → (x y c : Value) × (eval s on a ≡ some x) × (eval s none b ≡ some y) × (eval s none test ≡ some c)
+      × (gives W.select (c ∷ y ∷ x ∷ []) ≡ some v)
+unfolding eval
+chosen_parts s on a b test is =
+    let (x, first, rest) =
+      found_in (eval s on a) (λ x. elim (eval s none b) [
+        | some y ↦ elim (eval s none test) [ some c ↦ gives W.select (c ∷ y ∷ x ∷ []) | none ↦ none ]
+        | none ↦ none
+      ]) is in
+    let (y, second, more) =
+      found_in (eval s none b) (λ y.
+        elim (eval s none test) [ some c ↦ gives W.select (c ∷ y ∷ x ∷ []) | none ↦ none ]) rest in
+    let (c, third, last) = found_in (eval s none test) (λ c. gives W.select (c ∷ y ∷ x ∷ [])) more in
+    (x, y, c, first, second, third, last)
+
+one_value : (s : State) (on : Option Value) (i : Instr) (a : Expr) {u v : Value}
+    → is_unary i ≡ true → eval s on a ≡ some u → gives i (u ∷ []) ≡ some v → eval s on (one i a) ≡ some v
+unfolding eval
+one_value s on i a kind first last = rw (kind, first) last
+
+two_value : (s : State) (on : Option Value) (i : Instr) (a b : Expr) {x y v : Value}
+    → is_binary i ≡ true → eval s on a ≡ some x → eval s none b ≡ some y → gives i (y ∷ x ∷ []) ≡ some v
+    → eval s on (two i a b) ≡ some v
+unfolding eval
+two_value s on i a b kind first second last = rw (kind, first, second) last
+
+chosen_value : (s : State) (on : Option Value) (a b test : Expr) {x y c v : Value}
+    → eval s on a ≡ some x → eval s none b ≡ some y → eval s none test ≡ some c
+    → gives W.select (c ∷ y ∷ x ∷ []) ≡ some v → eval s on (chosen a b test) ≡ some v
+unfolding eval
+chosen_value s on a b test first second third last = rw (first, second, third) last
+
+-- ---- Pushing it
+
+-- The stack with that value on top.
+abbrev under : Option Value → Stack → Stack
+under none vs = vs
+under (some v) vs = v ∷ vs
+
+-- An expression that has a value from the stack starts with it.
+abbrev Starts : Option Value → Expr → Type 0
+Starts none _ = Unit
+Starts (some _) e = has_top e ≡ true
+
+unary_plain : (i : Instr) → is_unary i ≡ true → (rest : Code) → fine (i ⨾ rest) ≡ fine rest
+unfolding fine
+unary_plain (W.unary _ _) _ _ = refl
+unary_plain (W.eqz _) _ _ = refl
+unary_plain (W.float_unary _ _) _ _ = refl
+unary_plain (W.change _) _ _ = refl
+unary_plain _ never _ = absurd (cc only never)
+
+binary_plain : (i : Instr) → is_binary i ≡ true → (rest : Code) → fine (i ⨾ rest) ≡ fine rest
+unfolding fine
+binary_plain (W.binary _ _) _ _ = refl
+binary_plain (W.compare _ _) _ _ = refl
+binary_plain (W.float_binary _ _) _ _ = refl
+binary_plain (W.float_compare _ _) _ _ = refl
+binary_plain _ never _ = absurd (cc only never)
+
+mod _ (h : Host) (m : Module) (below : State → Stack → Instr → Outcome) where
+  abbrev runs : State → Stack → Code → Outcome
+  runs = go h m below
+
+  unary_acts : (i : Instr) → is_unary i ≡ true → (s : State) (u : Value) (vs : Stack)
+      → act h m below s (u ∷ vs) i ≡ given (gives i (u ∷ [])) s vs
+  unfolding act
+  unary_acts (W.unary ty op) is s u vs = unary_gives (W.unary ty op) is s u vs
+  unary_acts (W.eqz ty) is s u vs = unary_gives (W.eqz ty) is s u vs
+  unary_acts (W.float_unary ty op) is s u vs = unary_gives (W.float_unary ty op) is s u vs
+  unary_acts (W.change c) is s u vs = unary_gives (W.change c) is s u vs
+  unary_acts _ never _ _ _ = absurd (cc only never)
+
+  binary_acts : (i : Instr) → is_binary i ≡ true → (s : State) (u v : Value) (vs : Stack)
+      → act h m below s (u ∷ v ∷ vs) i ≡ given (gives i (u ∷ v ∷ [])) s vs
+  unfolding act
+  binary_acts (W.binary ty op) is s u v vs = binary_gives (W.binary ty op) is s u v vs
+  binary_acts (W.compare ty op) is s u v vs = binary_gives (W.compare ty op) is s u v vs
+  binary_acts (W.float_binary ty op) is s u v vs = binary_gives (W.float_binary ty op) is s u v vs
+  binary_acts (W.float_compare ty op) is s u v vs = binary_gives (W.float_compare ty op) is s u v vs
+  binary_acts _ never _ _ _ _ = absurd (cc only never)
+
+  select_acts : (s : State) (c b a : Value) (vs : Stack)
+      → act h m below s (c ∷ b ∷ a ∷ vs) W.select ≡ given (gives W.select (c ∷ b ∷ a ∷ [])) s vs
+  unfolding act
+  select_acts s c b a vs = select_gives s c b a vs
+
+  -- An instruction that gives a value, and the code after it.
+  goes_on : {s : State} {vs : Stack} {i : Instr} (rest : Code) {o : Option Value} {v : Value} {vs' : Stack}
+      → act h m below s vs i ≡ given o s vs' → o ≡ some v → runs s vs (i ⨾ rest) ≡ runs s (v ∷ vs') rest
+  unfolding go
+  goes_on _ does is = rw (does, is) refl
+
+  pushes_value : (s : State) (v : Value) (vs : Stack) (rest : Code)
+      → runs s vs (W.const v ⨾ rest) ≡ runs s (v ∷ vs) rest
+  unfolding go act compute
+  pushes_value _ _ _ _ = refl
+
+  pushes_local : (s : State) (x : ℕ) {v : Value} (vs : Stack) (rest : Code) → get_elem? s.locals x ≡ some v
+      → runs s vs (W.local_get x ⨾ rest) ≡ runs s (v ∷ vs) rest
+  unfolding go act compute
+  pushes_local _ _ _ _ is = rw is refl
+
+  -- Its code pushes the value, and puts no lost value out.
+  pushed_does : (e : Expr) (on : Option Value) (s : State) (v : Value) (vs : Stack) (rest : Code)
+      → Starts on e → eval s on e ≡ some v
+      → (runs s (under on vs) (pushed e rest) ≡ runs s (v ∷ vs) rest) × (fine (pushed e rest) ≡ fine rest)
+  unfolding pushed has_top eval fine
+  pushed_does top none _ v _ _ _ never = absurd (none-ne-some v never)
+  pushed_does top (some u) s _ vs rest _ is = (ap (λ it. runs s (it ∷ vs) rest) (some-injective _ _ is), refl)
+  pushed_does (value _) (some _) _ _ _ _ never _ = absurd (cc only never)
+  pushed_does (value u) none s v vs rest _ is =
+      (pushes_value s u vs rest ∙ ap (λ it. runs s (it ∷ vs) rest) (some-injective _ _ is), refl)
+  pushed_does (local _) (some _) _ _ _ _ never _ = absurd (cc only never)
+  pushed_does (local x) none s v vs rest _ is = (pushes_local s x vs rest is, refl)
+  pushed_does (one i a) on s v vs rest starts is =
+      let (kind, u, first, last) = one_parts s on i a is in
+      let (goes, keeps) = pushed_does a on s u vs (i ⨾ rest) (starts_one on starts) first in
+      (goes ∙ goes_on rest (unary_acts i kind s u vs) last, keeps ∙ unary_plain i kind rest)
+    where
+      starts_one : (on : Option Value) → Starts on (one i a) → Starts on a
+      starts_one none _ = tt
+      starts_one (some _) it = it
+  pushed_does (two i a b) on s v vs rest starts is =
+      let (kind, x, y, first, second, last) = two_parts s on i a b is in
+      let (goes, keeps) = pushed_does a on s x vs (pushed b (i ⨾ rest)) (starts_two on starts) first in
+      let (goes', keeps') = pushed_does b none s y (x ∷ vs) (i ⨾ rest) tt second in
+      (goes ∙ goes' ∙ goes_on rest (binary_acts i kind s y x vs) last, keeps ∙ keeps' ∙ binary_plain i kind rest)
+    where
+      starts_two : (on : Option Value) → Starts on (two i a b) → Starts on a
+      starts_two none _ = tt
+      starts_two (some _) it = it
+  pushed_does (chosen a b test) on s v vs rest starts is =
+      let (x, y, c, first, second, third, last) = chosen_parts s on a b test is in
+      let (goes, keeps) =
+        pushed_does a on s x vs (pushed b (pushed test (W.select ⨾ rest))) (starts_chosen on starts) first in
+      let (goes', keeps') = pushed_does b none s y (x ∷ vs) (pushed test (W.select ⨾ rest)) tt second in
+      let (goes'', keeps'') = pushed_does test none s c (y ∷ x ∷ vs) (W.select ⨾ rest) tt third in
+      (goes ∙ goes' ∙ goes'' ∙ goes_on rest (select_acts s c y x vs) last, keeps ∙ keeps' ∙ keeps'')
+    where
+      starts_chosen : (on : Option Value) → Starts on (chosen a b test) → Starts on a
+      starts_chosen none _ = tt
+      starts_chosen (some _) it = it
+  pushed_does (lost _ _) _ _ v _ _ _ never = absurd (none-ne-some v never)
+
+-- ---- Simpler expressions
+
+-- What these take and give.
+eqz32_gives : (v : Value) {u : Value} → gives (W.eqz W.i32) (v ∷ []) ≡ some u
+    → (c : ℕ) × (v ≡ i32_of c) × (u ≡ flag (eqb c 0))
+unfolding compute
+eqz32_gives (i32_of c) is = (c, refl, sym (some-injective _ _ is))
+eqz32_gives (i64_of _) {u} never = absurd (none-ne-some u never)
+eqz32_gives (W.float_of _ _) {u} never = absurd (none-ne-some u never)
+
+eqz64_gives : (v : Value) {u : Value} → gives (W.eqz W.i64) (v ∷ []) ≡ some u
+    → (c : ℕ) × (v ≡ i64_of c) × (u ≡ flag (eqb c 0))
+unfolding compute
+eqz64_gives (i64_of c) is = (c, refl, sym (some-injective _ _ is))
+eqz64_gives (i32_of _) {u} never = absurd (none-ne-some u never)
+eqz64_gives (W.float_of _ _) {u} never = absurd (none-ne-some u never)
+
+widened_gives : (v : Value) {u : Value} → gives (W.change (W.extend_i32 W.unsigned)) (v ∷ []) ≡ some u
+    → (c : ℕ) × (v ≡ i32_of c) × (u ≡ i64_of c)
+unfolding compute
+widened_gives (i32_of c) is = (c, refl, sym (some-injective _ _ is))
+widened_gives (i64_of _) {u} never = absurd (none-ne-some u never)
+widened_gives (W.float_of _ _) {u} never = absurd (none-ne-some u never)
+
+-- Of the 32-bit number that an expression widens.
+widened_parts : (s : State) (on : Option Value) (a : Expr) {v : Value} → eval s on (widened a) ≡ some v
+    → (c : ℕ) × (eval s on a ≡ some (i32_of c)) × (v ≡ i64_of c)
+widened_parts s on a is =
+    let (_, u, first, last) = one_parts s on (W.change (W.extend_i32 W.unsigned)) a is in
+    let (c, is_c, is_v) = widened_gives u last in
+    (c, first ∙ ap some is_c, is_v)
+
+widened_value : (s : State) (on : Option Value) (a : Expr) (c : ℕ) → eval s on a ≡ some (i32_of c)
+    → eval s on (widened a) ≡ some (i64_of c)
+unfolding compute
+widened_value s on a c is = one_value s on (W.change (W.extend_i32 W.unsigned)) a refl is refl
+
+-- A flag is 0 or 1.
+flag_is : (s : State) (on : Option Value) (a : Expr) {v : Value} → is_flag a ≡ true → eval s on a ≡ some v
+    → (b : Bool) × (v ≡ flag b)
+unfolding compute
+flag_is s on (one (W.eqz ty) a) {v} _ is =
+    let (_, u, _, last) = one_parts s on (W.eqz ty) a is in by_bits (bits_of ty u) last
+  where
+    by_bits : (o : Option ℕ)
+        → only_value (elim o [ some a ↦ finished nowhere (flag (eqb a 0) ∷ []) | none ↦ stuck ]) ≡ some v
+        → (b : Bool) × (v ≡ flag b)
+    by_bits (some a) same = (eqb a 0, sym (some-injective _ _ same))
+    by_bits none never = absurd (none-ne-some v never)
+flag_is s on (two (W.compare ty op) a b) {v} _ is =
+    let (_, x, y, _, _, last) = two_parts s on (W.compare ty op) a b is in by_bits (bits_of ty y) (bits_of ty x) last
+  where
+    by_bits : (o p : Option ℕ)
+        → only_value (elim o [
+            | some b ↦ elim p [
+              | some a ↦ finished nowhere (flag (compare_bits op (width ty) a b) ∷ [])
+              | none ↦ stuck
+            ]
+            | none ↦ stuck
+          ]) ≡ some v
+        → (b : Bool) × (v ≡ flag b)
+    by_bits (some b) (some a) same = (compare_bits op (width ty) a b, sym (some-injective _ _ same))
+    by_bits (some _) none never = absurd (none-ne-some v never)
+    by_bits none _ never = absurd (none-ne-some v never)
+flag_is s on (two (W.float_compare ty op) a b) {v} _ is =
+    let (_, x, y, _, _, last) = two_parts s on (W.float_compare ty op) a b is in
+    by_bits (float_bits ty y) (float_bits ty x) last
+  where
+    by_bits : (o p : Option ℕ)
+        → only_value (elim o [
+            | some b ↦ elim p [
+              | some a ↦ finished nowhere (flag (float_compare_of ty op a b) ∷ [])
+              | none ↦ stuck
+            ]
+            | none ↦ stuck
+          ]) ≡ some v
+        → (b : Bool) × (v ≡ flag b)
+    by_bits (some b) (some a) same = (float_compare_of ty op a b, sym (some-injective _ _ same))
+    by_bits (some _) none never = absurd (none-ne-some v never)
+    by_bits none _ never = absurd (none-ne-some v never)
+flag_is _ _ _ never _ = absurd (cc only never)
+
+opposite_not : (op : W.Comparison) (n a b : ℕ) → compare_bits (opposite op) n a b ≡ not (compare_bits op n a b)
+opposite_not W.eq _ _ _ = refl
+opposite_not W.ne _ a b = grind_qf
+opposite_not (W.lt _) _ _ _ = grind_qf
+opposite_not (W.gt _) _ _ _ = grind_qf
+opposite_not (W.le _) _ _ _ = grind_qf
+opposite_not (W.ge _) _ _ _ = grind_qf
+
+abbrev bits_in : Value → ℕ
+bits_in (i32_of n) = n
+bits_in (i64_of n) = n
+bits_in (W.float_of _ n) = n
+
+-- A flag's opposite is whether it is 0.
+flag_turned : (b : Bool) (c : ℕ) → i32_of c ≡ flag b → flag (not b) ≡ flag (eqb c 0)
+flag_turned true c same = ap (λ (n : ℕ). flag (eqb n 0)) (sym (ap bits_in same))
+flag_turned false c same = ap (λ (n : ℕ). flag (eqb n 0)) (sym (ap bits_in same))
+
+compared_opposite : (ty : W.Ty) (op : W.Comparison) (y x : Value) (c : ℕ)
+    → gives (W.compare ty op) (y ∷ x ∷ []) ≡ some (i32_of c)
+    → gives (W.compare ty (opposite op)) (y ∷ x ∷ []) ≡ some (flag (eqb c 0))
+unfolding compute
+compared_opposite ty op y x c is = by_bits (bits_of ty y) (bits_of ty x) is
+  where
+    by_bits : (o p : Option ℕ)
+        → only_value (elim o [
+            | some b ↦ elim p [
+              | some a ↦ finished nowhere (flag (compare_bits op (width ty) a b) ∷ [])
+              | none ↦ stuck
+            ]
+            | none ↦ stuck
+          ]) ≡ some (i32_of c)
+        → only_value (elim o [
+            | some b ↦ elim p [
+              | some a ↦ finished nowhere (flag (compare_bits (opposite op) (width ty) a b) ∷ [])
+              | none ↦ stuck
+            ]
+            | none ↦ stuck
+          ]) ≡ some (flag (eqb c 0))
+    by_bits (some b) (some a) same =
+        ap some (ap flag (opposite_not op (width ty) a b)
+          ∙ flag_turned (compare_bits op (width ty) a b) c (sym (some-injective _ _ same)))
+    by_bits (some _) none never = absurd (none-ne-some _ never)
+    by_bits none _ never = absurd (none-ne-some _ never)
+
+value_is : (s : State) (on : Option Value) (v : Value) → eval s on (value v) ≡ some v
+unfolding eval
+value_is _ _ _ = refl
+
+nothing_lost : {A : Type 0} (s : State) (on : Option Value) (x : ℕ) (on_top : Bool) {v : Value}
+    → eval s on (lost x on_top) ≡ some v → A
+unfolding eval
+nothing_lost _ _ _ _ {v} never = absurd (none-ne-some v never)
+
+eqz32_value : (s : State) (on : Option Value) (a : Expr) (c : ℕ) → eval s on a ≡ some (i32_of c)
+    → eval s on (one (W.eqz W.i32) a) ≡ some (flag (eqb c 0))
+unfolding compute
+eqz32_value s on a c is = one_value s on (W.eqz W.i32) a refl is refl
+
+negated_value : (s : State) (on : Option Value) (a : Expr) (c : ℕ) → eval s on a ≡ some (i32_of c)
+    → eval s on (negated a) ≡ some (flag (eqb c 0))
+unfolding compute
+negated_value s on (two (W.compare ty op) a b) c is =
+    let (_, x, y, first, second, last) = two_parts s on (W.compare ty op) a b is in
+    two_value s on (W.compare ty (opposite op)) a b refl first second (compared_opposite ty op y x c last)
+negated_value s on (one (W.eqz W.i64) a) c is =
+    let (_, u, first, last) = one_parts s on (W.eqz W.i64) a is in
+    let (n, is_n, is_flag) = eqz64_gives u last in
+    two_value s on (W.compare W.i64 W.ne) a (value (i64_of 0)) refl (first ∙ ap some is_n)
+      (value_is s none (i64_of 0)) (ap some (flag_turned (eqb n 0) c is_flag))
+negated_value s on (one (W.eqz W.i32) a) c is =
+    let (_, u, first, last) = one_parts s on (W.eqz W.i32) a is in
+    let (n, is_n, same) = eqz32_gives u last in
+    by_test (is_flag a)
+      (λ flagged.
+        let (b, is_b) = flag_is s on a flagged first in
+        rw flagged (first ∙ ap some (is_b ∙ doubled b n (sym is_n ∙ is_b) same)))
+      λ other. rw other (eqz32_value s on (one (W.eqz W.i32) a) c is)
+  where
+    doubled : (b : Bool) (n : ℕ) → i32_of n ≡ flag b → i32_of c ≡ flag (eqb n 0) → flag b ≡ flag (eqb c 0)
+    doubled b n is_b same =
+        let turned : flag (not b) ≡ flag (eqb n 0) = flag_turned b n is_b in
+        twice b (flag_turned (not b) c (same ∙ sym turned))
+      where
+        twice : (b : Bool) → flag (not (not b)) ≡ flag (eqb c 0) → flag b ≡ flag (eqb c 0)
+        twice true it = it
+        twice false it = it
+negated_value s on a c is = eqz32_value s on a c is
+
+made_one_value : (s : State) (on : Option Value) (i : Instr) (a : Expr) {u v : Value}
+    → is_unary i ≡ true → eval s on a ≡ some u → gives i (u ∷ []) ≡ some v → eval s on (made_one i a) ≡ some v
+unfolding compute
+made_one_value s on _ (lost x on_top) _ never _ = nothing_lost s on x on_top never
+made_one_value s on (W.change (W.to_float W.f64)) (value (i64_of n)) _ is last =
+    value_is s on (W.float_of W.f64 n)
+    ∙ subst (λ (it : Value). gives (W.change (W.to_float W.f64)) (it ∷ []) ≡ some _)
+      (some-injective _ _ (sym is ∙ value_is s on (i64_of n))) last
+made_one_value s on (W.eqz W.i32) a {u} _ is last =
+    let (c, is_c, is_v) = eqz32_gives u last in
+    negated_value s on a c (is ∙ ap some is_c) ∙ ap some (sym is_v)
+made_one_value s on (W.eqz W.i64) (one (W.change (W.extend_i32 W.unsigned)) a) {u} _ is last =
+    let (n, is_n, is_v) = eqz64_gives u last in
+    let (c, is_a, is_u) = widened_parts s on a is in
+    let same : n ≡ c = ap bits_in (sym is_n ∙ is_u) in
+    negated_value s on a c is_a ∙ ap some (ap (λ (k : ℕ). flag (eqb k 0)) (sym same) ∙ sym is_v)
+made_one_value s on i a kind is last = one_value s on i a kind is last
+
+-- What a 64-bit operation or comparison gives of numbers that are known.
+binary_gives_i64 : (op : W.BinaryOp) (a b : ℕ) {v : Value}
+    → gives (W.binary W.i64 op) (i64_of b ∷ i64_of a ∷ []) ≡ some v
+    → (c : ℕ) × (binary_bits op 64 a b ≡ some c) × (v ≡ i64_of c)
+unfolding compute
+binary_gives_i64 op a b {v} is = by_result (binary_bits op 64 a b) is
+  where
+    by_result : (o : Option ℕ)
+        → only_value (elim o [ some c ↦ finished nowhere (i64_of c ∷ []) | none ↦ trapping nowhere.store ]) ≡ some v
+        → (c : ℕ) × (o ≡ some c) × (v ≡ i64_of c)
+    by_result (some c) same = (c, refl, sym (some-injective _ _ same))
+    by_result none never = absurd (none-ne-some v never)
+
+compare_gives_i64 : (op : W.Comparison) (b : ℕ) (x : Value) {v : Value}
+    → gives (W.compare W.i64 op) (i64_of b ∷ x ∷ []) ≡ some v
+    → (a : ℕ) × (x ≡ i64_of a) × (v ≡ flag (compare_bits op 64 a b))
+unfolding compute
+compare_gives_i64 _ _ (i64_of a) is = (a, refl, sym (some-injective _ _ is))
+compare_gives_i64 _ _ (i32_of _) {v} never = absurd (none-ne-some v never)
+compare_gives_i64 _ _ (W.float_of _ _) {v} never = absurd (none-ne-some v never)
+
+odd_mask : (m : ℕ) → eqb (m % 2) 1 ≡ true → bit_and 1 m ≡ 1
+odd_mask m odd = bit_and_comm 1 m ∙ bit_and-two-pow-sub-one 1 m ∙ grind_qf only odd
+
+-- `x` widened, where `x` is a flag.
+flag_number : (s : State) (on : Option Value) (a : Expr) (c : ℕ) → is_flag a ≡ true → eval s on a ≡ some (i32_of c)
+    → (b : Bool) × (c ≡ cond b 1 0)
+flag_number s on a c flagged is =
+    let (b, is_b) = flag_is s on a flagged is in (b, ap bits_in is_b ∙ number_of b)
+  where
+    number_of : (b : Bool) → bits_in (flag b) ≡ cond b 1 0
+    number_of true = refl
+    number_of false = refl
+
+simple_two_value : (s : State) (on : Option Value) (i : Instr) (a b : Expr) {x y v : Value}
+    → is_binary i ≡ true → eval s on a ≡ some x → eval s none b ≡ some y → gives i (y ∷ x ∷ []) ≡ some v
+    → eval s on (simple_two i a b) ≡ some v
+unfolding compute
+simple_two_value s on (W.binary W.i64 op) (value (i64_of a)) (value (i64_of b)) {x} {y} {v} kind first second last =
+    let is_x : x ≡ i64_of a = some-injective _ _ (sym first ∙ value_is s on (i64_of a)) in
+    let is_y : y ≡ i64_of b = some-injective _ _ (sym second ∙ value_is s none (i64_of b)) in
+    let (c, is_c, is_v) = binary_gives_i64 op a b
+      (subst (λ (it : Value). gives (W.binary W.i64 op) (it ∷ i64_of a ∷ []) ≡ some v) is_y
+        (subst (λ (it : Value). gives (W.binary W.i64 op) (y ∷ it ∷ []) ≡ some v) is_x last)) in
+    rw is_c (value_is s on (i64_of c) ∙ ap some (sym is_v))
+simple_two_value s on (W.compare W.i64 W.eq) a (value (i64_of zero)) {x} {y} {v} _ first second last =
+    let is_y : y ≡ i64_of 0 = some-injective _ _ (sym second ∙ value_is s none (i64_of 0)) in
+    let (n, is_n, is_v) = compare_gives_i64 W.eq 0 x
+      (subst (λ (it : Value). gives (W.compare W.i64 W.eq) (it ∷ x ∷ []) ≡ some v) is_y last) in
+    made_one_value s on (W.eqz W.i64) a refl (first ∙ ap some is_n) (ap some (sym is_v))
+simple_two_value s on (W.binary W.i64 W.xor) (one (W.change (W.extend_i32 W.unsigned)) a) (value (i64_of (suc zero)))
+      {x} {y} {v} kind first second last =
+    let (c, is_a, is_x) = widened_parts s on a first in
+    let is_y : y ≡ i64_of 1 = some-injective _ _ (sym second ∙ value_is s none (i64_of 1)) in
+    let (r, is_r, is_v) = binary_gives_i64 W.xor c 1
+      (subst (λ (it : Value). gives (W.binary W.i64 W.xor) (it ∷ i64_of c ∷ []) ≡ some v) is_y
+        (subst (λ (it : Value). gives (W.binary W.i64 W.xor) (y ∷ it ∷ []) ≡ some v) is_x last)) in
+    by_test (is_flag a)
+      (λ flagged.
+        let (b, is_c) = flag_number s on a c flagged is_a in
+        rw flagged
+          (widened_value s on (negated a) (cond (eqb c 0) 1 0) (negated_value s on a c is_a)
+          ∙ ap some (ap i64_of (flipped b c is_c ∙ some-injective _ _ is_r) ∙ sym is_v)))
+      λ other. rw other (two_value s on (W.binary W.i64 W.xor) (widened a) (value (i64_of 1)) kind first second last)
+  where
+    flipped : (b : Bool) (c : ℕ) → c ≡ cond b 1 0 → cond (eqb c 0) 1 0 ≡ bit_xor c 1
+    flipped true c is = rw is refl
+    flipped false c is = rw is refl
+simple_two_value s on (W.binary W.i64 W.and) (one (W.change (W.extend_i32 W.unsigned)) a) (value (i64_of m))
+      {x} {y} {v} kind first second last =
+    let (c, is_a, is_x) = widened_parts s on a first in
+    let is_y : y ≡ i64_of m = some-injective _ _ (sym second ∙ value_is s none (i64_of m)) in
+    let (r, is_r, is_v) = binary_gives_i64 W.and c m
+      (subst (λ (it : Value). gives (W.binary W.i64 W.and) (it ∷ i64_of c ∷ []) ≡ some v) is_y
+        (subst (λ (it : Value). gives (W.binary W.i64 W.and) (y ∷ it ∷ []) ≡ some v) is_x last)) in
+    by_test (is_flag a && eqb (m % 2) 1)
+      (λ both.
+        let (b, is_c) = flag_number s on a c (grind_qf only both) is_a in
+        rw both
+          (widened_value s on a c is_a
+          ∙ ap some (ap i64_of (sym (masked b c is_c (grind_qf only both)) ∙ some-injective _ _ is_r) ∙ sym is_v)))
+      λ other. rw other (two_value s on (W.binary W.i64 W.and) (widened a) (value (i64_of m)) kind first second last)
+  where
+    masked : (b : Bool) (c : ℕ) → c ≡ cond b 1 0 → eqb (m % 2) 1 ≡ true → bit_and c m ≡ c
+    masked true c is odd = rw is (odd_mask m odd)
+    masked false c is _ = rw is (zero-bit_and m)
+simple_two_value s on (W.compare W.i64 W.eq) (one (W.change (W.extend_i32 W.unsigned)) a) (value (i64_of (suc zero)))
+      {x} {y} {v} kind first second last =
+    let (c, is_a, is_x) = widened_parts s on a first in
+    let is_y : y ≡ i64_of 1 = some-injective _ _ (sym second ∙ value_is s none (i64_of 1)) in
+    let (n, is_n, is_v) = compare_gives_i64 W.eq 1 x
+      (subst (λ (it : Value). gives (W.compare W.i64 W.eq) (it ∷ x ∷ []) ≡ some v) is_y last) in
+    let same : n ≡ c = ap bits_in (sym is_n ∙ is_x) in
+    by_test (is_flag a)
+      (λ flagged.
+        let (b, is_c) = flag_number s on a c flagged is_a in
+        rw flagged (is_a ∙ ap some (is_one b c is_c ∙ ap (λ (k : ℕ). flag (eqb k 1)) (sym same) ∙ sym is_v)))
+      λ other. rw other (two_value s on (W.compare W.i64 W.eq) (widened a) (value (i64_of 1)) kind first second last)
+  where
+    is_one : (b : Bool) (c : ℕ) → c ≡ cond b 1 0 → i32_of c ≡ flag (eqb c 1)
+    is_one true c is = rw is refl
+    is_one false c is = rw is refl
+simple_two_value s on (W.compare W.i64 W.ne) (one (W.change (W.extend_i32 W.unsigned)) a) (value (i64_of zero))
+      {x} {y} {v} kind first second last =
+    let (c, is_a, is_x) = widened_parts s on a first in
+    let is_y : y ≡ i64_of 0 = some-injective _ _ (sym second ∙ value_is s none (i64_of 0)) in
+    let (n, is_n, is_v) = compare_gives_i64 W.ne 0 x
+      (subst (λ (it : Value). gives (W.compare W.i64 W.ne) (it ∷ x ∷ []) ≡ some v) is_y last) in
+    let same : n ≡ c = ap bits_in (sym is_n ∙ is_x) in
+    by_test (is_flag a)
+      (λ flagged.
+        let (b, is_c) = flag_number s on a c flagged is_a in
+        rw flagged (is_a ∙ ap some (not_none b c is_c ∙ ap (λ (k : ℕ). flag (not (eqb k 0))) (sym same) ∙ sym is_v)))
+      λ other. rw other (two_value s on (W.compare W.i64 W.ne) (widened a) (value (i64_of 0)) kind first second last)
+  where
+    not_none : (b : Bool) (c : ℕ) → c ≡ cond b 1 0 → i32_of c ≡ flag (not (eqb c 0))
+    not_none true c is = rw is refl
+    not_none false c is = rw is refl
+simple_two_value s on i a b kind first second last = two_value s on i a b kind first second last
+
+-- Where an expression doesn't start with the value on the stack, that value doesn't matter.
+eval_alone : (s : State) (on on' : Option Value) (e : Expr) → has_top e ≡ false → eval s on e ≡ eval s on' e
+unfolding eval has_top
+eval_alone _ _ _ top never = absurd (cc only never)
+eval_alone _ _ _ (value _) _ = refl
+eval_alone _ _ _ (local _) _ = refl
+eval_alone s on on' (one _ a) alone = rw (eval_alone s on on' a alone) refl
+eval_alone s on on' (two _ a _) alone = rw (eval_alone s on on' a alone) refl
+eval_alone s on on' (chosen a _ _) alone = rw (eval_alone s on on' a alone) refl
+eval_alone _ _ _ (lost _ _) _ = refl
+
+simple_choice_value : (s : State) (on : Option Value) (a b test : Expr) {x y c v : Value}
+    → has_top b ≡ false → eval s on a ≡ some x → eval s none b ≡ some y → eval s none test ≡ some c
+    → gives W.select (c ∷ y ∷ x ∷ []) ≡ some v → eval s on (simple_choice a b test) ≡ some v
+unfolding compute
+simple_choice_value s on a b (one (W.eqz W.i32) test) {x} {y} {c} {v} alone first second third last =
+    let (_, u, is_u, more) = one_parts s none (W.eqz W.i32) test third in
+    let (n, is_n, is_c) = eqz32_gives u more in
+    by_test (has_top a)
+      (λ starts. rw starts (chosen_value s on a b (one (W.eqz W.i32) test) first second third last))
+      λ apart. rw apart
+        (chosen_value s on b a test (eval_alone s on none b alone ∙ second) (eval_alone s none on a apart ∙ first)
+          (is_u ∙ ap some is_n)
+          (turned (eqb n 0) ∙ subst (λ (it : Value). gives W.select (it ∷ y ∷ x ∷ []) ≡ some v) is_c last))
+  where
+    turned : (b : Bool) → some (cond b x y) ≡ some (cond (eqb (cond b 1 0) 0) y x)
+    turned true = refl
+    turned false = refl
+simple_choice_value s on a b test _ first second third last = chosen_value s on a b test first second third last
+
+-- The rules keep whether an expression starts with the value on the stack.
+negated_top : (a : Expr) → has_top (negated a) ≡ has_top a
+unfolding has_top
+negated_top (two (W.compare _ _) _ _) = refl
+negated_top (one (W.eqz W.i64) _) = refl
+negated_top (one (W.eqz W.i32) a) = by_test (is_flag a) (λ yes. rw yes refl) λ no. rw no refl
+negated_top _ = refl
+
+made_one_top : (i : Instr) (a : Expr) → has_top (made_one i a) ≡ has_top a
+unfolding has_top
+made_one_top _ (lost _ _) = refl
+made_one_top (W.change (W.to_float W.f64)) (value (i64_of _)) = refl
+made_one_top (W.eqz W.i32) a = negated_top a
+made_one_top (W.eqz W.i64) (one (W.change (W.extend_i32 W.unsigned)) a) = negated_top a
+made_one_top _ _ = refl
+
+simple_two_top : (i : Instr) (a b : Expr) → has_top (simple_two i a b) ≡ has_top a
+unfolding has_top
+simple_two_top (W.binary W.i64 op) (value (i64_of a)) (value (i64_of b)) = by_result (binary_bits op 64 a b)
+  where
+    by_result : (o : Option ℕ) → has_top (elim o [
+        | some c ↦ value (i64_of c)
+        | none ↦ two (W.binary W.i64 op) (value (i64_of a)) (value (i64_of b))
+      ]) ≡ false
+    by_result (some _) = refl
+    by_result none = refl
+simple_two_top (W.compare W.i64 W.eq) a (value (i64_of zero)) = made_one_top (W.eqz W.i64) a
+simple_two_top (W.binary W.i64 W.xor) (one (W.change (W.extend_i32 W.unsigned)) a) (value (i64_of (suc zero))) =
+    by_test (is_flag a) (λ yes. rw yes (negated_top a)) λ no. rw no refl
+simple_two_top (W.binary W.i64 W.and) (one (W.change (W.extend_i32 W.unsigned)) a) (value (i64_of m)) =
+    by_test (is_flag a && eqb (m % 2) 1) (λ yes. rw yes refl) λ no. rw no refl
+simple_two_top (W.compare W.i64 W.eq) (one (W.change (W.extend_i32 W.unsigned)) a) (value (i64_of (suc zero))) =
+    by_test (is_flag a) (λ yes. rw yes refl) λ no. rw no refl
+simple_two_top (W.compare W.i64 W.ne) (one (W.change (W.extend_i32 W.unsigned)) a) (value (i64_of zero)) =
+    by_test (is_flag a) (λ yes. rw yes refl) λ no. rw no refl
+simple_two_top _ _ _ = refl
+
+made_two_top : (i : Instr) (a b : Expr) → has_top (made_two i a b) ≡ has_top a
+unfolding has_top
+made_two_top _ (lost _ _) _ = refl
+made_two_top _ _ (lost _ _) = refl
+made_two_top i a b = simple_two_top i a b
+
+simple_choice_top : (a b test : Expr) → has_top b ≡ false → has_top (simple_choice a b test) ≡ has_top a
+unfolding has_top
+simple_choice_top a b (one (W.eqz W.i32) _) alone =
+    by_test (has_top a) (λ starts. rw starts starts) λ apart. rw apart alone
+simple_choice_top _ _ _ _ = refl
+
+made_choice_top : (a b test : Expr) → has_top b ≡ false → has_top (made_choice a b test) ≡ has_top a
+unfolding has_top
+made_choice_top (lost _ _) _ _ _ = refl
+made_choice_top _ (lost _ _) _ _ = refl
+made_choice_top _ _ (lost _ _) _ = refl
+made_choice_top a b test alone = simple_choice_top a b test alone
+
+-- ---- What the walk keeps
+
+-- An expression stands for a value if that is its value, or if it is lost.
+data Holds (s : State) (on : Option Value) : Expr → Value → Type 0 where
+  is_lost : {x : ℕ} {on_top : Bool} {v : Value} → Holds s on (lost x on_top) v
+  holds : {e : Expr} {v : Value} → eval s on e ≡ some v → Holds s on e v
+
+-- The expressions that wait stand between the stack of the walked code, `vs'`, and that of the code, `vs`.
+data Waits (s' : State) : List Expr → (vs vs' : Stack) → Type 0 where
+  none_waits : {vs : Stack} → Waits s' [] vs vs
+  on_stack : {e : Expr} {u v : Value} {vs : Stack} → has_top e ≡ true → Holds s' (some u) e v
+      → Waits s' (e ∷ []) (v ∷ vs) (u ∷ vs)
+  waits : {e : Expr} {es : List Expr} {v : Value} {vs vs' : Stack} → has_top e ≡ false → Holds s' none e v
+      → Waits s' es vs vs' → Waits s' (e ∷ es) (v ∷ vs) vs'
+
+-- The last value on the stack: what is on top of the walked code's stands for it, or it waits.
+data Last (s' : State) (es : List Expr) (v : Value) (vs vs' : Stack) : Type 0 where
+  from_stack : {u : Value} → vs' ≡ u ∷ vs → has_top (last_of es) ≡ true → before_last es ≡ []
+      → Holds s' (some u) (last_of es) v → Last s' es v vs vs'
+  from_waiting : has_top (last_of es) ≡ false → Holds s' none (last_of es) v → Waits s' (before_last es) vs vs'
+      → Last s' es v vs vs'
+
+last_is : {s' : State} {es : List Expr} {v : Value} {vs vs' : Stack} → Waits s' es (v ∷ vs) vs'
+    → Last s' es v vs vs'
+unfolding eval has_top
+last_is none_waits = from_stack refl refl refl (holds refl)
+last_is (on_stack starts it) = from_stack refl starts refl it
+last_is (waits apart it rest) = from_waiting apart it rest
+
+-- What is known of the locals that went, against the code's state.
+abbrev Knows : (s' s : State) → Known → Type 0
+Knows _ _ [] = Unit {0}
+Knows s' s ((x, e) ∷ rest) =
+    ((has_top e ≡ false) × (v : Value) × (get_elem? s.locals x ≡ some v) × Holds s' none e v) × Knows s' s rest
+
+held_is : {s' s : State} (now : Known) (x : ℕ) {v : Value} → Knows s' s now → get_elem? s.locals x ≡ some v
+    → (has_top (held now x) ≡ false) × Holds s' none (held now x) v
+unfolding held has_top
+held_is [] _ _ _ = (refl, is_lost)
+held_is {s'} {s} ((y, e) ∷ rest) x {v} ((apart, u, is_u, it), more) is =
+    by_test (eqb x y)
+      (λ same.
+        let here : x ≡ y = grind_qf only same in
+        let same_value : u ≡ v = some-injective _ _ (sym is_u ∙ ap (get_elem? s.locals) (sym here) ∙ is) in
+        rw same (apart, subst (Holds s' none e) same_value it))
+      λ other. rw other (held_is {s = s} rest x more is)
+
+forgotten_is : {s' s : State} (x : ℕ) (now : Known) → Knows s' s now → Knows s' s (forgotten x now)
+unfolding forgotten
+forgotten_is _ [] _ = tt
+forgotten_is {s = s} x ((y, _) ∷ rest) (first, more) =
+    let later = forgotten_is {s = s} x rest more in
+    by_test (eqb x y) (λ same. rw same later) λ other. rw other (first, later)
+
+mod _ (h : Host) (m : Module) (below : State → Stack → Instr → Outcome) where
+  -- Putting it out leaves its value, and it wasn't lost.
+  comes_out : (on : Option Value) (s' : State) (e : Expr) (v : Value) (vs : Stack) (rest : Code)
+      → Starts on e → Holds s' on e v → fine (pushed e rest) ≡ true
+      → (runs h m below s' (under on vs) (pushed e rest) ≡ runs h m below s' (v ∷ vs) rest) × (fine rest ≡ true)
+  unfolding pushed fine
+  comes_out _ _ _ _ _ _ _ is_lost never = absurd (cc only never)
+  comes_out on s' e v vs rest starts (holds is) good =
+      let (goes, keeps) = pushed_does h m below e on s' v vs rest starts is in (goes, sym keeps ∙ good)
+
+  all_come_out : {s' : State} {es : List Expr} {vs vs' : Stack} (rest : Code) → Waits s' es vs vs'
+      → fine (all_pushed es rest) ≡ true
+      → (runs h m below s' vs' (all_pushed es rest) ≡ runs h m below s' vs rest) × (fine rest ≡ true)
+  unfolding all_pushed
+  all_come_out _ none_waits good = (refl, good)
+  all_come_out {s'} rest (on_stack {e} {u} {v} {vs} starts it) good = comes_out (some u) s' e v vs rest starts it good
+  all_come_out {s'} rest (waits {e} {es} {v} {vs} {vs'} apart it more) good =
+      let (goes, good') = all_come_out (pushed e rest) more good in
+      let (goes', good'') = comes_out none s' e v vs rest tt it good' in
+      (goes ∙ goes', good'')
+
+-- ---- What is made of lost values
+
+abbrev is_lost_one : Expr → Bool
+is_lost_one (lost _ _) = true
+is_lost_one _ = false
+
+not_lost : (s : State) (on : Option Value) (e : Expr) {v : Value} → eval s on e ≡ some v → is_lost_one e ≡ false
+not_lost s on (lost x on_top) never = nothing_lost s on x on_top never
+not_lost _ _ _ _ = refl
+
+made_one_holds : (s : State) (on : Option Value) (i : Instr) (a : Expr) {v r : Value} → is_unary i ≡ true
+    → Holds s on a v → gives i (v ∷ []) ≡ some r → Holds s on (made_one i a) r
+made_one_holds _ _ _ _ _ is_lost _ = is_lost
+made_one_holds s on i a kind (holds is) last = holds (made_one_value s on i a kind is last)
+
+second_lost : (s : State) (on : Option Value) (i : Instr) (a : Expr) (x : ℕ) (on_top : Bool) (r : Value)
+    → Holds s on (made_two i a (lost x on_top)) r
+second_lost _ _ _ (lost _ _) _ _ _ = is_lost
+second_lost _ _ _ _ _ _ _ = is_lost
+
+made_two_is : (i : Instr) (a b : Expr) → is_lost_one a ≡ false → is_lost_one b ≡ false
+    → made_two i a b ≡ simple_two i a b
+made_two_is _ (lost _ _) _ never _ = absurd (cc only never)
+made_two_is _ _ (lost _ _) _ never = absurd (cc only never)
+made_two_is _ _ _ _ _ = refl
+
+made_two_holds : (s : State) (on : Option Value) (i : Instr) (a b : Expr) {x y r : Value} → is_binary i ≡ true
+    → Holds s on a x → Holds s none b y → gives i (y ∷ x ∷ []) ≡ some r → Holds s on (made_two i a b) r
+made_two_holds _ _ _ _ _ _ is_lost _ _ = is_lost
+made_two_holds s on i a _ {r = r} _ (holds _) (is_lost {x} {on_top}) _ = second_lost s on i a x on_top r
+made_two_holds s on i a b {r = r} kind (holds first) (holds second) last =
+    subst (λ (e : Expr). Holds s on e r) (sym (made_two_is i a b (not_lost s on a first) (not_lost s none b second)))
+      (holds (simple_two_value s on i a b kind first second last))
+
+choice_lost : (s : State) (on : Option Value) (a b : Expr) (x : ℕ) (on_top : Bool) (r : Value)
+    → Holds s on (made_choice a (lost x on_top) b) r
+choice_lost _ _ (lost _ _) _ _ _ _ = is_lost
+choice_lost _ _ _ _ _ _ _ = is_lost
+
+test_lost : (s : State) (on : Option Value) (a b : Expr) (x : ℕ) (on_top : Bool) (r : Value)
+    → Holds s on (made_choice a b (lost x on_top)) r
+test_lost _ _ (lost _ _) _ _ _ _ = is_lost
+test_lost _ _ _ (lost _ _) _ _ _ = is_lost
+test_lost _ _ _ _ _ _ _ = is_lost
+
+made_choice_is : (a b test : Expr) → is_lost_one a ≡ false → is_lost_one b ≡ false → is_lost_one test ≡ false
+    → made_choice a b test ≡ simple_choice a b test
+made_choice_is (lost _ _) _ _ never _ _ = absurd (cc only never)
+made_choice_is _ (lost _ _) _ _ never _ = absurd (cc only never)
+made_choice_is _ _ (lost _ _) _ _ never = absurd (cc only never)
+made_choice_is _ _ _ _ _ _ = refl
+
+made_choice_holds : (s : State) (on : Option Value) (a b test : Expr) {x y c r : Value} → has_top b ≡ false
+    → Holds s on a x → Holds s none b y → Holds s none test c → gives W.select (c ∷ y ∷ x ∷ []) ≡ some r
+    → Holds s on (made_choice a b test) r
+made_choice_holds _ _ _ _ _ _ is_lost _ _ _ = is_lost
+made_choice_holds s on a _ test {r = r} _ (holds _) (is_lost {x} {on_top}) _ _ = choice_lost s on a test x on_top r
+made_choice_holds s on a b _ {r = r} _ (holds _) (holds _) (is_lost {x} {on_top}) _ = test_lost s on a b x on_top r
+made_choice_holds s on a b test {r = r} alone (holds first) (holds second) (holds third) last =
+    subst (λ (e : Expr). Holds s on e r)
+      (sym (made_choice_is a b test (not_lost s on a first) (not_lost s none b second) (not_lost s none test third)))
+      (holds (simple_choice_value s on a b test alone first second third last))
+
+-- ---- The other instructions
+
+-- The walk has a step of its own for the rest.
+abbrev is_other : Instr → Bool
+is_other (W.const _) = false
+is_other (W.local_get _) = false
+is_other (W.local_set _) = false
+is_other (W.local_tee _) = false
+is_other W.drop = false
+is_other W.select = false
+is_other (W.block _ _) = false
+is_other (W.loop _ _) = false
+is_other (W.if _ _ _) = false
+is_other _ = true
+
+abbrev is_call : Instr → Bool
+is_call (W.call _) = true
+is_call (W.call_indirect _) = true
+is_call _ = false
+
+other_fine : (i : Instr) → is_other i ≡ true → (rest : Code) → fine (i ⨾ rest) ≡ true → fine rest ≡ true
+unfolding fine
+other_fine (W.const _) never _ _ = absurd (cc only never)
+other_fine (W.local_get _) never _ _ = absurd (cc only never)
+other_fine (W.local_set _) never _ _ = absurd (cc only never)
+other_fine (W.local_tee _) never _ _ = absurd (cc only never)
+other_fine W.drop never _ _ = absurd (cc only never)
+other_fine W.select never _ _ = absurd (cc only never)
+other_fine (W.block _ _) never _ _ = absurd (cc only never)
+other_fine (W.loop _ _) never _ _ = absurd (cc only never)
+other_fine (W.if _ _ _) never _ _ = absurd (cc only never)
+other_fine (W.frame _ _ _ _) _ _ never = absurd (cc only never)
+other_fine _ _ _ good = good
+
+-- ---- The two states
+
+abbrev with_local : State → ℕ → Value → State
+with_local s x v = record s { locals = set s.locals x v }
+
+either_reads : (a b : Bool) → (a ≡ true) ⊎ (b ≡ true) → (a || b) ≡ true
+either_reads true _ _ = refl
+either_reads false true _ = refl
+either_reads false false (inl never) = never
+either_reads false false (inr never) = never
+
+-- An expression's value depends on nothing but the locals that it reads.
+eval_same : (s₁ s₂ : State) (on : Option Value) (e : Expr)
+    → ((x : ℕ) → reads x e ≡ true → get_elem? s₁.locals x ≡ get_elem? s₂.locals x)
+    → eval s₁ on e ≡ eval s₂ on e
+unfolding eval reads
+eval_same _ _ _ top _ = refl
+eval_same _ _ _ (value _) _ = refl
+eval_same _ _ _ (local x) same = same x (grind_qf)
+eval_same s₁ s₂ on (one _ a) same = rw (eval_same s₁ s₂ on a same) refl
+eval_same s₁ s₂ on (two _ a b) same =
+    rw (eval_same s₁ s₂ on a (λ x it. same x (either_reads (reads x a) (reads x b) (inl it))),
+        eval_same s₁ s₂ none b (λ x it. same x (either_reads (reads x a) (reads x b) (inr it)))) refl
+eval_same s₁ s₂ on (chosen a b test) same =
+    rw (eval_same s₁ s₂ on a (λ x it. same x (either_reads (reads x a) (reads x b || reads x test) (inl it))),
+        eval_same s₁ s₂ none b (λ x it.
+          same x (either_reads (reads x a) (reads x b || reads x test)
+            (inr (either_reads (reads x b) (reads x test) (inl it))))),
+        eval_same s₁ s₂ none test (λ x it.
+          same x (either_reads (reads x a) (reads x b || reads x test)
+            (inr (either_reads (reads x b) (reads x test) (inr it)))))) refl
+eval_same _ _ _ (lost _ _) _ = refl
+
+holds_set : (s : State) (on : Option Value) (e : Expr) (v : Value) (x : ℕ) (u : Value) → reads x e ≡ false
+    → Holds s on e v → Holds (with_local s x u) on e v
+holds_set _ _ _ _ _ _ _ is_lost = is_lost
+holds_set s on e _ x u apart (holds is) =
+    holds (eval_same (with_local s x u) s on e
+        (λ y it. get_set_other s.locals x y u λ same. cc only (sym apart ∙ ap (λ z. reads z e) same ∙ it)) ∙ is)
+
+waits_set : (s : State) {es : List Expr} {vs vs' : Stack} (x : ℕ) (u : Value) → any_reads x es ≡ false
+    → Waits s es vs vs' → Waits (with_local s x u) es vs vs'
+unfolding any_reads
+waits_set _ _ _ _ none_waits = none_waits
+waits_set s x u apart (on_stack {e} {u = top_value} {v = v} starts it) =
+    on_stack starts (holds_set s (some top_value) e v x u (grind_qf only apart) it)
+waits_set s x u apart (waits {e} {v = v} alone it more) =
+    waits alone (holds_set s none e v x u (grind_qf only apart) it) (waits_set s x u (grind_qf only apart) more)
+
+-- What is known stays so where a local is set in both states, but for the expressions that read it.
+knows_set : (s' s : State) (x : ℕ) (u' u : Value) (now : Known) → Knows s' s now
+    → Knows (with_local s' x u') (with_local s x u) (known_after x now)
+unfolding known_after
+knows_set _ _ _ _ _ [] _ = tt
+knows_set s' s x u' u ((y, e) ∷ rest) ((alone, v, is, it), more) =
+    let later = knows_set s' s x u' u rest more in
+    by_test (eqb x y || reads x e) (λ gone. rw gone later)
+      λ stays.
+        rw stays
+          ((alone, v, get_set_other s.locals x y u (λ same. grind_qf only (stays, same)) ∙ is,
+              holds_set s' none e v x u' (grind_qf only stays) it),
+            later)
+
+-- And where it is set in the code's state only, but for what was known of it.
+knows_gone : (s' s : State) (x : ℕ) (u : Value) (now : Known) → Knows s' s now
+    → Knows s' (with_local s x u) (forgotten x now)
+unfolding forgotten
+knows_gone _ _ _ _ [] _ = tt
+knows_gone s' s x u ((y, e) ∷ rest) ((alone, v, is, it), more) =
+    let later = knows_gone s' s x u rest more in
+    by_test (eqb x y) (λ gone. rw gone later)
+      λ stays. rw stays
+        ((alone, v, get_set_other s.locals x y u (λ same. grind_qf only (stays, same)) ∙ is, it), later)
+
+mod _ (goes : ℕ → Bool) where
+  -- The two states share all but the locals that go.
+  record Same (s' s : State) : Type 0 where
+    store : s'.store ≡ s.store
+    count : length s'.locals ≡ length s.locals
+    stays : (x : ℕ) → goes x ≡ false → get_elem? s'.locals x ≡ get_elem? s.locals x
+
+  same_gone : {s' s : State} (x : ℕ) (u : Value) → goes x ≡ true → Same s' s → Same s' (with_local s x u)
+  same_gone {s = s} x u gone same = record {
+    store = same.store;
+    count = same.count ∙ sym (length-set s.locals x u);
+    stays = λ y stays.
+        same.stays y stays
+        ∙ sym (get_set_other s.locals x y u λ is. cc only (sym gone ∙ ap goes is ∙ stays));
+  }
+
+  same_set : {s' s : State} (x : ℕ) (u : Value) → x < length s.locals → Same s' s
+      → Same (with_local s' x u) (with_local s x u)
+  same_set {s'} {s} x u inside same = record {
+    store = same.store;
+    count = length-set s'.locals x u ∙ same.count ∙ sym (length-set s.locals x u);
+    stays = λ y stays.
+        by_test (eqb x y)
+          (λ is.
+            let here : x ≡ y = grind_qf only is in
+            subst (λ z. get_elem? (set s'.locals x u) z ≡ get_elem? (set s.locals x u) z) here
+              (get_set_same s'.locals x u (omega only (inside, same.count)) ∙ sym (get_set_same s.locals x u inside)))
+          λ other.
+            let apart : ¬ (x ≡ y) = λ is. grind_qf only (other, is) in
+            get_set_other s'.locals x y u apart ∙ same.stays y stays ∙ sym (get_set_other s.locals x y u apart);
+  }
+
+  -- The walked code's outcome does for the code's, which isn't stuck.
+  abbrev Meets : (o' o : Outcome) → Type 0
+  Meets _ stuck = Unit {0}
+  Meets o' (finished s vs) = (s' : State) × (o' ≡ finished s' vs) × Same s' s
+  Meets o' (branching depth s vs) = (s' : State) × (o' ≡ branching depth s' vs) × Same s' s
+  Meets o' (returning s vs) = (s' : State) × (o' ≡ returning s' vs) × Same s' s
+  Meets o' (trapping t) = o' ≡ trapping t
+  Meets o' (out_of_fuel t) = o' ≡ out_of_fuel t
+
+  meets_by : {o' p' o p : Outcome} → o' ≡ p' → o ≡ p → Meets p' p → Meets o' o
+  meets_by {o'} {p = p} is' is it =
+      subst (λ (x : Outcome). Meets o' x) (sym is) (subst (λ (x : Outcome). Meets x p) (sym is') it)
+
+  meets_stuck : {o' o : Outcome} → o ≡ stuck → Meets o' o
+  meets_stuck {o'} is = subst (λ (x : Outcome). Meets o' x) (sym is) tt
+
+  mod _ (h : Host) (m : Module) (below : State → Stack → Instr → Outcome) where
+    abbrev does : State → Stack → Code → Outcome
+    does = runs h m below
+
+    -- The rest of the walked code does for the rest of the code.
+    abbrev Right : Next → Code → Type 0
+    Right next code =
+        (es : List Expr) (now : Known) → fine (next es now) ≡ true
+        → (s' s : State) (vs vs' : Stack) → Same s' s → Waits s' es vs vs' → Knows s' s now
+        → Meets (does s' vs' (next es now)) (does s vs code)
+
+    -- ---- Setting a local
+
+    set_does : (s : State) (v : Value) (vs : Stack) (x : ℕ) (rest : Code) → ltb x (length s.locals) ≡ true
+        → does s (v ∷ vs) (W.local_set x ⨾ rest) ≡ does (with_local s x v) vs rest
+    unfolding go act compute
+    set_does _ _ _ _ _ inside = rw inside refl
+
+    set_stuck : (s : State) (v : Value) (vs : Stack) (x : ℕ) (rest : Code) → ltb x (length s.locals) ≡ false
+        → does s (v ∷ vs) (W.local_set x ⨾ rest) ≡ stuck
+    unfolding go act compute
+    set_stuck _ _ _ _ _ outside = rw outside refl
+
+    set_empty : (s : State) (x : ℕ) (rest : Code) → does s [] (W.local_set x ⨾ rest) ≡ stuck
+    unfolding go act compute
+    set_empty _ _ _ = refl
+
+    drop_does : (s : State) (v : Value) (vs : Stack) (rest : Code) → does s (v ∷ vs) (W.drop ⨾ rest) ≡ does s vs rest
+    unfolding go act compute
+    drop_does _ _ _ _ = refl
+
+    drop_fine : (rest : Code) → fine (W.drop ⨾ rest) ≡ fine rest
+    unfolding fine
+    drop_fine _ = refl
+
+    set_fine : (x : ℕ) (rest : Code) → fine (W.local_set x ⨾ rest) ≡ fine rest
+    unfolding fine
+    set_fine _ _ = refl
+
+    set_right : (x : ℕ) (next : Next) (rest : Code) → Right next rest
+        → Right (λ es now. set_to goes x es now next) (W.local_set x ⨾ rest)
+    set_right x _ rest _ _ _ _ _ s [] _ _ _ _ = meets_stuck (set_empty s x rest)
+    set_right x next rest right es now good s' s (v ∷ vs) vs' same waiting knows =
+        by_test (ltb x (length s.locals))
+          (λ inside.
+            meets_by refl (set_does s v vs x rest inside)
+              (by_test (goes x) (λ gone. going gone (grind_qf only inside) (last_is waiting))
+                λ stays. by_test (any_reads x (before_last es)) (staying_read stays (grind_qf only inside))
+                  λ apart. staying stays (grind_qf only inside) apart (last_is waiting)))
+          λ outside. meets_stuck (set_stuck s v vs x rest outside)
+      where
+        after : State
+        after = with_local s x v
+        k : Known
+        k = known_after x now
+        going : goes x ≡ true → x < length s.locals → Last s' es v vs vs'
+            → Meets (does s' vs' (set_to goes x es now next)) (does after vs rest)
+        going gone inside (from_stack {u} above starts _ _) =
+            let code : set_to goes x es now next ≡ W.drop ⨾ next [] (forgotten x now) = rw (gone, starts) refl in
+            meets_by (ap₂ (does s') above code ∙ drop_does s' u vs _) refl
+              (right [] (forgotten x now) (sym (drop_fine _) ∙ sym (ap fine code) ∙ good) s' after vs vs
+                (same_gone x v gone same) none_waits (knows_gone s' s x v now knows))
+        going gone inside (from_waiting apart it more) =
+            let code : set_to goes x es now next ≡ next (before_last es) ((x, last_of es) ∷ forgotten x now) =
+              rw (gone, apart) refl in
+            meets_by (ap (does s' vs') code) refl
+              (right (before_last es) ((x, last_of es) ∷ forgotten x now) (sym (ap fine code) ∙ good) s' after vs vs'
+                (same_gone x v gone same) more
+                ((apart, v, get_set_same s.locals x v inside, it), knows_gone s' s x v now knows))
+        inside' : x < length s.locals → ltb x (length s'.locals) ≡ true
+        inside' inside = grind_qf only (inside, same.count)
+        staying_read : goes x ≡ false → x < length s.locals → any_reads x (before_last es) ≡ true
+            → Meets (does s' vs' (set_to goes x es now next)) (does after vs rest)
+        staying_read stays inside read =
+            let code : set_to goes x es now next ≡ all_pushed es (W.local_set x ⨾ next [] k) = rw (stays, read) refl in
+            let (out, good') = all_come_out h m below (W.local_set x ⨾ next [] k) waiting (sym (ap fine code) ∙ good) in
+            meets_by (ap (does s' vs') code ∙ out ∙ set_does s' v vs x _ (inside' inside)) refl
+              (right [] k (sym (set_fine x _) ∙ good') (with_local s' x v) after vs vs (same_set x v inside same)
+                none_waits (knows_set s' s x v v now knows))
+        staying : goes x ≡ false → x < length s.locals → any_reads x (before_last es) ≡ false → Last s' es v vs vs'
+            → Meets (does s' vs' (set_to goes x es now next)) (does after vs rest)
+        staying stays inside apart (from_stack {u} above starts before it) =
+            let code : set_to goes x es now next
+                ≡ pushed (last_of es) (W.local_set x ⨾ next (before_last es) k) = rw (stays, apart) refl in
+            let (out, good') =
+              comes_out h m below (some u) s' (last_of es) v vs (W.local_set x ⨾ next (before_last es) k) starts it
+                (sym (ap fine code) ∙ good) in
+            meets_by (ap₂ (does s') above code ∙ out ∙ set_does s' v vs x _ (inside' inside)) refl
+              (right (before_last es) k (sym (set_fine x _) ∙ good') (with_local s' x v) after vs vs
+                (same_set x v inside same)
+                (subst (λ (rest : List Expr). Waits (with_local s' x v) rest vs vs) (sym before) none_waits)
+                (knows_set s' s x v v now knows))
+        staying stays inside apart (from_waiting alone it more) =
+            let code : set_to goes x es now next
+                ≡ pushed (last_of es) (W.local_set x ⨾ next (before_last es) k) = rw (stays, apart) refl in
+            let (out, good') =
+              comes_out h m below none s' (last_of es) v vs' (W.local_set x ⨾ next (before_last es) k) tt it
+                (sym (ap fine code) ∙ good) in
+            meets_by (ap (does s' vs') code ∙ out ∙ set_does s' v vs' x _ (inside' inside)) refl
+              (right (before_last es) k (sym (set_fine x _) ∙ good') (with_local s' x v) after vs vs'
+                (same_set x v inside same) (waits_set s' x v apart more) (knows_set s' s x v v now knows))
+
+    -- ---- Reading a local, and what only moves expressions
+
+    value_waits : {s' : State} {es : List Expr} {vs vs' : Stack} (v : Value) → Waits s' es vs vs'
+        → Waits s' (value v ∷ es) (v ∷ vs) vs'
+    unfolding has_top eval
+    value_waits _ waiting = waits refl (holds refl) waiting
+
+    local_waits : {s' : State} {es : List Expr} {vs vs' : Stack} (x : ℕ) {v : Value} → get_elem? s'.locals x ≡ some v
+        → Waits s' es vs vs' → Waits s' (local x ∷ es) (v ∷ vs) vs'
+    unfolding has_top eval
+    local_waits _ is waiting = waits refl (holds is) waiting
+
+    const_does : (s : State) (v : Value) (vs : Stack) (rest : Code) → does s vs (W.const v ⨾ rest) ≡ does s (v ∷ vs) rest
+    unfolding go act compute
+    const_does _ _ _ _ = refl
+
+    const_right : (v : Value) (next : Next) (rest : Code) → Right next rest
+        → Right (λ es now. next (value v ∷ es) now) (W.const v ⨾ rest)
+    const_right v _ rest right es now good s' s vs vs' same waiting knows =
+        meets_by refl (const_does s v vs rest)
+          (right (value v ∷ es) now good s' s (v ∷ vs) vs' same (value_waits v waiting) knows)
+
+    get_does : (s : State) (x : ℕ) {v : Value} (vs : Stack) (rest : Code) → get_elem? s.locals x ≡ some v
+        → does s vs (W.local_get x ⨾ rest) ≡ does s (v ∷ vs) rest
+    unfolding go act compute
+    get_does _ _ _ _ is = rw is refl
+
+    get_stuck : (s : State) (x : ℕ) (vs : Stack) (rest : Code) → get_elem? s.locals x ≡ none
+        → does s vs (W.local_get x ⨾ rest) ≡ stuck
+    unfolding go act compute
+    get_stuck _ _ _ _ is = rw is refl
+
+    get_right : (x : ℕ) (next : Next) (rest : Code) → Right next rest
+        → Right (λ es now. get_from goes x es now next) (W.local_get x ⨾ rest)
+    get_right x next rest right es now good s' s vs vs' same waiting knows = by_local (get_elem? s.locals x) refl
+      where
+        by_local : (o : Option Value) → get_elem? s.locals x ≡ o
+            → Meets (does s' vs' (get_from goes x es now next)) (does s vs (W.local_get x ⨾ rest))
+        by_local none missing = meets_stuck (get_stuck s x vs rest missing)
+        by_local (some v) is =
+            meets_by refl (get_does s x vs rest is)
+              (by_test (goes x)
+                (λ gone.
+                  let code : get_from goes x es now next ≡ next (held now x ∷ es) (forgotten x now) = rw gone refl in
+                  let (apart, it) = held_is {s' = s'} {s = s} now x knows is in
+                  meets_by (ap (does s' vs') code) refl
+                    (right (held now x ∷ es) (forgotten x now) (sym (ap fine code) ∙ good) s' s (v ∷ vs) vs' same
+                      (waits apart it waiting) (forgotten_is {s' = s'} {s = s} x now knows)))
+                λ stays.
+                  let code : get_from goes x es now next ≡ next (local x ∷ es) now = rw stays refl in
+                  meets_by (ap (does s' vs') code) refl
+                    (right (local x ∷ es) now (sym (ap fine code) ∙ good) s' s (v ∷ vs) vs' same
+                      (local_waits x (same.stays x stays ∙ is) waiting) knows))
+
+    drop_empty : (s : State) (rest : Code) → does s [] (W.drop ⨾ rest) ≡ stuck
+    unfolding go act compute
+    drop_empty _ _ = refl
+
+    drop_right : (next : Next) (rest : Code) → Right next rest
+        → Right (λ es now. drop_from es now next) (W.drop ⨾ rest)
+    drop_right _ rest _ _ _ _ _ s [] _ _ _ _ = meets_stuck (drop_empty s rest)
+    drop_right next rest right es now good s' s (v ∷ vs) vs' same waiting knows =
+        meets_by refl (drop_does s v vs rest) (by_last (last_is waiting))
+      where
+        by_last : Last s' es v vs vs' → Meets (does s' vs' (drop_from es now next)) (does s vs rest)
+        by_last (from_stack {u} above starts _ _) =
+            let code : drop_from es now next ≡ W.drop ⨾ next [] now = rw starts refl in
+            meets_by (ap₂ (does s') above code ∙ drop_does s' u vs _) refl
+              (right [] now (sym (drop_fine _) ∙ sym (ap fine code) ∙ good) s' s vs vs same none_waits knows)
+        by_last (from_waiting apart _ more) =
+            let code : drop_from es now next ≡ next (before_last es) now = rw apart refl in
+            meets_by (ap (does s' vs') code) refl
+              (right (before_last es) now (sym (ap fine code) ∙ good) s' s vs vs' same more knows)
+
+    -- A local that is set and read at once, as a `tee` does.
+    tee_right : (x : ℕ) (next : Next) (rest : Code) → Right next rest
+        → Right (λ es now. tee_to goes x es now next) (W.local_set x ⨾ W.local_get x ⨾ rest)
+    tee_right x _ rest _ _ _ _ _ s [] _ _ _ _ = meets_stuck (set_empty s x (W.local_get x ⨾ rest))
+    tee_right x next rest right es now good s' s (v ∷ vs) vs' same waiting knows =
+        by_test (goes x)
+          (λ gone. by_test (ltb x (length s.locals))
+            (λ inside.
+              let within : x < length s.locals = grind_qf only inside in
+              let code : tee_to goes x es now next ≡ next es (forgotten x now) = rw gone refl in
+              meets_by (ap (does s' vs') code)
+                (set_does s v vs x (W.local_get x ⨾ rest) inside
+                  ∙ get_does (with_local s x v) x vs rest (get_set_same s.locals x v within))
+                (right es (forgotten x now) (sym (ap fine code) ∙ good) s' (with_local s x v) (v ∷ vs) vs'
+                  (same_gone x v gone same) waiting (knows_gone s' s x v now knows)))
+            λ outside. meets_stuck (set_stuck s v vs x (W.local_get x ⨾ rest) outside))
+          λ stays.
+            let code : tee_to goes x es now next ≡ set_to goes x es now (λ es' now'. next (local x ∷ es') now') =
+              rw stays refl in
+            meets_by (ap (does s' vs') code) refl
+              (set_right x (λ es' now'. next (local x ∷ es') now') (W.local_get x ⨾ rest) (read_next stays) es now
+                (sym (ap fine code) ∙ good) s' s (v ∷ vs) vs' same waiting knows)
+      where
+        read_next : goes x ≡ false → Right (λ es' now'. next (local x ∷ es') now') (W.local_get x ⨾ rest)
+        read_next stays es now good s' s vs vs' same waiting knows =
+            let code : get_from goes x es now next ≡ next (local x ∷ es) now = rw stays refl in
+            meets_by (sym (ap (does s' vs') code)) refl
+              (get_right x next rest right es now (ap fine code ∙ good) s' s vs vs' same waiting knows)
+
+    tee_does : (s : State) (vs : Stack) (x : ℕ) (rest : Code)
+        → does s vs (W.local_tee x ⨾ rest) ≡ does s vs (W.local_set x ⨾ W.local_get x ⨾ rest)
+    unfolding go act compute
+    tee_does _ [] _ _ = refl
+    tee_does s (v ∷ vs) x rest =
+        by_test (ltb x (length s.locals))
+          (λ inside. rw (inside, get_set_same s.locals x v (grind_qf only inside)) refl)
+          λ outside. rw outside refl
+
+    -- ---- A choice
+
+    goes_nowhere : {s : State} {vs : Stack} {i : Instr} (rest : Code) {o : Option Value} {vs' : Stack}
+        → act h m below s vs i ≡ given o s vs' → o ≡ none → does s vs (i ⨾ rest) ≡ stuck
+    unfolding go
+    goes_nowhere _ is never = rw (is, never) refl
+
+    select_fine : (rest : Code) → fine (W.select ⨾ rest) ≡ fine rest
+    unfolding fine
+    select_fine _ = refl
+
+    select_short : (s : State) (rest : Code) → does s [] (W.select ⨾ rest) ≡ stuck
+    unfolding go act compute
+    select_short _ _ = refl
+
+    select_short₁ : (s : State) (c : Value) (rest : Code) → does s (c ∷ []) (W.select ⨾ rest) ≡ stuck
+    unfolding go act compute
+    select_short₁ _ (i32_of _) _ = refl
+    select_short₁ _ (i64_of _) _ = refl
+    select_short₁ _ (W.float_of _ _) _ = refl
+
+    select_short₂ : (s : State) (c y : Value) (rest : Code) → does s (c ∷ y ∷ []) (W.select ⨾ rest) ≡ stuck
+    unfolding go act compute
+    select_short₂ _ (i32_of _) _ _ = refl
+    select_short₂ _ (i64_of _) _ _ = refl
+    select_short₂ _ (W.float_of _ _) _ _ = refl
+
+    choose_right : (next : Next) (rest : Code) → Right next rest
+        → Right (λ es now. choose_from es now next) (W.select ⨾ rest)
+    choose_right _ rest _ _ _ _ _ s [] _ _ _ _ = meets_stuck (select_short s rest)
+    choose_right _ rest _ _ _ _ _ s (c ∷ []) _ _ _ _ = meets_stuck (select_short₁ s c rest)
+    choose_right _ rest _ _ _ _ _ s (c ∷ y ∷ []) _ _ _ _ = meets_stuck (select_short₂ s c y rest)
+    choose_right next rest right es now good s' s (c ∷ y ∷ x ∷ vs) vs' same waiting knows =
+        by_result (gives W.select (c ∷ y ∷ x ∷ [])) refl
+      where
+        after : Code
+        after = W.select ⨾ next [] now
+        by_result : (o : Option Value) → gives W.select (c ∷ y ∷ x ∷ []) ≡ o
+            → Meets (does s' vs' (choose_from es now next)) (does s (c ∷ y ∷ x ∷ vs) (W.select ⨾ rest))
+        by_result none never =
+            meets_stuck (goes_nowhere rest (select_acts h m below s c y x vs) never)
+        by_result (some r) is =
+            meets_by refl (goes_on h m below rest (select_acts h m below s c y x vs) is) (by_test_last (last_is waiting))
+          where
+            all_here : fine (next [] now) ≡ true → Meets (does s' (c ∷ y ∷ x ∷ vs) after) (does s (r ∷ vs) rest)
+            all_here good' =
+                meets_by (goes_on h m below (next [] now) (select_acts h m below s' c y x vs) is) refl
+                  (right [] now good' s' s (r ∷ vs) (r ∷ vs) same none_waits knows)
+            by_first : has_top (last_of es) ≡ false → Holds s' none (last_of es) c
+                → has_top (last_of (before_last es)) ≡ false → Holds s' none (last_of (before_last es)) y
+                → Last s' (before_last (before_last es)) x vs vs'
+                → Meets (does s' vs' (choose_from es now next)) (does s (r ∷ vs) rest)
+            by_first apart it apart' it' (from_stack {u} above starts before first) =
+                let test = last_of es in
+                let b = last_of (before_last es) in
+                let more = before_last (before_last es) in
+                let e = made_choice (last_of more) b test in
+                let code : choose_from es now next ≡ next (e ∷ before_last more) now = rw (apart, apart') refl in
+                let held_up : Waits s' (e ∷ []) (r ∷ vs) (u ∷ vs) =
+                  on_stack (made_choice_top (last_of more) b test apart' ∙ starts)
+                    (made_choice_holds s' (some u) (last_of more) b test apart' first it' it is) in
+                meets_by (ap₂ (does s') above code) refl
+                  (right (e ∷ before_last more) now (sym (ap fine code) ∙ good) s' s (r ∷ vs) (u ∷ vs) same
+                    (subst (λ (l : List Expr). Waits s' (e ∷ l) (r ∷ vs) (u ∷ vs)) (sym before) held_up) knows)
+            by_first apart it apart' it' (from_waiting apart'' first rest_waits) =
+                let test = last_of es in
+                let b = last_of (before_last es) in
+                let more = before_last (before_last es) in
+                let e = made_choice (last_of more) b test in
+                let code : choose_from es now next ≡ next (e ∷ before_last more) now = rw (apart, apart') refl in
+                meets_by (ap (does s' vs') code) refl
+                  (right (e ∷ before_last more) now (sym (ap fine code) ∙ good) s' s (r ∷ vs) vs' same
+                    (waits (made_choice_top (last_of more) b test apart' ∙ apart'')
+                      (made_choice_holds s' none (last_of more) b test apart' first it' it is) rest_waits) knows)
+            by_second : has_top (last_of es) ≡ false → Holds s' none (last_of es) c
+                → Last s' (before_last es) y (x ∷ vs) vs'
+                → Meets (does s' vs' (choose_from es now next)) (does s (r ∷ vs) rest)
+            by_second apart it (from_stack {u} above starts _ it') =
+                let test = last_of es in
+                let b = last_of (before_last es) in
+                let code : choose_from es now next ≡ pushed b (pushed test after) = rw (apart, starts) refl in
+                let (out, good') =
+                  comes_out h m below (some u) s' b y (x ∷ vs) (pushed test after) starts it' (sym (ap fine code) ∙ good) in
+                let (out', good'') = comes_out h m below none s' test c (y ∷ x ∷ vs) after tt it good' in
+                meets_by (ap₂ (does s') above code ∙ out ∙ out') refl (all_here (sym (select_fine _) ∙ good''))
+            by_second apart it (from_waiting apart' it' more) = by_first apart it apart' it' (last_is more)
+            by_test_last : Last s' es c (y ∷ x ∷ vs) vs'
+                → Meets (does s' vs' (choose_from es now next)) (does s (r ∷ vs) rest)
+            by_test_last (from_stack {u} above starts _ it) =
+                let code : choose_from es now next ≡ pushed (last_of es) after = rw starts refl in
+                let (out, good') =
+                  comes_out h m below (some u) s' (last_of es) c (y ∷ x ∷ vs) after starts it (sym (ap fine code) ∙ good) in
+                meets_by (ap₂ (does s') above code ∙ out) refl (all_here (sym (select_fine _) ∙ good'))
+            by_test_last (from_waiting apart it more) = by_second apart it (last_is more)
+
+    -- ---- Any other instruction
+
+    -- One that looks at no local does the same in both states, and keeps their locals.
+    abbrev Acts : (s' s : State) (o' o : Outcome) → Type 0
+    Acts _ _ _ stuck = Unit {0}
+    Acts s' s o' (finished s₁ vs) =
+        (s₁' : State) × (o' ≡ finished s₁' vs) × (s₁'.store ≡ s₁.store) × (s₁'.locals ≡ s'.locals)
+        × (s₁.locals ≡ s.locals)
+    Acts _ _ o' (branching depth s₁ vs) = Meets o' (branching depth s₁ vs)
+    Acts _ _ o' (returning s₁ vs) = Meets o' (returning s₁ vs)
+    Acts _ _ o' (trapping t) = o' ≡ trapping t
+    Acts _ _ o' (out_of_fuel t) = o' ≡ out_of_fuel t
+
+    same_kept : {s' s s₁' s₁ : State} → s₁'.store ≡ s₁.store → s₁'.locals ≡ s'.locals → s₁.locals ≡ s.locals
+        → Same s' s → Same s₁' s₁
+    same_kept store' locals' locals same = record {
+      store = store';
+      count = ap length locals' ∙ same.count ∙ sym (ap length locals);
+      stays = λ x stays.
+          ap (λ (l : List Value). get_elem? l x) locals' ∙ same.stays x stays
+          ∙ sym (ap (λ (l : List Value). get_elem? l x) locals);
+    }
+
+    holds_kept : (s' s₁' : State) (e : Expr) (v : Value) → s₁'.locals ≡ s'.locals → Holds s' none e v
+        → Holds s₁' none e v
+    holds_kept _ _ _ _ _ is_lost = is_lost
+    holds_kept s' s₁' e _ locals' (holds is) =
+        holds (eval_same s₁' s' none e (λ y _. ap (λ (l : List Value). get_elem? l y) locals') ∙ is)
+
+    knows_kept : (s' s s₁' s₁ : State) → s₁'.locals ≡ s'.locals → s₁.locals ≡ s.locals → (now : Known)
+        → Knows s' s now → Knows s₁' s₁ now
+    knows_kept _ _ _ _ _ _ [] _ = tt
+    knows_kept s' s s₁' s₁ locals' locals ((x, e) ∷ rest) ((alone, v, is, it), more) =
+        ((alone, v, ap (λ (l : List Value). get_elem? l x) locals ∙ is, holds_kept s' s₁' e v locals' it),
+          knows_kept s' s s₁' s₁ locals' locals rest more)
+
+    finishes : (s' s : State) {vs' vs : Stack} → vs' ≡ vs → s'.store ≡ s.store
+        → Acts s' s (finished s' vs') (finished s vs)
+    finishes s' _ is store' = (s', ap (finished s') is, store', refl, refl)
+
+    either_acts : (s' s : State) {b' b : Bool} {yes' yes no' no : Outcome} → b' ≡ b → Acts s' s yes' yes
+        → Acts s' s no' no → Acts s' s (cond b' yes' no') (cond b yes no)
+    either_acts s' s {b'} {b} {yes'} {yes} {no'} {no} same first second =
+        subst (λ (c : Bool). Acts s' s (cond c yes' no') (cond b yes no)) (sym same) (by_bool b)
+      where
+        by_bool : (c : Bool) → Acts s' s (cond c yes' no') (cond c yes no)
+        by_bool true = first
+        by_bool false = second
+
+    -- A change of the memory.
+    memory_changes : (s' s : State) {vs' vs : Stack} (change : Store → Memory) → vs' ≡ vs → s'.store ≡ s.store
+        → Acts s' s (finished (with_memory s' (change s'.store)) vs') (finished (with_memory s (change s.store)) vs)
+    memory_changes s' _ change is store' =
+        (with_memory s' (change s'.store), ap (finished (with_memory s' (change s'.store))) is,
+          ap (λ (t : Store). record t { memory = change t }) store', refl, refl)
+
+    mod _ (calls : (i : Instr) → is_call i ≡ true → (s' s : State) (vs : Stack) → s'.store ≡ s.store
+            → Acts s' s (below s' vs i) (below s vs i)) where
+      acts_same : (i : Instr) → is_other i ≡ true → is_unary i ≡ false → is_binary i ≡ false
+          → (s' s : State) (vs : Stack) → Same s' s → Acts s' s (act h m below s' vs i) (act h m below s vs i)
+      unfolding act compute
+      acts_same (W.const _) never _ _ _ _ _ _ = absurd (cc only never)
+      acts_same (W.local_get _) never _ _ _ _ _ _ = absurd (cc only never)
+      acts_same (W.local_set _) never _ _ _ _ _ _ = absurd (cc only never)
+      acts_same (W.local_tee _) never _ _ _ _ _ _ = absurd (cc only never)
+      acts_same W.drop never _ _ _ _ _ _ = absurd (cc only never)
+      acts_same W.select never _ _ _ _ _ _ = absurd (cc only never)
+      acts_same (W.block _ _) never _ _ _ _ _ _ = absurd (cc only never)
+      acts_same (W.loop _ _) never _ _ _ _ _ _ = absurd (cc only never)
+      acts_same (W.if _ _ _) never _ _ _ _ _ _ = absurd (cc only never)
+      acts_same (W.unary _ _) _ never _ _ _ _ _ = absurd (cc only never)
+      acts_same (W.eqz _) _ never _ _ _ _ _ = absurd (cc only never)
+      acts_same (W.float_unary _ _) _ never _ _ _ _ _ = absurd (cc only never)
+      acts_same (W.compare _ _) _ _ never _ _ _ _ = absurd (cc only never)
+      acts_same (W.float_binary _ _) _ _ never _ _ _ _ = absurd (cc only never)
+      acts_same (W.float_compare _ _) _ _ never _ _ _ _ = absurd (cc only never)
+      acts_same W.unreachable _ _ _ s' s _ same = ap trapping same.store
+      acts_same W.nop _ _ _ s' s _ same = finishes s' s refl same.store
+      acts_same W.return _ _ _ s' _ _ same = (s', refl, same)
+      acts_same (W.br _) _ _ _ s' _ _ same = (s', refl, same)
+      acts_same (W.br_if depth) _ _ _ s' s (i32_of c ∷ vs) same = either (eqb c 0)
+        where
+          either : (b : Bool)
+              → Acts s' s (cond b (finished s' vs) (branching depth s' vs)) (cond b (finished s vs) (branching depth s vs))
+          either true = finishes s' s refl same.store
+          either false = (s', refl, same)
+      acts_same (W.br_table _ _) _ _ _ s' _ (i32_of _ ∷ _) same = (s', refl, same)
+      acts_same (W.binary ty op) _ _ _ s' s (w ∷ v ∷ vs) same = by_bits (bits_of ty w) (bits_of ty v)
+        where
+          by_result : (o : Option ℕ)
+              → Acts s' s (elim o [ some c ↦ finished s' (number ty c ∷ vs) | none ↦ trapping s'.store ])
+                  (elim o [ some c ↦ finished s (number ty c ∷ vs) | none ↦ trapping s.store ])
+          by_result (some _) = finishes s' s refl same.store
+          by_result none = ap trapping same.store
+          by_bits : (o p : Option ℕ)
+              → Acts s' s
+                  (elim o [
+                    | some b ↦ elim p [
+                      | some a ↦ elim (binary_bits op (width ty) a b) [
+                        | some c ↦ finished s' (number ty c ∷ vs)
+                        | none ↦ trapping s'.store
+                      ]
+                      | none ↦ stuck
+                    ]
+                    | none ↦ stuck
+                  ])
+                  (elim o [
+                    | some b ↦ elim p [
+                      | some a ↦ elim (binary_bits op (width ty) a b) [
+                        | some c ↦ finished s (number ty c ∷ vs)
+                        | none ↦ trapping s.store
+                      ]
+                      | none ↦ stuck
+                    ]
+                    | none ↦ stuck
+                  ])
+          by_bits (some b) (some a) = by_result (binary_bits op (width ty) a b)
+          by_bits (some _) none = tt
+          by_bits none _ = tt
+      acts_same (W.change c) _ _ _ s' s (v ∷ vs) same = by_change (changed c v)
+        where
+          by_change : (x : Changed) → Acts s' s (finish_change s' vs x) (finish_change s vs x)
+          by_change (is_int _ (some _)) = finishes s' s refl same.store
+          by_change (is_int _ none) = ap trapping same.store
+          by_change (is_float _ _ _) = finishes s' s refl same.store
+          by_change (is_value _) = finishes s' s refl same.store
+          by_change ill_typed = tt
+      acts_same (W.global_get x) _ _ _ s' s vs same =
+          subst (λ (o : Option Value).
+              Acts s' s (elim o [ some v ↦ finished s' (v ∷ vs) | none ↦ stuck ])
+                (elim (get_elem? s.store.globals x) [ some v ↦ finished s (v ∷ vs) | none ↦ stuck ]))
+            (sym (ap (λ (t : Store). get_elem? t.globals x) same.store)) (by_value (get_elem? s.store.globals x))
+        where
+          by_value : (o : Option Value)
+              → Acts s' s (elim o [ some v ↦ finished s' (v ∷ vs) | none ↦ stuck ])
+                  (elim o [ some v ↦ finished s (v ∷ vs) | none ↦ stuck ])
+          by_value (some _) = finishes s' s refl same.store
+          by_value none = tt
+      acts_same (W.global_set x) _ _ _ s' s (v ∷ vs) same =
+          either_acts s' s (ap (λ (t : Store). ltb x (length t.globals)) same.store)
+            (record s' { store.globals = set s'.store.globals x v }, refl,
+              ap (λ (t : Store). record t { globals = set t.globals x v }) same.store, refl, refl)
+            tt
+      acts_same (W.load ty w sign offset) _ _ _ s' s (i32_of address ∷ vs) same =
+          either_acts s' s (ap (λ (t : Store). is_inside t.memory (address + offset) (size_of w)) same.store)
+            (finishes s' s (ap (λ (t : Store).
+                number ty (extend sign (width_bits w) (width ty) (read_number t.memory.bytes (address + offset) (size_of w)))
+                ∷ vs) same.store) same.store)
+            (ap trapping same.store)
+      acts_same (W.store ty w offset) _ _ _ s' s (v ∷ i32_of address ∷ vs) same = by_bits (bits_of ty v)
+        where
+          written : ℕ → Store → Memory
+          written a t = record t.memory { bytes = write_number t.memory.bytes (address + offset) (size_of w) a }
+          by_bits : (o : Option ℕ)
+              → Acts s' s
+                  (elim o [
+                    | some a ↦ cond (is_inside s'.store.memory (address + offset) (size_of w))
+                        (finished (with_memory s' (written a s'.store)) vs) (trapping s'.store)
+                    | none ↦ stuck
+                  ])
+                  (elim o [
+                    | some a ↦ cond (is_inside s.store.memory (address + offset) (size_of w))
+                        (finished (with_memory s (written a s.store)) vs) (trapping s.store)
+                    | none ↦ stuck
+                  ])
+          by_bits (some a) =
+              either_acts s' s (ap (λ (t : Store). is_inside t.memory (address + offset) (size_of w)) same.store)
+                (memory_changes s' s (written a) refl same.store) (ap trapping same.store)
+          by_bits none = tt
+      acts_same (W.load_float ty offset) _ _ _ s' s (i32_of address ∷ vs) same =
+          either_acts s' s (ap (λ (t : Store). is_inside t.memory (address + offset) (float_width ty / 8)) same.store)
+            (finishes s' s (ap (λ (t : Store).
+                W.float_of ty (read_number t.memory.bytes (address + offset) (float_width ty / 8)) ∷ vs) same.store)
+              same.store)
+            (ap trapping same.store)
+      acts_same (W.store_float ty offset) _ _ _ s' s (v ∷ i32_of address ∷ vs) same = by_bits (float_bits ty v)
+        where
+          written : ℕ → Store → Memory
+          written a t = record t.memory { bytes = write_number t.memory.bytes (address + offset) (float_width ty / 8) a }
+          by_bits : (o : Option ℕ)
+              → Acts s' s
+                  (elim o [
+                    | some a ↦ cond (is_inside s'.store.memory (address + offset) (float_width ty / 8))
+                        (finished (with_memory s' (written a s'.store)) vs) (trapping s'.store)
+                    | none ↦ stuck
+                  ])
+                  (elim o [
+                    | some a ↦ cond (is_inside s.store.memory (address + offset) (float_width ty / 8))
+                        (finished (with_memory s (written a s.store)) vs) (trapping s.store)
+                    | none ↦ stuck
+                  ])
+          by_bits (some a) =
+              either_acts s' s (ap (λ (t : Store). is_inside t.memory (address + offset) (float_width ty / 8)) same.store)
+                (memory_changes s' s (written a) refl same.store) (ap trapping same.store)
+          by_bits none = tt
+      acts_same W.memory_size _ _ _ s' s vs same =
+          finishes s' s (ap (λ (t : Store). i32_of t.memory.pages ∷ vs) same.store) same.store
+      acts_same W.memory_grow _ _ _ s' s (i32_of more ∷ vs) same =
+          either_acts s' s (ap (λ (t : Store). leb (t.memory.pages + more) m.max_pages) same.store)
+            (memory_changes s' s (λ t. grown t.memory more) (ap (λ (t : Store). i32_of t.memory.pages ∷ vs) same.store)
+              same.store)
+            (finishes s' s refl same.store)
+      acts_same W.memory_copy _ _ _ s' s (i32_of size ∷ i32_of from ∷ i32_of to ∷ vs) same =
+          either_acts s' s (ap (λ (t : Store). is_inside t.memory from size && is_inside t.memory to size) same.store)
+            (memory_changes s' s (λ t. record t.memory { bytes = copied t.memory.bytes to from size }) refl same.store)
+            (ap trapping same.store)
+      acts_same W.memory_fill _ _ _ s' s (i32_of size ∷ i32_of a ∷ i32_of to ∷ vs) same =
+          either_acts s' s (ap (λ (t : Store). is_inside t.memory to size) same.store)
+            (memory_changes s' s (λ t. record t.memory { bytes = filled t.memory.bytes to size (a % 256) }) refl same.store)
+            (ap trapping same.store)
+      acts_same (W.call x) _ _ _ s' s vs same = calls (W.call x) refl s' s vs same.store
+      acts_same (W.call_indirect type) _ _ _ s' s vs same = calls (W.call_indirect type) refl s' s vs same.store
+      -- Whatever is left is stuck.
+      acts_same _ _ _ _ _ _ _ _ = tt
+
+      -- ---- The step of a unary instruction
+
+      unary_short : (i : Instr) → is_unary i ≡ true → (s : State) (rest : Code) → does s [] (i ⨾ rest) ≡ stuck
+      unfolding go act compute
+      unary_short (W.unary _ _) _ _ _ = refl
+      unary_short (W.eqz _) _ _ _ = refl
+      unary_short (W.float_unary _ _) _ _ _ = refl
+      unary_short (W.change _) _ _ _ = refl
+      unary_short _ never _ _ = absurd (cc only never)
+
+      unary_right : (i : Instr) → is_unary i ≡ true → (next : Next) (rest : Code) → Right next rest
+          → Right (λ es now. do_other i es now next) (i ⨾ rest)
+      unary_right i kind _ rest _ _ _ _ _ s [] _ _ _ _ = meets_stuck (unary_short i kind s rest)
+      unary_right i kind next rest right es now good s' s (v ∷ vs) vs' same waiting knows =
+          by_result (gives i (v ∷ [])) refl
+        where
+          e : Expr
+          e = made_one i (last_of es)
+          code : do_other i es now next ≡ next (e ∷ before_last es) now
+          code = rw kind refl
+          by_result : (o : Option Value) → gives i (v ∷ []) ≡ o
+              → Meets (does s' vs' (do_other i es now next)) (does s (v ∷ vs) (i ⨾ rest))
+          by_result none never = meets_stuck (goes_nowhere rest (unary_acts h m below i kind s v vs) never)
+          by_result (some r) is =
+              meets_by refl (goes_on h m below rest (unary_acts h m below i kind s v vs) is) (by_last (last_is waiting))
+            where
+              by_last : Last s' es v vs vs' → Meets (does s' vs' (do_other i es now next)) (does s (r ∷ vs) rest)
+              by_last (from_stack {u} above starts before it) =
+                  meets_by (ap₂ (does s') above code) refl
+                    (right (e ∷ before_last es) now (sym (ap fine code) ∙ good) s' s (r ∷ vs) (u ∷ vs) same
+                      (subst (λ (l : List Expr). Waits s' (e ∷ l) (r ∷ vs) (u ∷ vs)) (sym before)
+                        (on_stack (made_one_top i (last_of es) ∙ starts)
+                          (made_one_holds s' (some u) i (last_of es) kind it is))) knows)
+              by_last (from_waiting apart it more) =
+                  meets_by (ap (does s' vs') code) refl
+                    (right (e ∷ before_last es) now (sym (ap fine code) ∙ good) s' s (r ∷ vs) vs' same
+                      (waits (made_one_top i (last_of es) ∙ apart) (made_one_holds s' none i (last_of es) kind it is) more)
+                      knows)
+
+      -- ---- The step of a binary one
+
+      binary_short : (i : Instr) → is_binary i ≡ true → (s : State) (rest : Code) → does s [] (i ⨾ rest) ≡ stuck
+      unfolding go act compute
+      binary_short (W.binary _ _) _ _ _ = refl
+      binary_short (W.compare _ _) _ _ _ = refl
+      binary_short (W.float_binary _ _) _ _ _ = refl
+      binary_short (W.float_compare _ _) _ _ _ = refl
+      binary_short _ never _ _ = absurd (cc only never)
+
+      binary_short₁ : (i : Instr) → is_binary i ≡ true → (s : State) (y : Value) (rest : Code)
+          → does s (y ∷ []) (i ⨾ rest) ≡ stuck
+      unfolding go act compute
+      binary_short₁ (W.binary _ _) _ _ _ _ = refl
+      binary_short₁ (W.compare _ _) _ _ _ _ = refl
+      binary_short₁ (W.float_binary _ _) _ _ _ _ = refl
+      binary_short₁ (W.float_compare _ _) _ _ _ _ = refl
+      binary_short₁ _ never _ _ _ = absurd (cc only never)
+
+      binary_right : (i : Instr) → is_unary i ≡ false → is_binary i ≡ true → (next : Next) (rest : Code)
+          → Right next rest → Right (λ es now. do_other i es now next) (i ⨾ rest)
+      binary_right i _ kind _ rest _ _ _ _ _ s [] _ _ _ _ = meets_stuck (binary_short i kind s rest)
+      binary_right i _ kind _ rest _ _ _ _ _ s (y ∷ []) _ _ _ _ = meets_stuck (binary_short₁ i kind s y rest)
+      binary_right i not_unary kind next rest right es now good s' s (y ∷ x ∷ vs) vs' same waiting knows =
+          by_result (gives i (y ∷ x ∷ [])) refl
+        where
+          a : Expr
+          a = last_of (before_last es)
+          b : Expr
+          b = last_of es
+          e : Expr
+          e = made_two i a b
+          by_result : (o : Option Value) → gives i (y ∷ x ∷ []) ≡ o
+              → Meets (does s' vs' (do_other i es now next)) (does s (y ∷ x ∷ vs) (i ⨾ rest))
+          by_result none never = meets_stuck (goes_nowhere rest (binary_acts h m below i kind s y x vs) never)
+          by_result (some r) is =
+              meets_by refl (goes_on h m below rest (binary_acts h m below i kind s y x vs) is) (by_last (last_is waiting))
+            where
+              by_second : has_top b ≡ false → Holds s' none b y → Last s' (before_last es) x vs vs'
+                  → Meets (does s' vs' (do_other i es now next)) (does s (r ∷ vs) rest)
+              by_second apart it (from_stack {u} above starts before first) =
+                  let code : do_other i es now next ≡ next (e ∷ before_last (before_last es)) now =
+                    rw (not_unary, kind, apart) refl in
+                  meets_by (ap₂ (does s') above code) refl
+                    (right (e ∷ before_last (before_last es)) now (sym (ap fine code) ∙ good) s' s (r ∷ vs) (u ∷ vs) same
+                      (subst (λ (l : List Expr). Waits s' (e ∷ l) (r ∷ vs) (u ∷ vs)) (sym before)
+                        (on_stack (made_two_top i a b ∙ starts) (made_two_holds s' (some u) i a b kind first it is))) knows)
+              by_second apart it (from_waiting apart' first more) =
+                  let code : do_other i es now next ≡ next (e ∷ before_last (before_last es)) now =
+                    rw (not_unary, kind, apart) refl in
+                  meets_by (ap (does s' vs') code) refl
+                    (right (e ∷ before_last (before_last es)) now (sym (ap fine code) ∙ good) s' s (r ∷ vs) vs' same
+                      (waits (made_two_top i a b ∙ apart') (made_two_holds s' none i a b kind first it is) more) knows)
+              by_last : Last s' es y (x ∷ vs) vs' → Meets (does s' vs' (do_other i es now next)) (does s (r ∷ vs) rest)
+              by_last (from_stack {u} above starts _ it) =
+                  let code : do_other i es now next ≡ pushed b (i ⨾ next [] now) = rw (not_unary, kind, starts) refl in
+                  let (out, good') =
+                    comes_out h m below (some u) s' b y (x ∷ vs) (i ⨾ next [] now) starts it (sym (ap fine code) ∙ good) in
+                  meets_by
+                    (ap₂ (does s') above code ∙ out
+                      ∙ goes_on h m below (next [] now) (binary_acts h m below i kind s' y x vs) is) refl
+                    (right [] now (sym (binary_plain i kind (next [] now)) ∙ good') s' s (r ∷ vs) (r ∷ vs) same none_waits
+                      knows)
+              by_last (from_waiting apart it more) = by_second apart it (last_is more)
+
+      -- ---- The step of one that does something
+
+      -- What comes after an instruction.
+      abbrev after_it : Outcome → (rest : State → Stack → Outcome) → Outcome
+      after_it o rest = elim o [ finished s₁ vs ↦ rest s₁ vs | other ↦ other ]
+
+      in_steps : (s : State) (vs : Stack) (i : Instr) (rest : Code)
+          → does s vs (i ⨾ rest) ≡ after_it (act h m below s vs i) (λ s₁ vs₁. does s₁ vs₁ rest)
+      unfolding go
+      in_steps _ _ _ _ = refl
+
+      leaves_does : (i : Instr) → leaves i ≡ true → (s : State) (vs : Stack) (rest : Code)
+          → does s vs (i ⨾ rest) ≡ act h m below s vs i
+      unfolding go act compute
+      leaves_does W.unreachable _ _ _ _ = refl
+      leaves_does W.return _ _ _ _ = refl
+      leaves_does (W.br _) _ _ _ _ = refl
+      leaves_does (W.br_table _ _) _ _ [] _ = refl
+      leaves_does (W.br_table _ _) _ _ (i32_of _ ∷ _) _ = refl
+      leaves_does (W.br_table _ _) _ _ (i64_of _ ∷ _) _ = refl
+      leaves_does (W.br_table _ _) _ _ (W.float_of _ _ ∷ _) _ = refl
+      leaves_does _ never _ _ _ = absurd (cc only never)
+
+      acts_meets : (s' s : State) → Same s' s → (o' o : Outcome) → Acts s' s o' o → Meets o' o
+      acts_meets _ _ _ _ stuck _ = tt
+      acts_meets _ _ same _ (finished _ _) (s₁', is, store', locals', locals) =
+          (s₁', is, same_kept store' locals' locals same)
+      acts_meets _ _ _ _ (branching _ _ _) it = it
+      acts_meets _ _ _ _ (returning _ _) it = it
+      acts_meets _ _ _ _ (trapping _) it = it
+      acts_meets _ _ _ _ (out_of_fuel _) it = it
+
+      plain_right : (i : Instr) → is_other i ≡ true → is_unary i ≡ false → is_binary i ≡ false
+          → (next : Next) (rest : Code) → Right next rest → Right (λ es now. do_other i es now next) (i ⨾ rest)
+      plain_right i other not_unary not_binary next rest right es now good s' s vs vs' same waiting knows =
+          let code : do_other i es now next ≡ all_pushed es (i ⨾ cond (leaves i) done (next [] now)) =
+            rw (not_unary, not_binary) refl in
+          let (out, good') =
+            all_come_out h m below (i ⨾ cond (leaves i) done (next [] now)) waiting (sym (ap fine code) ∙ good) in
+          let acts = acts_same i other not_unary not_binary s' s vs same in
+          meets_by (ap (does s' vs') code ∙ out) refl
+            (by_test (leaves i)
+              (λ ends.
+                meets_by (leaves_does i ends s' vs (cond (leaves i) done (next [] now))) (leaves_does i ends s vs rest)
+                  (acts_meets s' s same _ _ acts))
+              λ stays.
+                let after : cond (leaves i) done (next [] now) ≡ next [] now = rw stays refl in
+                meets_by (ap (λ c. does s' vs (i ⨾ c)) after ∙ in_steps s' vs i (next [] now)) (in_steps s vs i rest)
+                  (then_right (other_fine i other (next [] now) (sym (ap (λ c. fine (i ⨾ c)) after) ∙ good')) _ _ acts))
+        where
+          then_right : fine (next [] now) ≡ true → (o' o : Outcome) → Acts s' s o' o
+              → Meets (after_it o' (λ s₁ vs₁. does s₁ vs₁ (next [] now))) (after_it o (λ s₁ vs₁. does s₁ vs₁ rest))
+          then_right _ _ stuck _ = tt
+          then_right good _ (finished s₁ vs₁) (s₁', is, store', locals', locals) =
+              meets_by (ap (λ (o : Outcome). after_it o (λ s₁ vs₁. does s₁ vs₁ (next [] now))) is) refl
+                (right [] now good s₁' s₁ vs₁ vs₁ (same_kept store' locals' locals same) none_waits
+                  (knows_kept s' s s₁' s₁ locals' locals now knows))
+          then_right _ _ (branching _ _ _) (s₁', is, same₁) =
+              (s₁', ap (λ (o : Outcome). after_it o (λ s₁ vs₁. does s₁ vs₁ (next [] now))) is, same₁)
+          then_right _ _ (returning _ _) (s₁', is, same₁) =
+              (s₁', ap (λ (o : Outcome). after_it o (λ s₁ vs₁. does s₁ vs₁ (next [] now))) is, same₁)
+          then_right _ _ (trapping _) is =
+              ap (λ (o : Outcome). after_it o (λ s₁ vs₁. does s₁ vs₁ (next [] now))) is
+          then_right _ _ (out_of_fuel _) is =
+              ap (λ (o : Outcome). after_it o (λ s₁ vs₁. does s₁ vs₁ (next [] now))) is
+
+      other_right : (i : Instr) → is_other i ≡ true → (next : Next) (rest : Code) → Right next rest
+          → Right (λ es now. do_other i es now next) (i ⨾ rest)
+      other_right i other next rest right =
+          by_test (is_unary i) (λ unary. unary_right i unary next rest right)
+            λ not_unary. by_test (is_binary i) (λ binary. binary_right i not_unary binary next rest right)
+              λ not_binary. plain_right i other not_unary not_binary next rest right
+
+      -- ---- Code with code inside
+
+      chain_meets : (after' after : State → Stack → Outcome)
+          → ((s₁' s₁ : State) (vs₁ : Stack) → Same s₁' s₁ → Meets (after' s₁' vs₁) (after s₁ vs₁))
+          → (o' o : Outcome) → Meets o' o → Meets (after_it o' after') (after_it o after)
+      chain_meets _ _ _ _ stuck _ = tt
+      chain_meets after' _ goes_on _ (finished s₁ vs₁) (s₁', is, same₁) =
+          meets_by (ap (λ (o : Outcome). after_it o after') is) refl (goes_on s₁' s₁ vs₁ same₁)
+      chain_meets after' _ _ _ (branching _ _ _) (s₁', is, same₁) =
+          (s₁', ap (λ (o : Outcome). after_it o after') is, same₁)
+      chain_meets after' _ _ _ (returning _ _) (s₁', is, same₁) =
+          (s₁', ap (λ (o : Outcome). after_it o after') is, same₁)
+      chain_meets after' _ _ _ (trapping _) is = ap (λ (o : Outcome). after_it o after') is
+      chain_meets after' _ _ _ (out_of_fuel _) is = ap (λ (o : Outcome). after_it o after') is
+
+      label_meets : (others : Stack) (n : ℕ) (again' again : State → Stack → Outcome)
+          → ((s₁' s₁ : State) (top_ones : Stack) → Same s₁' s₁ → Meets (again' s₁' top_ones) (again s₁ top_ones))
+          → (o' o : Outcome) → Meets o' o → Meets (Labelled others n again' o') (Labelled others n again o)
+      unfolding after_label
+      label_meets _ _ _ _ _ _ stuck _ = tt
+      label_meets others n again' _ _ _ (finished s₁ vs₁) (s₁', is, same₁) =
+          (s₁', ap (Labelled others n again') is, same₁)
+      label_meets others n again' again goes_on _ (branching zero s₁ inner) (s₁', is, same₁) =
+          meets_by (ap (Labelled others n again') is) refl (by_top (split n inner))
+        where
+          by_top : (found : Option (Stack × Stack))
+              → Meets (elim found [ some (top_ones, _) ↦ again' s₁' top_ones | none ↦ stuck ])
+                  (elim found [ some (top_ones, _) ↦ again s₁ top_ones | none ↦ stuck ])
+          by_top (some (top_ones, _)) = goes_on s₁' s₁ top_ones same₁
+          by_top none = tt
+      label_meets others n again' _ _ _ (branching (suc _) _ _) (s₁', is, same₁) =
+          (s₁', ap (Labelled others n again') is, same₁)
+      label_meets others n again' _ _ _ (returning _ _) (s₁', is, same₁) =
+          (s₁', ap (Labelled others n again') is, same₁)
+      label_meets others n again' _ _ _ (trapping _) is = ap (Labelled others n again') is
+      label_meets others n again' _ _ _ (out_of_fuel _) is = ap (Labelled others n again') is
+
+      -- What a label's code does with its arguments, and what is made of it.
+      inside_meets : (type : W.FunctionType) (run' run : Stack → Outcome)
+          → ((arguments : Stack) → Meets (run' arguments) (run arguments))
+          → (found : Option (Stack × Stack))
+          → Meets
+              (elim found [
+                | some (arguments, others) ↦
+                    Labelled others (length type.results) (λ s₁ top_ones. finished s₁ (top_ones ++ others)) (run' arguments)
+                | none ↦ stuck
+              ])
+              (elim found [
+                | some (arguments, others) ↦
+                    Labelled others (length type.results) (λ s₁ top_ones. finished s₁ (top_ones ++ others)) (run arguments)
+                | none ↦ stuck
+              ])
+      inside_meets type run' run each (some (arguments, others)) =
+          label_meets others (length type.results) (λ s₁ top_ones. finished s₁ (top_ones ++ others))
+            (λ s₁ top_ones. finished s₁ (top_ones ++ others)) (λ s₁' _ _ same₁. (s₁', refl, same₁)) (run' arguments)
+            (run arguments) (each arguments)
+      inside_meets _ _ _ _ none = tt
+
+      both_true : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+      both_true true true _ = (refl, refl)
+      both_true true false never = absurd (cc only never)
+      both_true false _ never = absurd (cc only never)
+
+      block_fine : (type : W.FunctionType) (body rest : Code) → fine (W.block type body ⨾ rest) ≡ true
+          → (fine body ≡ true) × (fine rest ≡ true)
+      unfolding fine
+      block_fine _ body rest good = both_true (fine body) (fine rest) good
+
+      block_acts : (s' s : State) (vs : Stack) (type : W.FunctionType) (body' body : Code)
+          → ((arguments : Stack) → Meets (does s' arguments body') (does s arguments body))
+          → Meets (act h m below s' vs (W.block type body')) (act h m below s vs (W.block type body))
+      unfolding act
+      block_acts s' s vs type body' body each =
+          inside_meets type (λ arguments. does s' arguments body') (λ arguments. does s arguments body) each
+            (split (length type.parameters) vs)
+
+      block_right : (type : W.FunctionType) (body rest : Code) (inner next : Next) → Right inner body
+          → Right next rest
+          → Right (λ es now. all_pushed es (W.block type (inner [] now) ⨾ next [] [])) (W.block type body ⨾ rest)
+      block_right type body rest inner next inside right es now good s' s vs vs' same waiting knows =
+          let (out, good') = all_come_out h m below (W.block type (inner [] now) ⨾ next [] []) waiting good in
+          let (good_body, good_rest) = block_fine type (inner [] now) (next [] []) good' in
+          meets_by (out ∙ in_steps s' vs (W.block type (inner [] now)) (next [] []))
+            (in_steps s vs (W.block type body) rest)
+            (chain_meets (λ s₁ vs₁. does s₁ vs₁ (next [] [])) (λ s₁ vs₁. does s₁ vs₁ rest)
+              (λ s₁' s₁ vs₁ same₁. right [] [] good_rest s₁' s₁ vs₁ vs₁ same₁ none_waits tt) _ _
+              (block_acts s' s vs type (inner [] now) body
+                (λ arguments. inside [] now good_body s' s arguments arguments same none_waits knows)))
+
+      -- ---- An `if`
+
+      if_fine : (type : W.FunctionType) (a b rest : Code) → fine (W.if type a b ⨾ rest) ≡ true
+          → (fine a ≡ true) × (fine b ≡ true) × (fine rest ≡ true)
+      unfolding fine
+      if_fine _ a b rest good =
+          let (first, more) = both_true (fine a) (fine b && fine rest) good in
+          let (second, third) = both_true (fine b) (fine rest) more in (first, second, third)
+
+      -- The arms the other way around, on a number that is 0 where the other isn't.
+      if_turned : (s : State) (vs : Stack) (type : W.FunctionType) (a b rest : Code) (n c : ℕ)
+          → eqb n 0 ≡ not (eqb c 0)
+          → does s (i32_of n ∷ vs) (W.if type b a ⨾ rest) ≡ does s (i32_of c ∷ vs) (W.if type a b ⨾ rest)
+      unfolding go act
+      if_turned s vs type a b rest n c turned =
+          by_test (eqb c 0) (λ yes. rw (turned, yes) refl) λ no. rw (turned, no) refl
+
+      flag_apart : (n c : ℕ) → i32_of c ≡ flag (eqb n 0) → eqb n 0 ≡ not (eqb c 0)
+      flag_apart n c is = by_bool (eqb n 0) (ap bits_in is)
+        where
+          by_bool : (b : Bool) → c ≡ bits_in (flag b) → b ≡ not (eqb c 0)
+          by_bool true same = ap (λ (k : ℕ). not (eqb k 0)) (sym same)
+          by_bool false same = ap (λ (k : ℕ). not (eqb k 0)) (sym same)
+
+      flag_apart' : (c : ℕ) → eqb (bits_in (flag (eqb c 0))) 0 ≡ not (eqb c 0)
+      flag_apart' c = by_bool (eqb c 0)
+        where
+          by_bool : (b : Bool) → eqb (bits_in (flag b)) 0 ≡ not b
+          by_bool true = refl
+          by_bool false = refl
+
+      -- The test comes out, and the `if` does what it would on the test's value.
+      abbrev Tested : (on : Option Value) (s' : State) (c : ℕ) (vs : Stack) (type : W.FunctionType) (a b rest code : Code)
+          → Type 0
+      Tested on s' c vs type a b rest code =
+          (does s' (under on vs) code ≡ does s' (i32_of c ∷ vs) (W.if type a b ⨾ rest))
+          × (fine a ≡ true) × (fine b ≡ true) × (fine rest ≡ true)
+
+      tested_plainly : (on : Option Value) (s' : State) (e : Expr) (c : ℕ) (vs : Stack) (type : W.FunctionType)
+          (a b rest : Code) → Starts on e → Holds s' on e (i32_of c)
+          → fine (pushed e (W.if type a b ⨾ rest)) ≡ true
+          → Tested on s' c vs type a b rest (pushed e (W.if type a b ⨾ rest))
+      tested_plainly on s' e c vs type a b rest starts it good =
+          let (out, good') = comes_out h m below on s' e (i32_of c) vs (W.if type a b ⨾ rest) starts it good in
+          let (first, second, third) = if_fine type a b rest good' in (out, first, second, third)
+
+      tested_does : (on : Option Value) (s' : State) (e : Expr) (c : ℕ) (vs : Stack) (type : W.FunctionType)
+          (a b rest : Code) → Starts on e → Holds s' on e (i32_of c) → fine (tested e type a b rest) ≡ true
+          → Tested on s' c vs type a b rest (tested e type a b rest)
+      unfolding has_top
+      tested_does on s' (one (W.eqz W.i32) e) c vs type a b rest starts (holds is) good =
+          let (_, u, first, last) = one_parts s' on (W.eqz W.i32) e is in
+          let (n, is_n, is_c) = eqz32_gives u last in
+          let (out, good_b, good_a, good_rest) =
+            tested_plainly on s' e n vs type b a rest (starts_same on starts) (holds (first ∙ ap some is_n)) good in
+          (out ∙ if_turned s' vs type a b rest n c (flag_apart n c is_c), good_a, good_b, good_rest)
+        where
+          starts_same : (on : Option Value) → Starts on (one (W.eqz W.i32) e) → Starts on e
+          starts_same none _ = tt
+          starts_same (some _) it = it
+      tested_does on s' (two (W.compare ty op) x y) c vs type done b rest starts (holds is) good =
+          let (_, p, q, first, second, last) = two_parts s' on (W.compare ty op) x y is in
+          let value_is_flag : eval s' on (two (W.compare ty (opposite op)) x y) ≡ some (flag (eqb c 0)) =
+            two_value s' on (W.compare ty (opposite op)) x y refl first second (compared_opposite ty op q p c last) in
+          let (out, good_b, good_a, good_rest) =
+            tested_plainly on s' (two (W.compare ty (opposite op)) x y) (bits_in (flag (eqb c 0))) vs type b done rest
+              (starts_same on starts) (holds (value_is_flag ∙ ap some (as_number (eqb c 0)))) good in
+          (out ∙ if_turned s' vs type done b rest (bits_in (flag (eqb c 0))) c (flag_apart' c), good_a, good_b, good_rest)
+        where
+          starts_same : (on : Option Value) → Starts on (two (W.compare ty op) x y)
+              → Starts on (two (W.compare ty (opposite op)) x y)
+          starts_same none _ = tt
+          starts_same (some _) it = it
+          as_number : (b : Bool) → flag b ≡ i32_of (bits_in (flag b))
+          as_number _ = refl
+      tested_does on s' e c vs type a b rest starts it good = tested_plainly on s' e c vs type a b rest starts it good
+
+      if_acts : (s' s : State) (c : ℕ) (vs : Stack) (type : W.FunctionType) (a' b' a b : Code)
+          → ((arguments : Stack) → Meets (does s' arguments a') (does s arguments a))
+          → ((arguments : Stack) → Meets (does s' arguments b') (does s arguments b))
+          → Meets (act h m below s' (i32_of c ∷ vs) (W.if type a' b')) (act h m below s (i32_of c ∷ vs) (W.if type a b))
+      unfolding act
+      if_acts s' s c vs type a' b' a b each_a each_b =
+          inside_meets type (λ arguments. cond (eqb c 0) (does s' arguments b') (does s' arguments a'))
+            (λ arguments. cond (eqb c 0) (does s arguments b) (does s arguments a))
+            (λ arguments. by_bool (eqb c 0) arguments) (split (length type.parameters) vs)
+        where
+          by_bool : (t : Bool) (arguments : Stack)
+              → Meets (cond t (does s' arguments b') (does s' arguments a')) (cond t (does s arguments b) (does s arguments a))
+          by_bool true arguments = each_b arguments
+          by_bool false arguments = each_a arguments
+
+      if_empty : (s : State) (type : W.FunctionType) (a b rest : Code) → does s [] (W.if type a b ⨾ rest) ≡ stuck
+      unfolding go act compute
+      if_empty _ _ _ _ _ = refl
+
+      if_wide : (s : State) (n : ℕ) (vs : Stack) (type : W.FunctionType) (a b rest : Code)
+          → does s (i64_of n ∷ vs) (W.if type a b ⨾ rest) ≡ stuck
+      unfolding go act compute
+      if_wide _ _ _ _ _ _ _ = refl
+
+      if_float : (s : State) (ty : W.FloatTy) (n : ℕ) (vs : Stack) (type : W.FunctionType) (a b rest : Code)
+          → does s (W.float_of ty n ∷ vs) (W.if type a b ⨾ rest) ≡ stuck
+      unfolding go act compute
+      if_float _ _ _ _ _ _ _ _ = refl
+
+      nothing_out : (rest : Code) → all_pushed [] rest ≡ rest
+      unfolding all_pushed
+      nothing_out _ = refl
+
+      if_right : (type : W.FunctionType) (a b rest : Code) (in_a in_b next : Next) → Right in_a a → Right in_b b
+          → Right next rest
+          → Right (λ es now. all_pushed (before_last es)
+                (tested (last_of es) type (in_a [] now) (in_b [] now) (next [] [])))
+              (W.if type a b ⨾ rest)
+      if_right type a b rest _ _ _ _ _ _ _ _ _ _ s [] _ _ _ _ = meets_stuck (if_empty s type a b rest)
+      if_right type a b rest _ _ _ _ _ _ _ _ _ _ s (i64_of n ∷ vs) _ _ _ _ = meets_stuck (if_wide s n vs type a b rest)
+      if_right type a b rest _ _ _ _ _ _ _ _ _ _ s (W.float_of ty n ∷ vs) _ _ _ _ =
+          meets_stuck (if_float s ty n vs type a b rest)
+      if_right type a b rest in_a in_b next right_a right_b right es now good s' s (i32_of c ∷ vs) vs' same waiting knows =
+          by_last (last_is waiting)
+        where
+          code : Code
+          code = tested (last_of es) type (in_a [] now) (in_b [] now) (next [] [])
+          all_here : (on : Option Value) → Tested on s' c vs type (in_a [] now) (in_b [] now) (next [] []) code
+              → Meets (does s' (under on vs) code) (does s (i32_of c ∷ vs) (W.if type a b ⨾ rest))
+          all_here on (out, good_a, good_b, good_rest) =
+              meets_by (out ∙ in_steps s' (i32_of c ∷ vs) (W.if type (in_a [] now) (in_b [] now)) (next [] []))
+                (in_steps s (i32_of c ∷ vs) (W.if type a b) rest)
+                (chain_meets (λ s₁ vs₁. does s₁ vs₁ (next [] [])) (λ s₁ vs₁. does s₁ vs₁ rest)
+                  (λ s₁' s₁ vs₁ same₁. right [] [] good_rest s₁' s₁ vs₁ vs₁ same₁ none_waits tt) _ _
+                  (if_acts s' s c vs type (in_a [] now) (in_b [] now) a b
+                    (λ arguments. right_a [] now good_a s' s arguments arguments same none_waits knows)
+                    (λ arguments. right_b [] now good_b s' s arguments arguments same none_waits knows)))
+          by_last : Last s' es (i32_of c) vs vs'
+              → Meets (does s' vs' (all_pushed (before_last es) code)) (does s (i32_of c ∷ vs) (W.if type a b ⨾ rest))
+          by_last (from_stack {u} above starts before it) =
+              let same_code : all_pushed (before_last es) code ≡ code =
+                ap (λ (l : List Expr). all_pushed l code) before ∙ nothing_out code in
+              meets_by (ap₂ (does s') above same_code) refl
+                (all_here (some u)
+                  (tested_does (some u) s' (last_of es) c vs type (in_a [] now) (in_b [] now) (next [] []) starts it
+                    (sym (ap fine same_code) ∙ good)))
+          by_last (from_waiting _ it more) =
+              let (out, good') = all_come_out h m below code more good in
+              meets_by out refl
+                (all_here none
+                  (tested_does none s' (last_of es) c vs type (in_a [] now) (in_b [] now) (next [] []) tt it good'))
+
+      -- ---- The walk
+
+      mod _ (loops : (type : W.FunctionType) (body : Code) → fine (walk goes body [] []) ≡ true
+              → (s' s : State) (vs : Stack) → Same s' s
+              → Meets (below s' vs (W.loop type (walk goes body [] []))) (below s vs (W.loop type body))) where
+        loop_fine : (type : W.FunctionType) (body rest : Code) → fine (W.loop type body ⨾ rest) ≡ true
+            → (fine body ≡ true) × (fine rest ≡ true)
+        unfolding fine
+        loop_fine _ body rest good = both_true (fine body) (fine rest) good
+
+        loop_acts : (s : State) (vs : Stack) (type : W.FunctionType) (body : Code)
+            → act h m below s vs (W.loop type body) ≡ below s vs (W.loop type body)
+        unfolding act
+        loop_acts _ _ _ _ = refl
+
+        loop_right : (type : W.FunctionType) (body rest : Code) (next : Next) → Right next rest
+            → Right (λ es _. all_pushed es (W.loop type (walk goes body [] []) ⨾ next [] [])) (W.loop type body ⨾ rest)
+        loop_right type body rest next right es _ good s' s vs vs' same waiting _ =
+            let new = walk goes body [] [] in
+            let (out, good') = all_come_out h m below (W.loop type new ⨾ next [] []) waiting good in
+            let (good_body, good_rest) = loop_fine type new (next [] []) good' in
+            meets_by (out ∙ in_steps s' vs (W.loop type new) (next [] [])) (in_steps s vs (W.loop type body) rest)
+              (chain_meets (λ s₁ vs₁. does s₁ vs₁ (next [] [])) (λ s₁ vs₁. does s₁ vs₁ rest)
+                (λ s₁' s₁ vs₁ same₁. right [] [] good_rest s₁' s₁ vs₁ vs₁ same₁ none_waits tt) _ _
+                (meets_by (loop_acts s' vs type new) (loop_acts s vs type body) (loops type body good_body s' s vs same)))
+
+        end_does : (s : State) (vs : Stack) → does s vs done ≡ finished s vs
+        unfolding go
+        end_does _ _ = refl
+
+        walk_right : (code : Code) → Right (walk goes code) code
+        unfolding walk
+        walk_right done = λ es _ good s' s vs vs' same waiting _.
+            let (out, _) = all_come_out h m below done waiting good in
+            meets_by (out ∙ end_does s' vs) (end_does s vs) (s', refl, same)
+        walk_right (W.block type body ⨾ rest) =
+            block_right type body rest (walk goes body) (walk goes rest) (walk_right body) (walk_right rest)
+        walk_right (W.loop type body ⨾ rest) = loop_right type body rest (walk goes rest) (walk_right rest)
+        walk_right (W.if type a b ⨾ rest) =
+            if_right type a b rest (walk goes a) (walk goes b) (walk goes rest) (walk_right a) (walk_right b)
+              (walk_right rest)
+        walk_right (W.const v ⨾ rest) = const_right v (walk goes rest) rest (walk_right rest)
+        walk_right (W.local_get x ⨾ rest) = get_right x (walk goes rest) rest (walk_right rest)
+        walk_right (W.local_set x ⨾ W.local_get y ⨾ rest) = λ es now good s' s vs vs' same waiting knows.
+            let next = walk goes (W.local_get y ⨾ rest) in
+            by_test (eqb x y)
+              (λ same_one.
+                let here : x ≡ y = grind_qf only same_one in
+                let code : cond (eqb x y) (tee_to goes x es now (walk goes rest)) (set_to goes x es now next)
+                    ≡ tee_to goes x es now (walk goes rest) = rw same_one refl in
+                meets_by (ap (does s' vs') code) (ap (λ z. does s vs (W.local_set x ⨾ W.local_get z ⨾ rest)) (sym here))
+                  (tee_right x (walk goes rest) rest (walk_right rest) es now (sym (ap fine code) ∙ good) s' s vs vs' same
+                    waiting knows))
+              λ other.
+                let code : cond (eqb x y) (tee_to goes x es now (walk goes rest)) (set_to goes x es now next)
+                    ≡ set_to goes x es now next = rw other refl in
+                meets_by (ap (does s' vs') code) refl
+                  (set_right x next (W.local_get y ⨾ rest) (walk_right (W.local_get y ⨾ rest)) es now
+                    (sym (ap fine code) ∙ good) s' s vs vs' same waiting knows)
+        walk_right (W.local_set x ⨾ rest) = set_right x (walk goes rest) rest (walk_right rest)
+        walk_right (W.local_tee x ⨾ rest) = λ es now good s' s vs vs' same waiting knows.
+            meets_by refl (tee_does s vs x rest)
+              (tee_right x (walk goes rest) rest (walk_right rest) es now good s' s vs vs' same waiting knows)
+        walk_right (W.drop ⨾ rest) = drop_right (walk goes rest) rest (walk_right rest)
+        walk_right (W.select ⨾ rest) = choose_right (walk goes rest) rest (walk_right rest)
+        walk_right (i ⨾ rest) = other_right i refl (walk goes rest) rest (walk_right rest)
+
+-- ---- At every depth
+
+mod _ (goes : ℕ → Bool) (h : Host) (m : Module) where
+  -- What a caller makes of its callee's outcome keeps the caller's locals.
+  after_call_acts : (depth count : ℕ) (s' s : State) (others : Stack) (o : Outcome)
+      → Acts goes h m (deeper h m depth) s' s (after_call count s' others o) (after_call count s others o)
+  unfolding after_call
+  after_call_acts _ count s' s others o = by_outcome o
+    where
+      by_top : (t : Store) (found : Option (Stack × Stack))
+          → Acts goes h m (deeper h m zero) s' s
+              (elim found [
+                | some (top_ones, _) ↦ finished (record s' { store = t }) (top_ones ++ others)
+                | none ↦ stuck
+              ])
+              (elim found [
+                | some (top_ones, _) ↦ finished (record s { store = t }) (top_ones ++ others)
+                | none ↦ stuck
+              ])
+      by_top t (some _) = (record s' { store = t }, refl, refl, refl, refl)
+      by_top _ none = tt
+      by_outcome : (o : Outcome)
+          → Acts goes h m (deeper h m zero) s' s (after_call count s' others o) (after_call count s others o)
+      by_outcome (finished s₁ _) = (record s' { store = s₁.store }, refl, refl, refl, refl)
+      by_outcome (returning s₁ vs) = by_top s₁.store (split count vs)
+      by_outcome (branching zero s₁ vs) = by_top s₁.store (split count vs)
+      by_outcome (branching (suc _) _ _) = tt
+      by_outcome (trapping _) = refl
+      by_outcome stuck = tt
+      by_outcome (out_of_fuel _) = refl
+
+  calls_act : (depth : ℕ) (i : Instr) → is_call i ≡ true → (s' s : State) (vs : Stack) → s'.store ≡ s.store
+      → Acts goes h m (deeper h m depth) s' s (deeper h m depth s' vs i) (deeper h m depth s vs i)
+  unfolding deeper compute after_host
+  calls_act zero _ _ _ _ _ store' = ap out_of_fuel store'
+  calls_act (suc depth) (W.call x) _ s' s vs store' = by_callee (function_in m x)
+    where
+      own_body : W.Function → Stack → Store → Outcome
+      own_body f arguments t =
+          go h m (deeper h m depth) (record { store = t; locals = entered f arguments }) [] f.body
+      by_own : (f : W.Function) (found : Option (Stack × Stack))
+          → Acts goes h m (deeper h m (suc depth)) s' s
+              (elim found [
+                | some (arguments, others) ↦
+                    after_call (length f.type.results) s' others (own_body f arguments s'.store)
+                | none ↦ stuck
+              ])
+              (elim found [
+                | some (arguments, others) ↦
+                    after_call (length f.type.results) s others (own_body f arguments s.store)
+                | none ↦ stuck
+              ])
+      by_own f (some (arguments, others)) =
+          subst (λ (t : Store).
+              Acts goes h m (deeper h m (suc depth)) s' s
+                (after_call (length f.type.results) s' others (own_body f arguments t))
+                (after_call (length f.type.results) s others (own_body f arguments s.store))) (sym store')
+            (after_call_acts (suc depth) (length f.type.results) s' s others (own_body f arguments s.store))
+      by_own _ none = tt
+      by_reply : (type : W.FunctionType) (arguments others : Stack) (reply : Option Reply)
+          → Acts goes h m (deeper h m (suc depth)) s' s (after_host m s' x type arguments others reply)
+              (after_host m s x type arguments others reply)
+      by_reply type arguments others (some reply) =
+          either_acts goes h m (deeper h m (suc depth)) s' s
+            (ap (λ (t : Store). is_reply m type t.memory reply.results reply.received) store')
+            (answered s' x arguments reply.results reply.received, refl,
+              ap (λ (t : Store). (answered (record { store = t; locals = [] }) x arguments reply.results reply.received).store)
+                store', refl, refl)
+            tt
+      by_reply _ _ _ none = ap trapping store'
+      by_host : (type : W.FunctionType) (found : Option (Stack × Stack))
+          → Acts goes h m (deeper h m (suc depth)) s' s
+              (elim found [
+                | some (arguments, others) ↦
+                    after_host m s' x type arguments others (h s'.store.history x arguments s'.store.memory)
+                | none ↦ stuck
+              ])
+              (elim found [
+                | some (arguments, others) ↦
+                    after_host m s x type arguments others (h s.store.history x arguments s.store.memory)
+                | none ↦ stuck
+              ])
+      by_host type (some (arguments, others)) =
+          subst (λ (reply : Option Reply).
+              Acts goes h m (deeper h m (suc depth)) s' s (after_host m s' x type arguments others reply)
+                (after_host m s x type arguments others (h s.store.history x arguments s.store.memory)))
+            (sym (ap (λ (t : Store). h t.history x arguments t.memory) store'))
+            (by_reply type arguments others (h s.store.history x arguments s.store.memory))
+      by_host _ none = tt
+      by_callee : (f : Option Callee)
+          → Acts goes h m (deeper h m (suc depth)) s' s
+              (elim f [
+                | some (own f) ↦ elim (split (length f.type.parameters) vs) [
+                  | some (arguments, others) ↦
+                      after_call (length f.type.results) s' others (own_body f arguments s'.store)
+                  | none ↦ stuck
+                ]
+                | some (host type) ↦ elim (split (length type.parameters) vs) [
+                  | some (arguments, others) ↦
+                      after_host m s' x type arguments others (h s'.store.history x arguments s'.store.memory)
+                  | none ↦ stuck
+                ]
+                | none ↦ stuck
+              ])
+              (elim f [
+                | some (own f) ↦ elim (split (length f.type.parameters) vs) [
+                  | some (arguments, others) ↦
+                      after_call (length f.type.results) s others (own_body f arguments s.store)
+                  | none ↦ stuck
+                ]
+                | some (host type) ↦ elim (split (length type.parameters) vs) [
+                  | some (arguments, others) ↦
+                      after_host m s x type arguments others (h s.store.history x arguments s.store.memory)
+                  | none ↦ stuck
+                ]
+                | none ↦ stuck
+              ])
+      by_callee (some (own f)) = by_own f (split (length f.type.parameters) vs)
+      by_callee (some (host type)) = by_host type (split (length type.parameters) vs)
+      by_callee none = tt
+  calls_act (suc depth) (W.call_indirect type) _ s' s (i32_of i ∷ vs) store' =
+      by_entry (entry_in m i) (λ x. calls_act depth (W.call x) refl s' s vs store')
+    where
+      by_callee : (x : ℕ) (f : Option Callee)
+          → Acts goes h m (deeper h m depth) s' s (deeper h m depth s' vs (W.call x)) (deeper h m depth s vs (W.call x))
+          → Acts goes h m (deeper h m (suc depth)) s' s
+              (elim f [
+                | some f ↦ cond (same_type (type_of f) type) (deeper h m depth s' vs (W.call x)) (trapping s'.store)
+                | none ↦ stuck
+              ])
+              (elim f [
+                | some f ↦ cond (same_type (type_of f) type) (deeper h m depth s vs (W.call x)) (trapping s.store)
+                | none ↦ stuck
+              ])
+      by_callee _ (some f) called =
+          either_acts goes h m (deeper h m (suc depth)) s' s {b = same_type (type_of f) type} refl called
+            (ap trapping store')
+      by_callee _ none _ = tt
+      by_entry : (entry : Option ℕ)
+          → ((x : ℕ) → Acts goes h m (deeper h m depth) s' s (deeper h m depth s' vs (W.call x))
+              (deeper h m depth s vs (W.call x)))
+          → Acts goes h m (deeper h m (suc depth)) s' s
+              (elim entry [
+                | some x ↦ elim (function_in m x) [
+                  | some f ↦ cond (same_type (type_of f) type) (deeper h m depth s' vs (W.call x)) (trapping s'.store)
+                  | none ↦ stuck
+                ]
+                | none ↦ trapping s'.store
+              ])
+              (elim entry [
+                | some x ↦ elim (function_in m x) [
+                  | some f ↦ cond (same_type (type_of f) type) (deeper h m depth s vs (W.call x)) (trapping s.store)
+                  | none ↦ stuck
+                ]
+                | none ↦ trapping s.store
+              ])
+      by_entry (some x) called = by_callee x (function_in m x) (called x)
+      by_entry none _ = ap trapping store'
+  calls_act (suc _) (W.call_indirect _) _ _ _ _ _ = tt
+  calls_act (suc _) _ never _ _ _ _ = absurd (cc only never)
+
+  loops_meet : (depth : ℕ) (type : W.FunctionType) (body : Code) → fine (walk goes body [] []) ≡ true
+      → (s' s : State) (vs : Stack) → Same goes s' s
+      → Meets goes (deeper h m depth s' vs (W.loop type (walk goes body [] []))) (deeper h m depth s vs (W.loop type body))
+  unfolding deeper
+  loops_meet zero _ _ _ _ _ _ same = ap out_of_fuel same.store
+  loops_meet (suc depth) type body good s' s vs same =
+      by_arguments (split (length type.parameters) vs) (loops_meet depth)
+    where
+      new : Code
+      new = walk goes body [] []
+      by_arguments : (found : Option (Stack × Stack))
+          → ((type : W.FunctionType) (body : Code) → fine (walk goes body [] []) ≡ true
+            → (s' s : State) (vs : Stack) → Same goes s' s
+            → Meets goes (deeper h m depth s' vs (W.loop type (walk goes body [] [])))
+                (deeper h m depth s vs (W.loop type body)))
+          → Meets goes
+              (elim found [
+                | some (arguments, others) ↦
+                    Labelled others (length type.parameters)
+                      (λ s₁ top_ones. deeper h m depth s₁ (top_ones ++ others) (W.loop type new))
+                      (go h m (deeper h m depth) s' arguments new)
+                | none ↦ stuck
+              ])
+              (elim found [
+                | some (arguments, others) ↦
+                    Labelled others (length type.parameters)
+                      (λ s₁ top_ones. deeper h m depth s₁ (top_ones ++ others) (W.loop type body))
+                      (go h m (deeper h m depth) s arguments body)
+                | none ↦ stuck
+              ])
+      by_arguments (some (arguments, others)) loops =
+          label_meets goes h m (deeper h m depth) (calls_act depth) others (length type.parameters)
+            (λ s₁ top_ones. deeper h m depth s₁ (top_ones ++ others) (W.loop type new))
+            (λ s₁ top_ones. deeper h m depth s₁ (top_ones ++ others) (W.loop type body))
+            (λ s₁' s₁ top_ones same₁. loops type body good s₁' s₁ (top_ones ++ others) same₁)
+            (go h m (deeper h m depth) s' arguments new) (go h m (deeper h m depth) s arguments body)
+            (walk_right goes h m (deeper h m depth) (calls_act depth) loops body [] [] good s' s arguments arguments same
+              none_waits tt)
+      by_arguments none _ = tt
+
+  -- The walked code does what the code does, with the same rounds and calls.
+  walk_meets : (depth : ℕ) (code : Code) → fine (walk goes code [] []) ≡ true → (s : State) (vs : Stack)
+      → Meets goes (follow h m depth s vs (walk goes code [] [])) (follow h m depth s vs code)
+  walk_meets depth code good s vs =
+      walk_right goes h m (deeper h m depth) (calls_act depth) (loops_meet depth) code [] [] good s s vs vs
+        (record { store = refl; count = refl; stays = λ _ _. refl }) none_waits tt
+
+-- ---- A function
+
+mod _ (h : Host) (m : Module) where
+  -- A caller sees nothing of the callee's locals.
+  meets_returns : (goes : ℕ → Bool) (o' o : Outcome) → Meets goes o' o → Returns o' o
+  unfolding after_call
+  meets_returns _ _ stuck _ = λ _ _ _. inl refl
+  meets_returns goes o' (finished s vs) (s', is, same) = λ count caller others.
+      inr (subst (λ (o : Outcome). Grown (after_call count caller others o) (after_call count caller others (finished s vs)))
+        (sym is) (ap (λ (t : Store). finished (record caller { store = t }) (vs ++ others)) same.store))
+  meets_returns goes o' (branching zero s vs) (s', is, same) = λ count caller others.
+      inr (subst (λ (o : Outcome).
+          Grown (after_call count caller others o) (after_call count caller others (branching zero s vs))) (sym is)
+        (subst (λ (t : Store).
+            Grown (after_call count caller others (branching zero (record { store = t; locals = [] }) vs))
+              (after_call count caller others (branching zero s vs))) (sym same.store)
+          (grown_refl (after_call count caller others (branching zero s vs)))))
+  meets_returns goes o' (branching (suc _) _ _) (_, is, _) = λ count caller others.
+      inl refl
+  meets_returns goes o' (returning s vs) (s', is, same) = λ count caller others.
+      inr (subst (λ (o : Outcome).
+          Grown (after_call count caller others o) (after_call count caller others (returning s vs))) (sym is)
+        (subst (λ (t : Store).
+            Grown (after_call count caller others (returning (record { store = t; locals = [] }) vs))
+              (after_call count caller others (returning s vs))) (sym same.store)
+          (grown_refl (after_call count caller others (returning s vs)))))
+  meets_returns _ _ (trapping t) is = λ count caller others.
+      inr (subst (λ (o : Outcome).
+          Grown (after_call count caller others o) (after_call count caller others (trapping t))) (sym is)
+        (grown_refl (trapping t)))
+  meets_returns _ _ (out_of_fuel t) is = λ count caller others.
+      inr (subst (λ (o : Outcome).
+          Grown (after_call count caller others o) (after_call count caller others (out_of_fuel t))) (sym is)
+        (grown_refl (out_of_fuel t)))
+
+  returns_trans : {o p q : Outcome} → Returns o p → Returns p q → Returns o q
+  returns_trans first second = λ count caller others. ahead_trans (first count caller others) (second count caller others)
+
+  -- With any fuel, one code may stand for the other, as a function's.
+  abbrev Better : (new old : Code) → Type 0
+  Better new old = (s : State) (fuel : ℕ) → (more : ℕ) × Returns (run h m fuel s [] new) (run h m more s [] old)
+
+  better_same : (code : Code) → Better code code
+  better_same code s fuel = (fuel, λ count caller others. inr (grown_refl _))
+
+  better_trans : {a b c : Code} → Better a b → Better b c → Better a c
+  better_trans first second s fuel =
+      let (more, it) = first s fuel in let (most, it') = second s more in (most, returns_trans it it')
+
+  walk_better : (goes : ℕ → Bool) (code : Code) → fine (walk goes code [] []) ≡ true → Better (walk goes code [] []) code
+  walk_better goes code good s fuel =
+      let (more, last) = follow_runs h m fuel s [] code in
+      (more, returns_trans
+        (ahead_returns m (inr (run_follows h m fuel fuel (omega only) s [] (walk goes code [] []))))
+        (returns_trans (meets_returns goes _ _ (walk_meets goes h m fuel code good s [])) (ahead_returns m last)))
+
+  walked_better : (fuel stay : ℕ) (code : Code) → Better (walked fuel stay code) code
+  unfolding walked
+  walked_better zero _ code = better_same code
+  walked_better (suc fuel) stay code =
+      let goes : ℕ → Bool = λ x. not (has stay x) in
+      by_test (fine (walk goes code [] []))
+        (λ good. rw good (walk_better goes code good))
+        λ lost_one. rw lost_one (walked_better fuel (bit_or stay (lost_from (walk goes code [] []) 0)) code)
+
+  -- A function's tidied code may stand for it.
+  pub tidied_stands : (f : W.Function) → StandsFor h m (tidied f) f
+  unfolding tidied
+  tidied_stands f = record {
+    same_type = refl;
+    body = λ store arguments _ fuel.
+        better_trans (walked_better 8 (needed_in (tidy_once f.body)) (tidy_once f.body))
+          (walked_better 8 (needed_in f.body) f.body) (record { store = store; locals = entered f arguments }) fuel;
+  }

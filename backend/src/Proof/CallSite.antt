@@ -65,10 +65,6 @@ pub reverse_reverse_aux : (l r s : Stack) → reverse_aux (reverse_aux l r) s �
 reverse_reverse_aux [] r s = refl
 reverse_reverse_aux (x ∷ xs) r s = reverse_reverse_aux xs (x ∷ r) s
 
-pub append_nil : (l : Stack) → l ++ [] ≡ l
-append_nil [] = refl
-append_nil (x ∷ xs) = ap (x ∷◌) (append_nil xs)
-
 -- The address for a call's result: the home's, if the result goes there, else 0. Only the first is passed.
 abbrev pub place_at : Activation → Home → ℕ
 place_at this home = cond (fits_two_words home.size) 0 (home_address this home)

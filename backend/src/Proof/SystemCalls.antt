@@ -3,6 +3,7 @@
 -- contract says (`Host.HostContract`): what MIR's request may get, and the bytes that its reply
 -- writes, which are the bytes that MIR's reply writes.
 
+from WasmBackend.Proof.Lists use any_set, set_other, set_same
 from WasmBackend.Bodies use Link
 from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌/◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Machine use bit
@@ -24,7 +25,7 @@ from RattleMiniProof.Objects.Claims use IsOf
 from RattleMiniProof.Objects.Typing use encoding_of
 use WasmBackend.Bodies as B
 from WasmBackend.Proof.Host use word_of
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, true, ◌&&◌
 from RattleLanguage.Bytes use Bytes, Range, from_list, from_offset, in_range, overlap, overwrite, range
 from RattleLanguage.Layout.Scalars use is_byte
 from RattleLanguage.Value use BlockId, Pointer, byte, no_provenance, uninit
@@ -92,13 +93,12 @@ from WasmBackend.Proof.Reaches use Answers, Now, Platform, now_of, pauses, repli
 from RattleLanguage.MemoryOp use load
 from native.Bool use ltb
 from native.List use drop, get_elem?, get_or, set
-from std.Option use none-ne-some
 from RattleFunction.Agreement use Agree, IsWellFormed, MayBecome, has_byte, is_private, is_real, own_part
 from RattleFunction.Proofs.Blocks use Changes, any_at, by_equality, by_test, set_changes
 from RattleFunction.Proofs.Frame use Grows, change_agrees, change_grows
 from WasmBackend.Proof.Exposed use ExposedAreReal, set_keeps_real
 from WasmBackend.Proof.Areas use Ready, ready_set
-from WasmBackend.Proof.Accesses use set_other, set_same, store_is_writable, stored_well_formed
+from WasmBackend.Proof.Accesses use store_is_writable, stored_well_formed
 from std.List use List, [], map, reverse_aux, ◌++◌, ◌∷◌
 from native.List use length, length-append, length-map, length-replicate, length-take, replicate, take
 from RattleLanguage.Options use traverse
@@ -476,17 +476,6 @@ outside_holes _ [] _ _ _ = refl
 outside_holes part (hole ∷ rest) address is_in apart =
     grind_qf only (is_in, apart, outside_holes part rest address is_in (grind_qf only apart))
 
--- As `Accesses.any_set`, which is private there.
-any_same : {A : Type 0} (test : A → Bool) (list : List A) (index : ℕ) (old new : A)
-    → get_elem? list index ≡ some old
-    → test new ≡ test old
-    → any test (set list index new) ≡ any test list
-any_same _ [] _ old _ found _ = absurd (none-ne-some old found)
-any_same test (first ∷ rest) zero old new found same =
-    ap (λ b. b || any test rest) (same ∙ sym (ap test (some-injective _ _ found)))
-any_same test (first ∷ rest) (suc index) old new found same =
-    ap (λ b. test first || b) (any_same test rest index old new found same)
-
 -- The bytes of a list of numbers.
 from_numbers : (new : List ℕ) (i : ℕ) → i < length new
     → from_list (map (λ n. byte n no_provenance) new) i ≡ byte (get_or new i 0) no_provenance
@@ -600,7 +589,7 @@ mod _ (this : Activation) (before : Memory) (old : ℕ → ℕ) where
           λ outside. rw outside (filled.well_formed.has_bytes a)
 
     same_has_here : (a : ℕ) → any (has_byte a) (set m id nb) ≡ any (has_byte a) m
-    same_has_here a = any_same (has_byte a) m id block nb found refl
+    same_has_here a = any_set (has_byte a) m id block nb found refl
 
     well_formed : IsWellFormed this.setting (set m id nb) b'
     well_formed =

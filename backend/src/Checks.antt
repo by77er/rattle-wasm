@@ -35,7 +35,8 @@ from RattleLanguage.Syntax use
     Arms, Body, Function, Local, Operand, Rvalue, Statement, Ty, abort, arm, assign, binary, block,
     bulk, call, constant, copy, exit, float, ge, gt, local_types, loop, lt, maybe_nan, otherwise, read_constant,
     return, rounding_cast, skip, strict, switch, unreachable, usize, vector, with_storage, with_witness, ◌⨾◌
-from RattleMini.Index use Index, Indices, empty, node
+from RattleMini.Index use Indices
+from WasmBackend.Passes use passed_crates, passed_indices
 from native.Bool use eqb
 from native.List use get_elem?
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
@@ -352,19 +353,8 @@ check_function f = checked_with f (plain f.body)
 
 -- ---- Over the crates and their indices
 
-abbrev pub checked_index : Index Function → Index Function
-checked_index empty = empty
-checked_index (node lower id value higher) =
-    node (checked_index lower) id (λ u. check_function (value u)) (checked_index higher)
-
 abbrev pub checked_indices : Indices → Indices
-checked_indices it = record it { functions = checked_index it.functions }
-
-abbrev pub checked_functions : List (ℕ × Function) → List (ℕ × Function)
-checked_functions [] = []
-checked_functions (first ∷ rest) = (first.0, check_function first.1) ∷ checked_functions rest
+checked_indices = passed_indices check_function
 
 abbrev pub checked_crates : List CrateCode → List CrateCode
-checked_crates [] = []
-checked_crates (one ∷ rest) =
-    record one { functions = checked_functions one.functions } ∷ checked_crates rest
+checked_crates = passed_crates check_function

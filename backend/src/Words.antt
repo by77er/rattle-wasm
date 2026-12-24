@@ -91,6 +91,28 @@ low_part w = number_code (mask w) then one (W.binary W.i64 W.and)
 
 -- ---- What is known of a word before it runs
 
+abbrev pub same_width : Width → Width → Bool
+same_width Bits8 Bits8 = true
+same_width Bits16 Bits16 = true
+same_width Bits32 Bits32 = true
+same_width Bits64 Bits64 = true
+same_width _ _ = false
+
+-- Whether two words are the same, written the same way.
+unfoldable pub same_word : Word → Word → Bool
+same_word (number m) (number n) = eqb m n
+same_word (below m) (below n) = eqb m n
+same_word (above m) (above n) = eqb m n
+same_word (load v a) (load w b) = same_width v w && same_word a b
+same_word (binary add a b) (binary add c d) = same_word a c && same_word b d
+same_word (binary subtract a b) (binary subtract c d) = same_word a c && same_word b d
+same_word _ _ = false
+
+-- Whether a choice gives 0 if `a` is 0, and else 1: so an option whose none is a pointer's 0 tells its variant.
+abbrev pub is_niche : (test a b : Word) → Bool
+is_niche (binary is_below c (number (suc zero))) a (number (suc zero)) = same_word c a
+is_niche _ _ _ = false
+
 -- The most that a remainder by this word can be, and `m` shifted right by it.
 abbrev pub below_most : Word → ℕ
 below_most (number (suc n)) = n
@@ -125,7 +147,7 @@ most_of (binary shift_right a b) = shifted_most (most_of a) b
 most_of (binary is_equal _ _) = 1
 most_of (binary is_below _ _) = 1
 most_of (binary is_less _ _) = 1
-most_of (choose _ a b) = max (most_of a) (most_of b)
+most_of (choose test a b) = cond (is_niche test a b) 1 (max (most_of a) (most_of b))
 most_of _ = mask Bits64
 
 -- Whether the word is known to fit in `w`, so that its low part is the word itself.
@@ -135,28 +157,6 @@ fits_in w a = leb (most_of a) (mask w)
 -- The low `w` of a word, unless it is known to `fit`.
 abbrev pub kept_part : (fits : Bool) → Width → Code
 kept_part fits w = cond fits done (low_part w)
-
-abbrev pub same_width : Width → Width → Bool
-same_width Bits8 Bits8 = true
-same_width Bits16 Bits16 = true
-same_width Bits32 Bits32 = true
-same_width Bits64 Bits64 = true
-same_width _ _ = false
-
--- Whether two words are the same, written the same way.
-unfoldable pub same_word : Word → Word → Bool
-same_word (number m) (number n) = eqb m n
-same_word (below m) (below n) = eqb m n
-same_word (above m) (above n) = eqb m n
-same_word (load v a) (load w b) = same_width v w && same_word a b
-same_word (binary add a b) (binary add c d) = same_word a c && same_word b d
-same_word (binary subtract a b) (binary subtract c d) = same_word a c && same_word b d
-same_word _ _ = false
-
--- Whether a choice gives 0 if `a` is 0, and else 1: so an option whose none is a pointer's 0 tells its variant.
-abbrev pub is_niche : (test a b : Word) → Bool
-is_niche (binary is_below c (number (suc zero))) a (number (suc zero)) = same_word c a
-is_niche _ _ _ = false
 
 abbrev pub unary_code : Unary → Code
 unary_code (zero_extend w) = number_code (mask w) then one (W.binary W.i64 W.and)

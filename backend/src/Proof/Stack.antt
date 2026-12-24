@@ -6,41 +6,26 @@
 -- may read (`Frame.is_readable_in`) only shrinks either way: a new block's bytes were the frame's
 -- own before, and a freed block's bytes are again.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌^◌
+from WasmBackend.Proof.Lists use set_other, set_same
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌^◌
 from RattleFunction.Agreement use IsWellFormed, block_is, has_byte, is_own, is_real, lies_on
 from RattleFunction.Processor use Setting
 from RattleFunction.Proofs.Blocks use Changes, any_at, any_found, by_equality, by_test, unknown_block
 from RattleFunction.Proofs.Frame use block_found
 from RattleLanguage.Bytes use Range, in_range, overlap
-from RattleLanguage.Options use all, any
+from RattleLanguage.Options use any
 from RattleLanguage.Syntax use StaticId
 from RattleLanguage.Value use BlockId
 from RattleMemory.Memory use Block, Memory, has_address, holds_static, is_clear_of, is_stack
-from WasmBackend.Proof.Accesses use set_other, set_same
 from WasmBackend.Proof.Frame use is_readable_in
 from native.Bool use all_below, ltb, of_all_below
 from native.List use get_elem?, set
 from std.Bool use Bool, false, not, true, ◌&&◌
-from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ## Lists
-
-pub append_nil : {A : Type 0} (list : List A) → list ++ [] ≡ list
-append_nil [] = refl
-append_nil (first ∷ rest) = ap (λ it. first ∷ it) (append_nil rest)
-
-pub all_at : {A : Type 0} (test : A → Bool) (list : List A) (index : ℕ) (a : A)
-    → all test list ≡ true
-    → get_elem? list index ≡ some a
-    → test a ≡ true
-all_at _ [] _ a _ found = absurd (none-ne-some a found)
-all_at test (first ∷ _) zero a passes found =
-    subst (λ it. test it ≡ true) (some-injective first a found) (grind_qf only passes)
-all_at test (_ ∷ rest) (suc index) a passes found =
-    all_at test rest index a (grind_qf only passes) found
 
 pub is_found : (test : Block → Bool) (memory : Memory) (id : BlockId) (block : Block)
     → get_elem? memory id ≡ some block
@@ -222,18 +207,6 @@ mod _ (setting : Setting) where
       | inr (inl old) ↦ inr old
       | inr (inr unknown) ↦ absurd (grind_qf only (rw unknown at has))
     ]
-
-    -- Each block keeps its id.
-    pub still_there : (other : BlockId) (block : Block)
-        → get_elem? memory other ≡ some block
-        → get_elem? after other ≡ some block
-    still_there other block found =
-        by_equality other id
-          (λ same. absurd (none-ne-some block (sym is_fresh ∙ ap (get_elem? memory) (sym same) ∙ found)))
-          λ differs. elim (changes.elsewhere other differs) [
-            | inl kept ↦ kept ∙ found
-            | inr (never, _) ↦ absurd (none-ne-some block (sym never ∙ found))
-          ]
 
     pub readable_was_private : (a : ℕ)
         → is_readable_in setting after a ≡ true

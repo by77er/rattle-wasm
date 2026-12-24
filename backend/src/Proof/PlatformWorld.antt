@@ -10,6 +10,7 @@
 -- `RattleMemory.Proofs.Memory` (Apache-2.0, Anthropic PBC), which keeps them private, with what a
 -- change keeps of each load.
 
+from WasmBackend.Proof.Lists use set_other, set_same
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from RattleLanguage.Bytes use Bytes, Range, from_offset, in_range, is_inside, overlap, overwrite, range
 from RattleLanguage.Options use any
@@ -47,7 +48,7 @@ from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from RattleFunction.Proofs.Blocks use by_equality, by_test, when_done
-from WasmBackend.Proof.Accesses use set_other, set_same, store_is_writable
+from WasmBackend.Proof.Accesses use store_is_writable
 
 -- ---- Results
 

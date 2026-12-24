@@ -50,10 +50,6 @@ add_statics (first ∷ rest) index = add_statics rest (insert first.id first ind
 abbrev pub with_inputs : Indices → Indices
 with_inputs it = record it { statics = add_statics (input_statics no_inputs) it.statics }
 
--- The ids of the loader's statics, in order: they go after the crates' in the build's list.
-abbrev pub input_ids : List StaticId
-input_ids = 2000 ∷ 2002 ∷ 2001 ∷ []
-
 mod _ (limits : CompilationConfig) (crates : List CrateCode) (it : Indices) (main : FunctionId)
     (ids : List StaticId) where
   abbrev pub source : Source

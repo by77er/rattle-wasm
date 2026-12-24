@@ -351,17 +351,6 @@ mod _ (h : Host) (m : Module) (platform : Platform) (answers : Answers) (Fits : 
           (only_then (cond (eqb c 0) b a) t (λ depth. suc (labels depth)) before fuel s
             (here fuel (omega only within))))
 
-  pub choose_ok : {labels : ℕ → ℕ} {tree : Locals → Tree (Op ⊕ Call) Flow} (c : ℕ) (a b : Code)
-      → Follows (λ depth. suc (labels depth)) tree (cond (eqb c 0) b a)
-      → (rest : Code) (fuel : ℕ) (before : Now) (locals : Locals) (s : State) (vs : Stack)
-      → Fits before.memory locals s
-      → Heard platform before s
-      → fuel ≤ limit
-      → After labels before (tree locals) vs rest (run h m fuel s (i32_of c ∷ vs) (W.if W.plain a b ⨾ rest))
-  choose_ok {labels} {tree} c a b body_ok rest fuel before locals s vs fits heard within =
-      choose_here {labels = labels} c a b (λ fuel' within'. body_ok done fuel' before locals s [] fits heard within')
-        heard rest fuel vs within
-
   -- ---- Loops
 
   abbrev pub round : (Locals → Tree (Op ⊕ Call) Flow) → Locals → Tree (Op ⊕ Call) (Locals ⊎ Flow)

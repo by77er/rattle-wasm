@@ -6,6 +6,8 @@
 -- moves the bytes to a fresh mapping past the memory it had given, or refuses. When the host moves
 -- them, MIR chooses the host's address; when it refuses, MIR refuses too.
 
+from WasmBackend.Proof.Lists use all_of, append_nil, set_none, set_other, set_same
+from WasmBackend.Proof.Copies use clear_unless_shared
 from WasmBackend.Bodies use Link
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleLanguage.Bytes use Bytes, Range, from_offset, in_range, overlap, overwrite, range
@@ -19,9 +21,9 @@ from RattleMemory.Result use Result, assumed, done, impossible, undefined, ◌>>
 from RattleMemory.Proofs.Memory use IfDone, if_done-bind
 from RattleFunction.Proofs.Blocks use PointsInto, by_test, load_is_possible, load_reads
 from WasmBackend.Proof.Alone use remap_alone
-from native.Bool use all_below_of_forall, eqb, ltb
+from native.Bool use eqb, ltb
 from native.List use get_elem?, length, set
-from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
@@ -92,7 +94,6 @@ from RattleFunction.Proofs.Frame use block_found
 from WasmBackend.Proof.Areas use Ready, ready_added, ready_bytes, ready_set
 from WasmBackend.Proof.Exposed use fresh_keeps_real, set_keeps_real
 from RattleFunction.Proofs.Blocks use Changes, append_changes, by_equality
-from WasmBackend.Proof.Stack use append_nil
 from RattleFunction.Agreement use Agree, IsWellFormed, MayBecome, has_byte, is_real, own_part
 from RattleFunction.Processor use Setting
 from RattleFunction.Proofs.Blocks use any_at, any_found
@@ -214,47 +215,6 @@ stores_new f moved (suc n) bytes =
       grind_qf only (get_last f nb, set_last f nb (new_block pages (range moved (suc n)) c)),
       λ i inside. grind_qf only inside)
 
-all_of : {A : Type 0} (test : A → Bool) (xs : List A)
-    → ((k : ℕ) (x : A) → get_elem? xs k ≡ some x → test x ≡ true)
-    → all test xs ≡ true
-all_of _ [] _ = refl
-all_of test (x ∷ xs) each =
-    grind_qf only (each 0 x refl, all_of test xs (λ k y found. each (suc k) y found))
-
-clear_unless_shared : (new : Range) (old : Block)
-    → ((address : ℕ) → in_range new address ≡ true → has_address old address ≡ false)
-    → is_clear_of new old ≡ true
-clear_unless_shared new old apart =
-    by_test (old.live && overlap old.addresses new)
-      (λ overlaps. rw overlaps (
-        all_below_of_forall new.size (λ i. not (has_address old (new.start + i)))
-          λ i less. grind_qf only (apart (new.start + i) (grind_qf only less))))
-      λ is_apart. rw is_apart
-
-get_set_same : {A : Type 0} (list : List A) (index : ℕ) (old new : A)
-    → get_elem? list index ≡ some old
-    → get_elem? (set list index new) index ≡ some new
-get_set_same [] _ old _ found = absurd (cc only found)
-get_set_same (_ ∷ _) zero _ _ _ = refl
-get_set_same (_ ∷ rest) (suc index) old new found = get_set_same rest index old new found
-
-get_set_other : {A : Type 0} (list : List A) (index other : ℕ) (new : A)
-    → ¬ (other ≡ index)
-    → get_elem? (set list index new) other ≡ get_elem? list other
-get_set_other [] _ _ _ _ = refl
-get_set_other (_ ∷ _) zero zero _ differs = absurd (differs refl)
-get_set_other (_ ∷ _) zero (suc _) _ _ = refl
-get_set_other (_ ∷ _) (suc _) zero _ _ = refl
-get_set_other (_ ∷ rest) (suc index) (suc other) new differs =
-    get_set_other rest index other new λ same. differs (ap suc same)
-
-get_set_none : {A : Type 0} (list : List A) (index : ℕ) (new : A)
-    → get_elem? list index ≡ none
-    → get_elem? (set list index new) index ≡ none
-get_set_none [] _ _ _ = refl
-get_set_none (_ ∷ _) zero _ found = absurd (cc only found)
-get_set_none (_ ∷ rest) (suc index) new found = get_set_none rest index new found
-
 -- A block of the memory after a block is set: the new one, or one that was there.
 pub set_found : (memory : Memory) (id k : BlockId) (new b : Block)
     → get_elem? (set memory id new) k ≡ some b
@@ -265,12 +225,12 @@ set_found memory id k new b found =
         let is : k ≡ id = grind_qf only same in
         let here : get_elem? (set memory id new) id ≡ some b = ap (get_elem? (set memory id new)) (sym is) ∙ found in
         inl (is, by_old (get_elem? memory id) refl here))
-      λ differs. inr (sym (get_set_other memory id k new (grind_qf only differs)) ∙ found)
+      λ differs. inr (sym (set_other memory id k new (grind_qf only differs)) ∙ found)
   where
     by_old : (o : Option Block) → get_elem? memory id ≡ o
         → get_elem? (set memory id new) id ≡ some b → b ≡ new
-    by_old (some old) is here = some-injective _ _ (sym here ∙ get_set_same memory id old new is)
-    by_old none is here = absurd (cc only (sym here ∙ get_set_none memory id new is))
+    by_old (some old) is here = some-injective _ _ (sym here ∙ set_same memory id old new is)
+    by_old none is here = absurd (cc only (sym here ∙ set_none memory id new is))
 
 -- ---- MIR's remapping at the host's address
 
@@ -327,13 +287,15 @@ mod _ (m : Memory) (p : Pointer) (size ns moved : ℕ) where
                 f_is ∙ ap (λ x. set x id (freed_block old p size)) same_m in
               let clear_f : all (is_clear_of (range moved ns)) f.1 ≡ true =
                 all_of (is_clear_of (range moved ns)) f.1 λ k b found.
-                  clear_unless_shared (range moved ns) b λ a inside.
-                    elim (set_found m id k (freed_block old p size) b (ap (λ x. get_elem? x k) (sym f_m) ∙ found)) [
-                      | inl (_, is_freed) ↦
-                          let was = clear id old a points_m.1 (grind_qf only inside) (grind_qf only inside) in
-                          rw (is_freed) (grind_qf only was)
-                      | inr was ↦ clear k b a was (grind_qf only inside) (grind_qf only inside)
-                    ] in
+                  clear_unless_shared (range moved ns) b λ a inside has.
+                    let none_there : has_address b a ≡ false =
+                      elim (set_found m id k (freed_block old p size) b (ap (λ x. get_elem? x k) (sym f_m) ∙ found)) [
+                        | inl (_, is_freed) ↦
+                            let was = clear id old a points_m.1 (grind_qf only inside) (grind_qf only inside) in
+                            rw (is_freed) (grind_qf only was)
+                        | inr was ↦ clear k b a was (grind_qf only inside) (grind_qf only inside)
+                      ] in
+                    cc only (none_there, has) in
               let nb = new_block pages (range moved ns) zeros in
               let mapped_is = maps_at f.1 moved ns positive at_page small clear_f in
               let (c, stored_is, c_is) = stores_new f.1 moved ns l.0 in
@@ -412,7 +374,7 @@ mod _ (this : Activation) {memory : Memory} {bytes : ℕ → ℕ} {store : Store
   freed_later =
       get_before_last (set memory id freed) nb id
         (λ same. absurd (omega only (get_inside memory id old points.1, same, length_later)))
-      ∙ get_set_same memory id old freed points.1
+      ∙ set_same memory id old freed points.1
 
   pub nb_later : get_elem? later (length memory) ≡ some nb
   nb_later = ap (get_elem? later) (sym length_later) ∙ get_last (set memory id freed) nb
@@ -422,7 +384,7 @@ mod _ (this : Activation) {memory : Memory} {bytes : ℕ → ℕ} {store : Store
   kept_later k b found differs =
       get_before_last (set memory id freed) nb k
         (λ same. absurd (omega only (get_inside memory k b found, same, length_later)))
-      ∙ get_set_other memory id k freed differs ∙ found
+      ∙ set_other memory id k freed differs ∙ found
 
   pub later_found : (k : BlockId) (b : Block) → get_elem? later k ≡ some b
       → ((k ≡ length memory) × (b ≡ nb)) ⊎ (((k ≡ id) × (b ≡ freed)) ⊎ (get_elem? memory k ≡ some b))
@@ -541,7 +503,7 @@ mod _ (this : Activation) {memory : Memory} {bytes : ℕ → ℕ} {store : Store
       → get_elem? later k ≡ get_elem? memory k
   later_same k not_id not_new =
       get_before_last (set memory id freed) nb k (λ same. not_new (same ∙ length_later))
-      ∙ get_set_other memory id k freed not_id
+      ∙ set_other memory id k freed not_id
 
   own_none : (m : Memory) (k : BlockId) (b : Block) → get_elem? m k ≡ some b → is_stack b.kind ≡ false
       → own_part this.setting m k ≡ none

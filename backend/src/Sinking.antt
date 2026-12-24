@@ -25,7 +25,8 @@ from RattleLanguage.Syntax use
     load, loop, method, mul_add, operand, otherwise, read_constant, return, rounding_cast,
     saturating_cast, size_from, skip, store, switch, table_part, truncating_cast, unaligned, unary,
     unreachable, variant_at, variant_of, vector, with_storage, with_witness, ◌⨾◌
-from RattleMini.Index use Index, Indices, empty, node
+from RattleMini.Index use Indices
+from WasmBackend.Passes use passed_crates, passed_indices
 from native.Bool use eqb
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -223,18 +224,8 @@ sink_function f = sunk_with f (sink_body (dead_in f) f.body)
 
 -- ---- Over the crates and their indices
 
-abbrev pub sunk_index : Index Function → Index Function
-sunk_index empty = empty
-sunk_index (node lower id value higher) =
-    node (sunk_index lower) id (λ u. sink_function (value u)) (sunk_index higher)
-
 abbrev pub sunk_indices : Indices → Indices
-sunk_indices it = record it { functions = sunk_index it.functions }
-
-abbrev pub sunk_functions : List (ℕ × Function) → List (ℕ × Function)
-sunk_functions [] = []
-sunk_functions (first ∷ rest) = (first.0, sink_function first.1) ∷ sunk_functions rest
+sunk_indices = passed_indices sink_function
 
 abbrev pub sunk_crates : List CrateCode → List CrateCode
-sunk_crates [] = []
-sunk_crates (one ∷ rest) = record one { functions = sunk_functions one.functions } ∷ sunk_crates rest
+sunk_crates = passed_crates sink_function

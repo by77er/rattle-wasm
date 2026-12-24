@@ -6,38 +6,29 @@
 -- loads the word just below the pointer, which is the function's number (`Image.HasTables`), and the
 -- call is `call_indirect` through the module's table. What the link step puts in the table, that
 -- the entry at a function's number is its code (`Tabled`), is stated here, and proved for the
--- module that `Program.module_of` builds (`tabled_here`).
+-- module that `Program.base_module_of` builds (`tabled_here`).
 --
--- Adapted from Rattle's bootstrap proof, `bootstrap/proof/src/Operands/Callees.antt` (Copyright
--- 2026 Anthropic PBC, Apache-2.0): `has_method`, `never_holds`, `known_is_shallow`, `loads_word`,
--- `reads_behind` and the descriptor step of `code_by_pointer`.
+-- The descriptor step of `code_by_pointer` is adapted from Rattle's bootstrap proof,
+-- `bootstrap/proof/src/Operands/Callees.antt` (Copyright 2026 Anthropic PBC, Apache-2.0).
 
 from WasmBackend.Bodies use Link
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.assembler.specs.Instructions use Bits64
-use Rattle.assembler.specs.Machine as Machine
-from Rattle.x64_refinement.specs.Lemmas.Values use low_part_of_bytes, word_bytes-load
-from RattleDenotation.Context use Context
-from RattleDenotation.Expressions use
-    Locals, callee_too_deep, holds_of, method_of, read_callee, read_known,
-    read_pointee
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleDenotation.Expressions use Locals, read_callee, read_pointee
 from RattleDenotation.Operations use Invocation
-from RattleLanguage.Options use bind, is_some, traverse
-from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Options use bind, is_some
+from RattleLanguage.Proofs.Options use bind_found
 from RattleLanguage.Syntax use
-    FunctionRef, GenericArg, TraitId, from_table, function, indirect, indirect_c, known, method,
-    table_part
-from RattleLanguage.Types use Concrete, Declarations, from_args, instantiate, lookup, witness_of
+    FunctionRef, GenericArg, from_table, function, indirect, indirect_c, known, method, table_part
+from RattleLanguage.Types use Concrete
 from RattleLanguage.Value use Callee, Value
 from RattleMemory.Memory use Memory
 from RattleMini.Item use function_item
 from RattleMini.Operands use callee_code, callee_pointer, code_behind, item_address
-from RattleMini.Words use Word, address_of, load
+from RattleMini.Words use Word, address_of
 from RattleMiniProof.Host use HasWord
 from RattleMiniProof.Invariant use Heap
 from RattleMiniProof.Machine.Meaning use CanCompute, value
 from RattleMiniProof.Machine.Scene use Is
-from RattleMiniProof.Machine.Words use read_is_word
 use RattleMachine.History
 from Wasm.Interpreter use Host, after_call, compute, finished, perform, run
 from Wasm.Step use Stack, State, entry_in
@@ -45,7 +36,7 @@ use Wasm.Syntax as W
 from Wasm.Syntax use Code, FunctionType, Module, done, function_in, i32_of, i64_of, own, ◌then◌, ◌⨾◌
 from WasmBackend.Bodies use call_target, first_own
 from WasmBackend.Proof.Assigning use Poised, scene_at
-from WasmBackend.Proof.Callees use pointer_found, tables
+from WasmBackend.Proof.Callees use image_byte, known_is_shallow, pointer_found, reads_behind, same_method, tables
 from RattleMini.Words use
     binary, number, subtract
 from WasmBackend.Proof.Promoting use PushesPlaced, words_run_placed
@@ -67,123 +58,23 @@ from WasmBackend.Proof.WordCode use Helps, code_frame
 from WasmBackend.Words use word_code
 from WasmCompiler.Correct use then-then
 from WasmBackend.Proof.Kept use Goes
-from native.Bool use eqb
 from native.List use get_elem?, length
-from std.Bool use Bool, false, true
+from std.Bool use true
 from std.List use List, [], reverse_aux, ◌∷◌
 from std.Logic use inl, inr
-from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Option use none, none-ne-some, some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 from RattleLanguage.Options use only_if
 from native.Bool use ltb
 from RattleMini.Linker.Directory use hash
 from RattleMini.Source use Source
-from WasmBackend.Program use Layout, Tree, data_bytes, find, image, laid, leaf, main_is_first, module_of, numbered, places_in, table_of
+from WasmBackend.Program use Layout, Tree, data_bytes, find, image, laid, leaf, main_is_first, base_module_of, numbered, places_in, table_of
 from WasmBackend.Proof.Linking use Listed, laid_keeps, numbered_places
-
--- ---- MIR's methods of a known witness
-
-has_method :
-    (declarations : Declarations) (witness : Concrete) (trait : TraitId) (index : ℕ)
-    (more : List Concrete) (callee : Callee)
-    → method_of declarations witness trait index more ≡ some callee
-    → is_some (method_of declarations witness trait index []) ≡ true
-has_method declarations (witness_of id arguments) trait index more callee found =
-    let (impl, has_impl, first) = bind_found (declarations.impls id) _ found in
-    let (terms, has_terms, second) =
-      bind_found (instantiate declarations impl.generics (from_args arguments)) _ first in
-    let (entry, has_entry, third) = bind_found (get_elem? impl.methods index) _ second in
-    let (own', has_own, fourth) = bind_found (traverse (lookup terms) entry.1) _ third in
-    let (test, _) = only_if_found (eqb impl.trait trait) _ fourth in
-    rw (has_impl, has_terms, has_entry, has_own, test)
-has_method _ _ _ _ _ callee found = absurd (none-ne-some callee found)
-
-never_holds : {A : Type 0} (option : Option A) (test : A → Bool)
-    → ((a : A) → option ≡ some a → test a ≡ false)
-    → holds_of option test ≡ false
-never_holds none _ _ = refl
-never_holds (some a) _ fails = fails a refl
-
-same_known : (context : Context) (locals : Locals) (arguments : List GenericArg)
-    → traverse (read_known context locals) arguments
-      ≡ traverse (read_known context λ _. none) arguments
-same_known _ _ [] = refl
-same_known context locals (known index ∷ rest) =
-    ap (λ later. bind (lookup context.environment index) λ b. bind later λ it. some (b ∷ it))
-      (same_known context locals rest)
-same_known _ _ (_ ∷ _) = refl
-
-mod _ (context : Context) (locals : Locals) where
-  same_method : (witness trait index : ℕ) (more : List GenericArg)
-      → read_callee context locals (method (known witness) trait index more)
-        ≡ read_callee context (λ _. none) (method (known witness) trait index more)
-  same_method witness trait index more =
-      ap
-        (λ found.
-          bind (lookup context.environment witness)
-            λ own'. bind found (method_of context.declarations own' trait index))
-        (same_known context locals more)
-
-  known_is_shallow : (witness trait index : ℕ) (more : List GenericArg) (callee : Callee)
-      → read_callee context (λ _. none) (method (known witness) trait index more) ≡ some callee
-      → callee_too_deep context locals (method (known witness) trait index more) ≡ false
-  known_is_shallow witness trait index more callee found =
-      let (own', has_own, rest) = bind_found (lookup context.environment witness) _ found in
-      let (values, _, is_method) =
-        bind_found (traverse (read_known context λ _. none) more) _ rest in
-      never_holds (lookup context.environment witness) _ λ other is_other.
-        let same : own' ≡ other = some-injective _ _ (sym has_own ∙ is_other) in
-        rw (← same, has_method context.declarations own' trait index values callee is_method)
 
 -- ---- The word below a pointer
 
 mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap}
     {bytes : ℕ → ℕ} (now : Poised this scope locals h bytes) where
-  image_byte : (address n : ℕ)
-      → this.setting.image.bytes address ≡ some n
-      → ((rights_in this h).may_read address ≡ true) × (bytes address ≡ n) × address < 2 ^ 47
-  image_byte address n found =
-      let has : is_some (this.setting.image.bytes address) ≡ true = ap is_some found in
-      (grind_qf only has, now.well_formed.has_image address n found,
-        omega only (now.well_formed.is_mapped address (grind_qf only has)))
-
-  loads_word : (word : Word) (address n : ℕ)
-      → Is (scene_at now) word address
-      → HasWord this.setting.image address n
-      → Is (scene_at now) (load Bits64 word) n
-  unfolding CanCompute value
-  loads_word word address n it has =
-      let low : Machine.load 8 address bytes % 256 ^ 8 ≡ n % 256 ^ 8 =
-        low_part_of_bytes 8 _ n λ i inside.
-          word_bytes-load 8 address i bytes inside
-          ∙ ap (λ b. b % 256) (image_byte (address + i) _ (has.each i inside)).1
-          ∙ omega in
-      record {
-        can_compute = (it.can_compute,
-            λ a above below.
-              let within : (address ≤ a) × (a < address + 8) =
-                omega only (above, below, it.has_value) in
-              let is_at : address + (a - address) ≡ a = omega only within in
-              subst (λ b. (rights_in this h).may_read b ≡ true) is_at
-                (image_byte _ _ (has.each (a - address) (omega only within))).0);
-        has_value =
-            ap (λ a. Machine.load 8 a bytes) it.has_value
-            ∙ omega only (low, has.is_word, read_is_word Bits64 address bytes);
-      }
-
-  pub reads_behind : (word : Word) (address n : ℕ)
-      → Is (scene_at now) word (address + 8)
-      → HasWord this.setting.image address n
-      → Is (scene_at now) (code_behind word) n
-  unfolding CanCompute value
-  reads_behind word address n it has =
-      loads_word _ address n
-        (record {
-          can_compute = (it.can_compute, tt, tt);
-          has_value = omega only (it.has_value, (image_byte _ _ (has.each 0 omega)).2);
-        })
-        has
-
   -- A pointer to a callee: the word below it is the callee's number, where its function is placed.
   pub number_behind : (word : Word) (callee : Callee)
       → (origin : ℕ) × RattleMiniProof.Host.Describes this.image this.places
@@ -193,7 +84,7 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap}
         × Is (scene_at now) (code_behind word) index
   number_behind word callee (_, (address, is_at, same), is_word) =
       let (index, placed, has) = (tables now).descriptor callee address is_at in
-      (index, placed, reads_behind word address index (subst (Is (scene_at now) word) same is_word) has)
+      (index, placed, reads_behind now word address index (subst (Is (scene_at now) word) same is_word) has)
 
 -- The number of the callee behind a pointer is read from the image, which has none of the promoted homes' bytes.
 behind_placed : {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap} {bytes : ℕ → ℕ}
@@ -421,12 +312,12 @@ from_numbered callees c index found = elim (numbered_places 0 callees leaf c ind
 ]
 
 -- What the link step gives for the table: the entry at the number of each placed callee is its code.
-pub tabled_here : (source : Source) (layout : Layout) (m : Module) → module_of source layout ≡ some m
+pub tabled_here : (source : Source) (layout : Layout) (m : Module) → base_module_of source layout ≡ some m
     → (tree : Tree) × (end : ℕ)
       × (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf) ≡ some (tree, end))
       × ((c : Callee) (index : ℕ) → places_in tree (function_item c) ≡ some index
           → entry_in m index ≡ some (first_own + index))
-unfolding module_of
+unfolding base_module_of
 tabled_here source layout m is_module =
     let (found, is_laid, r1) =
       bind_found (laid source layout.statics 0 layout.datums (numbered 0 layout.callees leaf)) _ is_module in

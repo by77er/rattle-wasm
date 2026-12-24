@@ -5,7 +5,7 @@ from Wasm.Encoder use encoded
 from Wasm.Interpreter use Host, Outcome, finished, out_of_fuel, perform, trapping
 from Wasm.Memory use read_number, write_number
 from Wasm.Step use Event, Stack, Store
-from Wasm.Syntax use Module, Segment, Value, ValueTy, call, float, float_of, i32, i32_of, i64, i64_of, int
+from Wasm.Syntax use Function, Module, Segment, Value, ValueTy, call, float, float_of, i32, i32_of, i64, i64_of, int
 from Wasm.Valid use is_valid
 from native.List use get_elem?, get_or, length
 from native.Bool use leb, ltb
@@ -64,6 +64,12 @@ initial_bytes m start contents one a = ap (λ segments. with_segments (λ _. 0) 
 pub initial_pages : (m : Module) → (initial m).memory.pages ≡ m.pages
 unfolding initial
 initial_pages _ = refl
+
+-- What a module starts with doesn't depend on its functions.
+pub initial_functions : (m : Module) (functions : List Function)
+    → initial (record m { functions = functions }) ≡ initial m
+unfolding initial
+initial_functions _ _ = refl
 
 -- A module starts with no calls of the host.
 pub initial_history : (m : Module) → (initial m).history ≡ []

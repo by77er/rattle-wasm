@@ -1,0 +1,304 @@
+-- A module with some of its functions replaced.
+--
+-- `Replaces h m' m`: each function of `m'` may stand for the one of `m` with its number. That is a fact
+-- about runs in `m` alone (`Stands`), so a pass proves it for one function at a time. Then every run of
+-- `m'` may stand for one of `m` (`run_replaced`): with enough fuel, `m` ends alike, or has made the
+-- requests that `m'` made before it ran out. The fuel needn't be the same, and `m'` may have more
+-- functions than `m`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌
+from Wasm.Fuel use
+    Grown, grown_refl, grown_trans, perform_grows, perform_more_fuel, run_grows, run_more_fuel
+from Wasm.Interpreter use Host, Outcome, after_call, after_host, perform, run, stuck, trapping
+from Wasm.Step use Stack, State, Store, entered, entry_in, same_type, split
+from Wasm.Syntax use
+    Callee, Code, Function, FunctionType, Instr, Module, block, call, call_indirect, done, function_in, host, i32_of,
+    Value, if, loop, memory_grow, own, type_of, ◌⨾◌
+from WasmBackend.Proof.Following use
+    Ahead, Enough, Returns, ahead_returns, either_ahead, enough_block, enough_chain, enough_loop, later
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use cond
+from std.List use List, [], map, suffix_refl, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub ahead_trans : {o p q : Outcome} → Ahead o p → Ahead p q → Ahead o q
+ahead_trans _ (inl never) = inl never
+ahead_trans {q = q} (inl never) (inr it) = inl (sym (subst (λ (x : Outcome). Grown x q) never it))
+ahead_trans {o} {p} {q} (inr first) (inr second) = inr (grown_trans o p q first second)
+
+-- `f'` is called as `f` is, and with any fuel its body, given as many arguments as it takes, may stand for
+-- `f`'s with some.
+pub record StandsFor (h : Host) (m : Module) (f' f : Function) : Type 0 where
+  pub same_type : f'.type ≡ f.type
+  pub body : (store : Store) (arguments : Stack) → length arguments ≡ length f.type.parameters → (fuel : ℕ)
+      → (more : ℕ) × Returns (run h m fuel (record { store = store; locals = entered f' arguments }) [] f'.body)
+          (run h m more (record { store = store; locals = entered f arguments }) [] f.body)
+
+pub data Stands (h : Host) (m : Module) : (new old : Option Callee) → Type 0 where
+  -- A call of nothing is stuck.
+  nothing : {new : Option Callee} → Stands h m new none
+  hosts : {type : FunctionType} → Stands h m (some (host type)) (some (host type))
+  owns : {f' f : Function} → StandsFor h m f' f → Stands h m (some (own f')) (some (own f))
+
+pub record Replaces (h : Host) (m' m : Module) : Type 0 where
+  pub same_max : m'.max_pages ≡ m.max_pages
+  pub same_entries : (i : ℕ) → entry_in m' i ≡ entry_in m i
+  pub functions : (x : ℕ) → Stands h m (function_in m' x) (function_in m x)
+
+-- The host's answer to a call.
+same_host : (m' m : Module) → m'.max_pages ≡ m.max_pages
+    → (s : State) (x : ℕ) (type : FunctionType) (arguments rest : Stack) (reply : Option Wasm.Interpreter.Reply)
+    → after_host m' s x type arguments rest reply ≡ after_host m s x type arguments rest reply
+unfolding after_host
+same_host _ _ same s x type arguments rest (some reply) = rw same refl
+same_host _ _ _ _ _ _ _ _ none = refl
+
+abbrev and_first : Value → Option (Stack × Stack) → Option (Stack × Stack)
+and_first v o = elim o [ some (top, rest) ↦ some (v ∷ top, rest) | none ↦ none ]
+
+-- The arguments of a call are as many as it takes.
+split_length : (n : ℕ) (vs top rest : Stack) → split n vs ≡ some (top, rest) → length top ≡ n
+split_length zero _ top rest is = ap (λ (it : Stack × Stack). length it.0) (sym (some-injective _ _ is))
+split_length (suc n) [] top rest never = absurd (none-ne-some (top, rest) never)
+split_length (suc n) (v ∷ vs) top rest is = by_rest (split n vs) (λ it. split_length n vs it.0 it.1) is
+  where
+    by_rest : (o : Option (Stack × Stack)) → ((it : Stack × Stack) → o ≡ some it → length it.0 ≡ n)
+        → and_first v o ≡ some (top, rest)
+        → length top ≡ suc n
+    by_rest (some (top', rest')) shorter is =
+        ap (λ (it : Stack × Stack). length it.0) (sym (some-injective _ _ is)) ∙ ap suc (shorter (top', rest') refl)
+    by_rest none _ never = absurd (none-ne-some (top, rest) never)
+
+mod _ (h : Host) (m' m : Module) (is : Replaces h m' m) where
+  -- A call, given what each function of `m'` does.
+  call_replaced : (s : State) (vs : Stack) (x : ℕ) (goes : State → Code → Outcome)
+      → ((s' : State) (es : Code) → Enough (goes s' es) (λ fuel. run h m fuel s' [] es))
+      → (new old : Option Callee) → Stands h m new old
+      → Enough
+          (elim new [
+            | some (own f) ↦ elim (split (length f.type.parameters) vs) [
+              | some (arguments, others) ↦
+                  after_call (length f.type.results) s others
+                    (goes (record { store = s.store; locals = entered f arguments }) f.body)
+              | none ↦ stuck
+            ]
+            | some (host type) ↦ elim (split (length type.parameters) vs) [
+              | some (arguments, others) ↦
+                  after_host m' s x type arguments others (h s.store.history x arguments s.store.memory)
+              | none ↦ stuck
+            ]
+            | none ↦ stuck
+          ])
+          (λ fuel. elim old [
+            | some (own f) ↦ elim (split (length f.type.parameters) vs) [
+              | some (arguments, others) ↦
+                  after_call (length f.type.results) s others
+                    (run h m fuel (record { store = s.store; locals = entered f arguments }) [] f.body)
+              | none ↦ stuck
+            ]
+            | some (host type) ↦ elim (split (length type.parameters) vs) [
+              | some (arguments, others) ↦
+                  after_host m s x type arguments others (h s.store.history x arguments s.store.memory)
+              | none ↦ stuck
+            ]
+            | none ↦ stuck
+          ])
+  call_replaced _ _ _ _ _ _ none Stands.nothing = (0, inl refl)
+  call_replaced s vs x _ _ _ _ (Stands.hosts {type}) = finds (split (length type.parameters) vs)
+    where
+      finds : (found : Option (Stack × Stack))
+          → Enough
+              (elim found [
+                | some (arguments, others) ↦
+                    after_host m' s x type arguments others (h s.store.history x arguments s.store.memory)
+                | none ↦ stuck
+              ])
+              (λ _. elim found [
+                | some (arguments, others) ↦
+                    after_host m s x type arguments others (h s.store.history x arguments s.store.memory)
+                | none ↦ stuck
+              ])
+      finds (some (arguments, others)) =
+          let answer = h s.store.history x arguments s.store.memory in
+          (0, inr (subst (λ (o : Outcome). Grown o (after_host m s x type arguments others answer))
+            (sym (same_host m' m is.same_max s x type arguments others answer))
+            (grown_refl (after_host m s x type arguments others answer))))
+      finds none = (0, inl refl)
+  call_replaced s vs x goes runs _ _ (Stands.owns {f'} {f} stands) =
+      subst (λ (type : FunctionType). Enough
+          (elim (split (length type.parameters) vs) [
+            | some (arguments, others) ↦
+                after_call (length type.results) s others
+                  (goes (record { store = s.store; locals = entered f' arguments }) f'.body)
+            | none ↦ stuck
+          ])
+          (λ fuel. elim (split (length f.type.parameters) vs) [
+            | some (arguments, others) ↦
+                after_call (length f.type.results) s others
+                  (run h m fuel (record { store = s.store; locals = entered f arguments }) [] f.body)
+            | none ↦ stuck
+          ]))
+        (sym stands.same_type) (finds (split (length f.type.parameters) vs) refl)
+    where
+      finds : (found : Option (Stack × Stack)) → split (length f.type.parameters) vs ≡ found
+          → Enough
+              (elim found [
+                | some (arguments, others) ↦
+                    after_call (length f.type.results) s others
+                      (goes (record { store = s.store; locals = entered f' arguments }) f'.body)
+                | none ↦ stuck
+              ])
+              (λ fuel. elim found [
+                | some (arguments, others) ↦
+                    after_call (length f.type.results) s others
+                      (run h m fuel (record { store = s.store; locals = entered f arguments }) [] f.body)
+                | none ↦ stuck
+              ])
+      finds (some (arguments, others)) taken =
+          let (fuel, first) = runs (record { store = s.store; locals = entered f' arguments }) f'.body in
+          let (more, second) =
+            stands.body s.store arguments (split_length (length f.type.parameters) vs arguments others taken) fuel in
+          (more, ahead_trans (ahead_returns m first (length f.type.results) s others)
+            (second (length f.type.results) s others))
+      finds none _ = (0, inl refl)
+
+  entry_replaced : (s : State) (type : FunctionType) (goes : ℕ → Outcome) (does : ℕ → ℕ → Outcome)
+      → ((x : ℕ) → Enough (goes x) (λ fuel. does fuel x))
+      → (entry : Option ℕ)
+      → Enough
+          (elim entry [
+            | some x ↦ elim (function_in m' x) [
+              | some f ↦ cond (same_type (type_of f) type) (goes x) (trapping s.store)
+              | none ↦ stuck
+            ]
+            | none ↦ trapping s.store
+          ])
+          (λ fuel. elim entry [
+            | some x ↦ elim (function_in m x) [
+              | some f ↦ cond (same_type (type_of f) type) (does fuel x) (trapping s.store)
+              | none ↦ stuck
+            ]
+            | none ↦ trapping s.store
+          ])
+  entry_replaced s type goes does runs (some x) = finds (function_in m' x) (function_in m x) (is.functions x)
+    where
+      finds : (new old : Option Callee) → Stands h m new old
+          → Enough
+              (elim new [
+                | some f ↦ cond (same_type (type_of f) type) (goes x) (trapping s.store)
+                | none ↦ stuck
+              ])
+              (λ fuel. elim old [
+                | some f ↦ cond (same_type (type_of f) type) (does fuel x) (trapping s.store)
+                | none ↦ stuck
+              ])
+      finds _ none Stands.nothing = (0, inl refl)
+      finds _ _ (Stands.hosts {type = own_type}) =
+          let (fuel, it) = runs x in (fuel, either_ahead (same_type own_type type) (trapping s.store) it)
+      finds _ _ (Stands.owns {f'} {f} stands) =
+          let (fuel, it) = runs x in
+          (fuel, subst (λ (t : FunctionType).
+              Ahead (cond (same_type t type) (goes x) (trapping s.store))
+                (cond (same_type f.type type) (does fuel x) (trapping s.store))) (sym stands.same_type)
+            (either_ahead (same_type f.type type) (trapping s.store) it))
+  entry_replaced s _ _ _ _ none = (0, inr refl)
+
+  mutual
+    unfolding run perform
+    pub run_replaced : (fuel : ℕ) (s : State) (vs : Stack) (es : Code)
+        → Enough (run h m' fuel s vs es) (λ more. run h m more s vs es)
+    run_replaced zero s _ _ = (0, inr (suffix_refl s.store.history))
+    run_replaced (suc _) _ _ done = (1, inr refl)
+    run_replaced (suc fuel) s vs (i ⨾ es) =
+        later (λ more. run h m more s vs (i ⨾ es))
+          (enough_chain (λ s' vs'. run h m' fuel s' vs' es) (λ more s' vs'. run h m more s' vs' es)
+            (λ s' vs' more extra. run_more_fuel m h more extra s' vs' es)
+            (λ more s' vs'. run_grows m h more s' vs' es)
+            (λ s' vs'. run_replaced fuel s' vs' es)
+            (λ more. perform h m more s vs i) (λ more extra. perform_more_fuel m h more extra s vs i)
+            (perform h m' fuel s vs i) (perform_replaced fuel s vs i))
+
+    pub perform_replaced : (fuel : ℕ) (s : State) (vs : Stack) (i : Instr)
+        → Enough (perform h m' fuel s vs i) (λ more. perform h m more s vs i)
+    perform_replaced zero s _ _ = (0, inr (suffix_refl s.store.history))
+    perform_replaced (suc fuel) s vs (block type body) =
+        later (λ more. perform h m more s vs (block type body))
+          (enough_block (length type.results) (λ arguments. run h m' fuel s arguments body)
+            (λ more arguments. run h m more s arguments body)
+            (λ arguments more extra. run_more_fuel m h more extra s arguments body)
+            (λ arguments. run_replaced fuel s arguments body) (split (length type.parameters) vs))
+    perform_replaced (suc fuel) s vs (loop type body) =
+        later (λ more. perform h m more s vs (loop type body))
+          (enough_loop (length type.parameters) (λ arguments. run h m' fuel s arguments body)
+            (λ more arguments. run h m more s arguments body)
+            (λ arguments more extra. run_more_fuel m h more extra s arguments body)
+            (λ arguments. run_replaced fuel s arguments body)
+            (λ s' vs'. perform h m' fuel s' vs' (loop type body)) (λ more s' vs'. perform h m more s' vs' (loop type body))
+            (λ s' vs' more extra. perform_more_fuel m h more extra s' vs' (loop type body))
+            (λ more s' vs'. perform_grows m h more s' vs' (loop type body))
+            (λ s' vs'. perform_replaced fuel s' vs' (loop type body))
+            (split (length type.parameters) vs))
+    perform_replaced (suc fuel) s (i32_of c ∷ vs) (if type on_true on_false) =
+        later (λ more. perform h m more s (i32_of c ∷ vs) (if type on_true on_false))
+          (perform_replaced fuel s vs (block type (cond (eqb c 0) on_false on_true)))
+    perform_replaced (suc fuel) s (i32_of more ∷ vs) memory_grow =
+        (1, inr (rw is.same_max (grown_refl (perform h m 1 s (i32_of more ∷ vs) memory_grow))))
+    perform_replaced (suc fuel) s vs (call x) =
+        later (λ more. perform h m more s vs (call x))
+          (call_replaced s vs x (λ s' es. run h m' fuel s' [] es) (λ s' es. run_replaced fuel s' [] es)
+            (function_in m' x) (function_in m x) (is.functions x))
+    perform_replaced (suc fuel) s (i32_of i ∷ vs) (call_indirect type) =
+        later (λ more. perform h m more s (i32_of i ∷ vs) (call_indirect type))
+          (rw (is.same_entries i) (entry_replaced s type (λ x. perform h m' fuel s vs (call x))
+            (λ more x. perform h m more s vs (call x)) (λ x. perform_replaced fuel s vs (call x)) (entry_in m i)))
+    perform_replaced (suc _) s vs i = (1, inr (grown_refl (perform h m 1 s vs i)))
+
+-- ---- Modules that replace another
+
+-- Any function may stand for itself.
+pub stands_itself : (h : Host) (m : Module) (f : Function) → StandsFor h m f f
+stands_itself h m f = record {
+  same_type = refl;
+  body = λ store arguments _ fuel. (fuel, λ count caller rest. inr (grown_refl _));
+}
+
+-- The functions of a list that is changed and gets more at its end.
+changed_at : (change : Function → Function) (fs more : List Function) (j : ℕ)
+    → (get_elem? fs j ≡ none)
+      ⊎ ((f : Function) × (get_elem? fs j ≡ some f) × (get_elem? (map change fs ++ more) j ≡ some (change f)))
+changed_at _ [] _ _ = inl refl
+changed_at _ (f ∷ _) _ zero = inr (f, refl, refl)
+changed_at change (_ ∷ fs) more (suc j) = changed_at change fs more j
+
+-- Each function changed to one that may stand for it, and any functions after them.
+pub replaces_each : (h : Host) (m : Module) (change : Function → Function) (more : List Function)
+    → ((f : Function) → StandsFor h m (change f) f)
+    → Replaces h (record m { functions = map change m.functions ++ more }) m
+replaces_each h m change more stands = record {
+  same_max = refl;
+  same_entries = λ _. refl;
+  functions = λ x. by_import x (get_elem? m.imports x) refl;
+}
+  where
+    by_import : (x : ℕ) (o : Option FunctionType) → get_elem? m.imports x ≡ o
+        → Stands h m (function_in (record m { functions = map change m.functions ++ more }) x) (function_in m x)
+    by_import x (some _) is = rw is Stands.hosts
+    by_import x none is =
+        elim (changed_at change m.functions more (x - length m.imports)) [
+          | inl missing ↦ rw (is, missing) Stands.nothing
+          | inr (f, old, new) ↦ rw (is, old, new) (Stands.owns (stands f))
+        ]
+
+map_same : (fs : List Function) → map (λ f. f) fs ≡ fs
+map_same [] = refl
+map_same (f ∷ fs) = ap (λ rest. f ∷ rest) (map_same fs)
+
+-- More functions, that nothing calls.
+pub replaces_more : (h : Host) (m : Module) (more : List Function)
+    → Replaces h (record m { functions = m.functions ++ more }) m
+replaces_more h m more =
+    subst (λ (fs : List Function). Replaces h (record m { functions = fs ++ more }) m) (map_same m.functions)
+      (replaces_each h m (λ f. f) more (stands_itself h m))

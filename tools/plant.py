@@ -200,10 +200,28 @@ plant('constant-outlives-a-change', 'Checks', 'ignores x (fixed z _ _) = off x z
 plant('constant-may-be-a-nan', 'Checks', 'is_number f bits = is_pattern f bits && not (nan_bits f bits)', 'is_number f bits = is_pattern f bits')
 plant('constant-is-off', 'Checks', '[ fixed x (maybe_nan f) bits ]', '[ fixed x (maybe_nan f) 0 ]')
 
+# ---- The finished code, tidied
+
+plant('opposite-of-less-is-greater', 'Tidy', 'opposite (W.lt sign) = W.ge sign', 'opposite (W.lt sign) = W.gt sign')
+plant('any-number-is-a-flag', 'Tidy', 'is_flag _ = false', 'is_flag _ = true')
+plant('even-mask-keeps-a-flag', 'Tidy', 'cond (is_flag a && eqb (m % 2) 1) (widened a)', 'cond (is_flag a) (widened a)')
+plant('choice-of-a-negation-is-kept', 'Tidy', '(chosen b a test)', '(chosen a b test)')
+plant('arms-of-a-negation-are-kept', 'Tidy', 'pushed test (W.if type on_false on_true ⨾ rest)', 'pushed test (W.if type on_true on_false ⨾ rest)')
+plant('division-goes-unused', 'Tidy', 'may_trap (W.div _) = true', 'may_trap (W.div _) = false')
+plant('cut-float-goes-unused', 'Tidy', 'is_total (W.truncate _ _ _) = false', 'is_total (W.truncate _ _ _) = true')
+plant('code-after-a-test-is-dead', 'Tidy', 'leaves (W.br _) = true', 'leaves (W.br _) = true\nleaves (W.br_if _) = true')
+plant('value-waits-across-a-set', 'Tidy', '(cond (any_reads x (before_last es)) (all_pushed es', '(cond false (all_pushed es')
+plant('known-value-outlives-a-set', 'Tidy', 'cond (eqb x y || reads x e) (known_after x rest)', 'cond (eqb x y) (known_after x rest)')
+plant('old-value-is-known', 'Tidy', '((x, last_of es) ∷ forgotten x now)', '((x, last_of es) ∷ now)')
+plant('known-value-enters-a-loop', 'Tidy', 'walk (W.loop type body ⨾ rest) es _ = all_pushed es (W.loop type (walk body [] []) ⨾ walk rest [] [])', 'walk (W.loop type body ⨾ rest) es now = all_pushed es (W.loop type (walk body [] now) ⨾ walk rest [] [])')
+plant('value-on-the-stack-is-not-dropped', 'Tidy', 'drop_from es now next = cond (has_top (last_of es)) (W.drop ⨾ next [] now)', 'drop_from es now next = cond (has_top (last_of es)) (next [] now)')
+plant('lost-value-comes-out', 'Tidy', 'fine (W.frame _ _ _ _ ⨾ _) = false', 'fine (W.frame _ _ _ _ ⨾ rest) = fine rest')
+plant('lost-values-are-not-looked-for', 'Tidy', 'cond (fine new) new (walked fuel', 'cond true new (walked fuel')
+
 # ---- The module
 
-plant('padding-comes-after-the-entry', 'Padding', 'before_last more (last ∷ []) = more ++ [ last ]', 'before_last more (last ∷ []) = last ∷ more')
-plant('padding-shifts-the-functions', 'Padding', 'before_last more (first ∷ next ∷ rest) = first ∷ before_last more (next ∷ rest)', 'before_last more (first ∷ next ∷ rest) = more ++ (first ∷ next ∷ rest)')
+plant('padding-comes-after-the-entry', 'Program', '(replicate (padding (length m.functions)) empty_function ++ [ entry ])', '(entry ∷ replicate (padding (length m.functions)) empty_function)')
+plant('padding-shifts-the-functions', 'Program', 'functions = map tidied m.functions ++ (replicate (padding (length m.functions)) empty_function ++ [ entry ]);', 'functions = replicate (padding (length m.functions)) empty_function ++ (map tidied m.functions ++ [ entry ]);')
 
 plant('functions-start-at-one', 'Program', '(numbered 0 layout.callees leaf)', '(numbered 1 layout.callees leaf)')
 plant('functions-skip-a-number', 'Program', 'numbered (suc start) rest (insert', 'numbered (suc (suc start)) rest (insert')

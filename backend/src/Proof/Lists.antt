@@ -1,0 +1,74 @@
+-- Lists with an element replaced or one more at the end, and what a test says of them.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleLanguage.Options use all, any
+from native.List use get_elem?, set
+from std.Bool use Bool, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub append_nil : {A : Type 0} (list : List A) → list ++ [] ≡ list
+append_nil [] = refl
+append_nil (first ∷ rest) = ap (λ it. first ∷ it) (append_nil rest)
+
+-- ---- One element replaced
+
+pub set_same : {A : Type 0} (list : List A) (index : ℕ) (old new : A)
+    → get_elem? list index ≡ some old
+    → get_elem? (set list index new) index ≡ some new
+set_same [] _ old _ found = absurd (none-ne-some old found)
+set_same (_ ∷ _) zero _ _ _ = refl
+set_same (_ ∷ rest) (suc index) old new found = set_same rest index old new found
+
+pub set_other : {A : Type 0} (list : List A) (index other : ℕ) (new : A)
+    → ¬ (other ≡ index)
+    → get_elem? (set list index new) other ≡ get_elem? list other
+set_other [] _ _ _ _ = refl
+set_other (_ ∷ _) zero zero _ differs = absurd (differs refl)
+set_other (_ ∷ _) zero (suc _) _ _ = refl
+set_other (_ ∷ _) (suc _) zero _ _ = refl
+set_other (_ ∷ rest) (suc index) (suc other) new differs =
+    set_other rest index other new λ same. differs (ap suc same)
+
+pub set_none : {A : Type 0} (list : List A) (index : ℕ) (new : A)
+    → get_elem? list index ≡ none
+    → get_elem? (set list index new) index ≡ none
+set_none [] _ _ _ = refl
+set_none (_ ∷ _) zero _ found = absurd (cc only found)
+set_none (_ ∷ rest) (suc index) new found = set_none rest index new found
+
+-- ---- Tests
+
+pub all_at : {A : Type 0} (test : A → Bool) (list : List A) (index : ℕ) (a : A)
+    → all test list ≡ true
+    → get_elem? list index ≡ some a
+    → test a ≡ true
+all_at _ [] _ a _ found = absurd (none-ne-some a found)
+all_at test (first ∷ _) zero a passes found =
+    subst (λ it. test it ≡ true) (some-injective first a found) (grind_qf only passes)
+all_at test (_ ∷ rest) (suc index) a passes found =
+    all_at test rest index a (grind_qf only passes) found
+
+pub all_of : {A : Type 0} (test : A → Bool) (list : List A)
+    → ((index : ℕ) (a : A) → get_elem? list index ≡ some a → test a ≡ true)
+    → all test list ≡ true
+all_of _ [] _ = refl
+all_of test (first ∷ rest) each =
+    grind_qf only (each 0 first refl, all_of test rest (λ index a found. each (suc index) a found))
+
+pub any_more : {A : Type 0} (test : A → Bool) (list : List A) (last : A)
+    → any test (list ++ [ last ]) ≡ (any test list || test last)
+any_more _ [] _ = grind_qf
+any_more test (_ ∷ rest) last = grind_qf only (any_more test rest last)
+
+-- A change that a test doesn't see.
+pub any_set : {A : Type 0} (test : A → Bool) (list : List A) (index : ℕ) (old new : A)
+    → get_elem? list index ≡ some old
+    → test new ≡ test old
+    → any test (set list index new) ≡ any test list
+any_set _ [] _ old _ found _ = absurd (none-ne-some old found)
+any_set test (first ∷ rest) zero old new found same =
+    ap (λ b. b || any test rest) (same ∙ sym (ap test (some-injective _ _ found)))
+any_set test (first ∷ rest) (suc index) old new found same =
+    ap (λ b. test first || b) (any_set test rest index old new found same)

@@ -7,7 +7,8 @@
 -- `RattleFunction.Proofs.Blocks` (Apache-2.0), which keep them private, with the block's
 -- writability kept as well.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌, ◌%◌
+from WasmBackend.Proof.Lists use any_set, set_other, set_same
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌, ◌%◌
 from Rattle.assembler.specs.Machine use wrap
 from RattleDenotation.Expressions use Locals
 from RattleDenotation.Operations use on_memory
@@ -45,7 +46,7 @@ from WasmBackend.Words use Promoted, inside_frame
 from native.List use get_elem?, set
 from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use none-ne-some, some, some-injective
+from std.Option use some, some-injective
 from std.List use List, ◌∷◌, []
 
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
@@ -120,34 +121,6 @@ store_is_writable memory pointer size align bytes after is_positive went =
     (id, block, points, facts.0, facts.1)
 
 -- ## A store keeps the memory well formed
-
--- A change that a test doesn't see.
-any_set : {A : Type 0} (test : A → Bool) (list : List A) (index : ℕ) (old new : A)
-    → get_elem? list index ≡ some old
-    → test new ≡ test old
-    → any test (set list index new) ≡ any test list
-any_set _ [] _ old _ found _ = absurd (none-ne-some old found)
-any_set test (first ∷ rest) zero old new found same =
-    ap (λ b. b || any test rest) (same ∙ sym (ap test (some-injective _ _ found)))
-any_set test (first ∷ rest) (suc index) old new found same =
-    ap (λ b. test first || b) (any_set test rest index old new found same)
-
-pub set_same : {A : Type 0} (list : List A) (index : ℕ) (old new : A)
-    → get_elem? list index ≡ some old
-    → get_elem? (set list index new) index ≡ some new
-set_same [] _ old _ found = absurd (none-ne-some old found)
-set_same (_ ∷ _) zero _ _ _ = refl
-set_same (_ ∷ rest) (suc index) old new found = set_same rest index old new found
-
-pub set_other : {A : Type 0} (list : List A) (index other : ℕ) (new : A)
-    → ¬ (other ≡ index)
-    → get_elem? (set list index new) other ≡ get_elem? list other
-set_other [] _ _ _ _ = refl
-set_other (_ ∷ _) zero zero _ differs = absurd (differs refl)
-set_other (_ ∷ _) zero (suc _) _ _ = refl
-set_other (_ ∷ _) (suc _) zero _ _ = refl
-set_other (_ ∷ rest) (suc index) (suc other) new differs =
-    set_other rest index other new λ same. differs (ap suc same)
 
 -- The block that a store changed, but for its contents.
 old_block : (memory : Memory) (id : BlockId) (block : Block) (contents : ℕ → Byte)

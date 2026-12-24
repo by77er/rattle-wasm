@@ -1,0 +1,562 @@
+-- A run whose fuel counts only the rounds of loops and the calls.
+--
+-- `Wasm.Interpreter.run` spends fuel on every instruction, so code with one instruction less runs out
+-- elsewhere. `follow` gives the code between two rounds or calls for nothing. So a change of that code
+-- leaves the fuel of what comes after it as it was, and what the change does is an equation.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌^◌, ◌≤◌
+from Wasm.Fuel use
+    Grown, Labelled, Since, after_call_more, begins_keeps, begins_more, call_keeps, call_more, chain_keeps, chain_more,
+    compute_keeps, either_keeps, entry_keeps, entry_more, grown_refl, grown_trans, label_keeps,
+    perform_grows, perform_more_fuel, run_grows, run_more_fuel, since_earlier
+from Wasm.Interpreter use
+    Host, Outcome, Reply, after_call, after_host, after_label, branching, compute, finished, out_of_fuel, perform, run, stuck,
+    trapping
+from Wasm.Memory use grown
+from Wasm.Step use Stack, State, entered, entry_in, same_type, split, with_memory
+from Wasm.Syntax use
+    Callee, Code, Function, FunctionType, Instr, Module, block, call, call_indirect, done, function_in, host, i32_of, if, loop, memory_grow, own,
+    type_of, ◌⨾◌
+from native.Bool use eqb, leb
+from native.List use length
+from native.Nat use add_comm
+from std.Bool use Bool, cond, false, true
+from std.List use [], suffix_refl, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+-- Either arm of an `if`.
+arm_grows : (b : Bool) (does : Code → Outcome) (x y : Code) {o p : Outcome} → Grown (does x) o → Grown (does y) p
+    → Grown (does (cond b x y)) (cond b o p)
+arm_grows true _ _ _ it _ = it
+arm_grows false _ _ _ _ it = it
+
+-- ---- Enough fuel
+
+-- The instructions that spend it.
+abbrev is_deep : Instr → Bool
+is_deep (loop _ _) = true
+is_deep (call _) = true
+is_deep (call_indirect _) = true
+is_deep _ = false
+
+-- `o` may stand for `o'`, the outcome of code that it replaces: it is the same, or it ran out and made the
+-- first of the requests that `o'` shows. Nothing is asked where `o'` is stuck, as the code that this backend
+-- writes never is.
+abbrev pub Ahead : (o o' : Outcome) → Type 0
+Ahead o o' = (o' ≡ stuck) ⊎ Grown o o'
+
+-- With some fuel it may stand for what `does` ends as.
+abbrev pub Enough : Outcome → (does : ℕ → Outcome) → Type 0
+Enough o does = (fuel : ℕ) × Ahead o (does fuel)
+
+-- More fuel changes only a run that ran out.
+abbrev pub Climbs : (ℕ → Outcome) → Type 0
+Climbs does = (fuel extra : ℕ) → Grown (does fuel) (does (fuel + extra))
+
+ahead_grown : {o p q : Outcome} → Ahead o p → Grown p q → Ahead o q
+ahead_grown {q = q} (inl never) it = inl (sym (subst (λ (x : Outcome). Grown x q) never it))
+ahead_grown {o} {p} {q} (inr first) it = inr (grown_trans o p q first it)
+
+pub later : {o : Outcome} (does : ℕ → Outcome) → Enough o (λ fuel. does (suc fuel)) → Enough o does
+later _ (fuel, it) = (suc fuel, it)
+
+enough_arm : (b : Bool) (does : ℕ → Code → Outcome) (x y : Code) {o p : Outcome}
+    → Enough o (λ fuel. does fuel x) → Enough p (λ fuel. does fuel y)
+    → Enough (cond b o p) (λ fuel. does fuel (cond b x y))
+enough_arm true _ _ _ it _ = it
+enough_arm false _ _ _ _ it = it
+
+pub either_ahead : (b : Bool) {o p : Outcome} (other : Outcome) → Ahead o p → Ahead (cond b o other) (cond b p other)
+either_ahead true _ it = it
+either_ahead false other _ = inr (grown_refl other)
+
+mod _ (again : State → Stack → Outcome) (again' : ℕ → State → Stack → Outcome)
+    (climbs : (s : State) (vs : Stack) → Climbs (λ fuel. again' fuel s vs))
+    (grows : (fuel : ℕ) (s : State) (vs : Stack) → Since s.store.history (again' fuel s vs))
+    (runs : (s : State) (vs : Stack) → Enough (again s vs) (λ fuel. again' fuel s vs))
+    where
+  after_more : (s : State) (vs : Stack) (a : ℕ)
+      → (b : ℕ) × Ahead (again s vs) (again' (a + b) s vs)
+  after_more s vs a =
+      let (b, it) = runs s vs in
+      (b, subst (λ (n : ℕ). Ahead (again s vs) (again' n s vs)) (add_comm b a) (ahead_grown it (climbs s vs b a)))
+
+  -- One part after another.
+  pub enough_chain : (does : ℕ → Outcome) → Climbs does → (o : Outcome) → Enough o does
+      → Enough (elim o [ finished s' vs' ↦ again s' vs' | other ↦ other ])
+          (λ fuel. elim (does fuel) [ finished s' vs' ↦ again' fuel s' vs' | other ↦ other ])
+  enough_chain does _ o (a, inl never) =
+      (a, inl (ap (λ (x : Outcome). elim x [ finished s' vs' ↦ again' a s' vs' | other ↦ other ]) never))
+  enough_chain does more (finished s₁ vs₁) (a, inr same) =
+      let (b, it) = after_more s₁ vs₁ a in
+      let still : finished s₁ vs₁ ≡ does (a + b) =
+        subst (λ (x : Outcome). Grown x (does (a + b))) (sym same) (more a b) in
+      (a + b, subst (λ (x : Outcome).
+          Ahead (again s₁ vs₁) (elim x [ finished s' vs' ↦ again' (a + b) s' vs' | other ↦ other ])) still it)
+  enough_chain does _ (out_of_fuel t) (a, inr since) =
+      (a, inr (chain_keeps (again' a) (λ s' vs' since. since_earlier (again' a s' vs') since (grows a s' vs'))
+        (does a) since))
+  enough_chain does _ o (a, inr same) =
+      (a, inr (subst (λ (x : Outcome). Grown o (elim x [ finished s' vs' ↦ again' a s' vs' | other ↦ other ])) same
+        (grown_refl o)))
+
+  -- What a label makes of its code, where a branch to it goes on as `again` says.
+  enough_label : (rest : Stack) (n : ℕ) (does : ℕ → Outcome) → Climbs does → (o : Outcome) → Enough o does
+      → Enough (Labelled rest n (λ s' top. again s' (top ++ rest)) o)
+          (λ fuel. Labelled rest n (λ s' top. again' fuel s' (top ++ rest)) (does fuel))
+  unfolding after_label
+  enough_label rest n does _ o (a, inl never) =
+      (a, inl (ap (λ (x : Outcome). Labelled rest n (λ s' top. again' a s' (top ++ rest)) x) never))
+  enough_label rest n does more (branching zero s₁ inner) (a, inr same) =
+      let (b, it) = with_top (split n inner) in
+      let still : branching zero s₁ inner ≡ does (a + b) =
+        subst (λ (x : Outcome). Grown x (does (a + b))) (sym same) (more a b) in
+      (a + b, subst (λ (x : Outcome).
+          Ahead (Labelled rest n (λ s' top. again s' (top ++ rest)) (branching zero s₁ inner))
+            (Labelled rest n (λ s' top. again' (a + b) s' (top ++ rest)) x)) still it)
+    where
+      with_top : (found : Option (Stack × Stack))
+          → (b : ℕ) × Ahead (elim found [ some (top, _) ↦ again s₁ (top ++ rest) | none ↦ stuck ])
+              (elim found [ some (top, _) ↦ again' (a + b) s₁ (top ++ rest) | none ↦ stuck ])
+      with_top (some (top, _)) = after_more s₁ (top ++ rest) a
+      with_top none = (0, inl refl)
+  enough_label rest n does _ (out_of_fuel t) (a, inr since) =
+      (a, inr (label_keeps rest n (λ s' top. again' a s' (top ++ rest))
+        (λ s' top since. since_earlier (again' a s' (top ++ rest)) since (grows a s' (top ++ rest))) (does a) since))
+  enough_label rest n does _ o (a, inr same) =
+      (a, inr (subst (λ (x : Outcome).
+          Grown (after_label rest o) (Labelled rest n (λ s' top. again' a s' (top ++ rest)) x)) same
+        (grown_refl (after_label rest o))))
+
+pub enough_loop : (n : ℕ) (goes : Stack → Outcome) (does : ℕ → Stack → Outcome)
+    → ((arguments : Stack) → Climbs (λ fuel. does fuel arguments))
+    → ((arguments : Stack) → Enough (goes arguments) (λ fuel. does fuel arguments))
+    → (again : State → Stack → Outcome) (again' : ℕ → State → Stack → Outcome)
+    → ((s : State) (vs : Stack) → Climbs (λ fuel. again' fuel s vs))
+    → ((fuel : ℕ) (s : State) (vs : Stack) → Since s.store.history (again' fuel s vs))
+    → ((s : State) (vs : Stack) → Enough (again s vs) (λ fuel. again' fuel s vs))
+    → (found : Option (Stack × Stack))
+    → Enough
+        (elim found [
+          | some (arguments, rest) ↦ Labelled rest n (λ s' top. again s' (top ++ rest)) (goes arguments)
+          | none ↦ stuck
+        ])
+        (λ fuel. elim found [
+          | some (arguments, rest) ↦ Labelled rest n (λ s' top. again' fuel s' (top ++ rest)) (does fuel arguments)
+          | none ↦ stuck
+        ])
+enough_loop n goes does more runs again again' climbs grows again_runs (some (arguments, rest)) =
+    enough_label again again' climbs grows again_runs rest n (λ fuel. does fuel arguments) (more arguments)
+      (goes arguments) (runs arguments)
+enough_loop _ _ _ _ _ _ _ _ _ _ none = (0, inl refl)
+
+pub enough_block : (n : ℕ) (goes : Stack → Outcome) (does : ℕ → Stack → Outcome)
+    → ((arguments : Stack) → Climbs (λ fuel. does fuel arguments))
+    → ((arguments : Stack) → Enough (goes arguments) (λ fuel. does fuel arguments))
+    → (found : Option (Stack × Stack))
+    → Enough
+        (elim found [
+          | some (arguments, rest) ↦ Labelled rest n (λ s' top. finished s' (top ++ rest)) (goes arguments)
+          | none ↦ stuck
+        ])
+        (λ fuel. elim found [
+          | some (arguments, rest) ↦ Labelled rest n (λ s' top. finished s' (top ++ rest)) (does fuel arguments)
+          | none ↦ stuck
+        ])
+enough_block n goes does more runs =
+    enough_loop n goes does more runs finished (λ _. finished) (λ _ _ _ _. refl) (λ _ s _. suffix_refl s.store.history)
+      (λ s vs. (0, inr refl))
+
+-- What a caller sees of a callee's outcome: its store, and what is on its stack.
+abbrev pub Returns : (o o' : Outcome) → Type 0
+Returns o o' =
+    (count : ℕ) (caller : State) (rest : Stack)
+    → Ahead (after_call count caller rest o) (after_call count caller rest o')
+
+mod _ (m : Module) where
+  pub ahead_returns : {o o' : Outcome} → Ahead o o' → Returns o o'
+  unfolding after_call
+  ahead_returns (inl never) = λ count caller rest. inl (ap (after_call count caller rest) never)
+  ahead_returns {o} {o'} (inr it) = λ count caller rest. inr (after_call_more m count caller rest o o' it)
+
+  -- A function of the two modules may be another in each: `at` says what the first does as the second.
+  enough_call : (s : State) (vs : Stack) (x : ℕ) (goes : State → Code → Outcome) (does : ℕ → State → Code → Outcome)
+      → (host_says : State → (type : FunctionType) → Stack → Option Reply)
+      → (f : Option Callee)
+      → ((g : Function) (s' : State) → f ≡ some (own g)
+        → (fuel : ℕ) × Returns (goes s' g.body) (does fuel s' g.body))
+      → Enough
+          (elim f [
+            | some (own f) ↦ elim (split (length f.type.parameters) vs) [
+              | some (arguments, others) ↦
+                  after_call (length f.type.results) s others
+                    (goes (record { store = s.store; locals = entered f arguments }) f.body)
+              | none ↦ stuck
+            ]
+            | some (host type) ↦ elim (split (length type.parameters) vs) [
+              | some (arguments, others) ↦ after_host m s x type arguments others (host_says s type arguments)
+              | none ↦ stuck
+            ]
+            | none ↦ stuck
+          ])
+          (λ fuel. elim f [
+            | some (own f) ↦ elim (split (length f.type.parameters) vs) [
+              | some (arguments, others) ↦
+                  after_call (length f.type.results) s others
+                    (does fuel (record { store = s.store; locals = entered f arguments }) f.body)
+              | none ↦ stuck
+            ]
+            | some (host type) ↦ elim (split (length type.parameters) vs) [
+              | some (arguments, others) ↦ after_host m s x type arguments others (host_says s type arguments)
+              | none ↦ stuck
+            ]
+            | none ↦ stuck
+          ])
+  enough_call s vs x goes does _ (some (own f)) runs = finds (split (length f.type.parameters) vs)
+    where
+      finds : (found : Option (Stack × Stack))
+          → Enough
+              (elim found [
+                | some (arguments, others) ↦
+                    after_call (length f.type.results) s others
+                      (goes (record { store = s.store; locals = entered f arguments }) f.body)
+                | none ↦ stuck
+              ])
+              (λ fuel. elim found [
+                | some (arguments, others) ↦
+                    after_call (length f.type.results) s others
+                      (does fuel (record { store = s.store; locals = entered f arguments }) f.body)
+                | none ↦ stuck
+              ])
+      finds (some (arguments, others)) =
+          let (fuel, it) = runs f (record { store = s.store; locals = entered f arguments }) refl in
+          (fuel, it (length f.type.results) s others)
+      finds none = (0, inl refl)
+  enough_call s vs x _ _ host_says (some (host type)) _ = finds (split (length type.parameters) vs)
+    where
+      finds : (found : Option (Stack × Stack))
+          → Enough
+              (elim found [
+                | some (arguments, others) ↦ after_host m s x type arguments others (host_says s type arguments)
+                | none ↦ stuck
+              ])
+              (λ _. elim found [
+                | some (arguments, others) ↦ after_host m s x type arguments others (host_says s type arguments)
+                | none ↦ stuck
+              ])
+      finds found = (0, inr (grown_refl (elim found [
+        | some (arguments, others) ↦ after_host m s x type arguments others (host_says s type arguments)
+        | none ↦ stuck
+      ])))
+  enough_call _ _ _ _ _ _ none _ = (0, inl refl)
+
+  enough_entry : (s : State) (type : FunctionType) (goes : ℕ → Outcome) (does : ℕ → ℕ → Outcome)
+      → ((x : ℕ) → Enough (goes x) (λ fuel. does fuel x))
+      → (entry : Option ℕ)
+      → Enough
+          (elim entry [
+            | some x ↦ elim (function_in m x) [
+              | some f ↦ cond (same_type (type_of f) type) (goes x) (trapping s.store)
+              | none ↦ stuck
+            ]
+            | none ↦ trapping s.store
+          ])
+          (λ fuel. elim entry [
+            | some x ↦ elim (function_in m x) [
+              | some f ↦ cond (same_type (type_of f) type) (does fuel x) (trapping s.store)
+              | none ↦ stuck
+            ]
+            | none ↦ trapping s.store
+          ])
+  enough_entry s type goes does runs (some x) = finds (function_in m x)
+    where
+      finds : (found : Option Callee)
+          → Enough
+              (elim found [
+                | some f ↦ cond (same_type (type_of f) type) (goes x) (trapping s.store)
+                | none ↦ stuck
+              ])
+              (λ fuel. elim found [
+                | some f ↦ cond (same_type (type_of f) type) (does fuel x) (trapping s.store)
+                | none ↦ stuck
+              ])
+      finds (some f) =
+          let (fuel, it) = runs x in (fuel, either_ahead (same_type (type_of f) type) (trapping s.store) it)
+      finds none = (0, inl refl)
+  enough_entry s _ _ _ _ none = (0, inr refl)
+
+-- ---- The run
+
+mod _ (h : Host) (m : Module) where
+  -- The code between, with `below` for what a loop or a call does.
+  mod _ (below : State → Stack → Instr → Outcome) where
+    unfoldable mutual
+      pub go : State → Stack → Code → Outcome
+      go s vs done = finished s vs
+      go s vs (i ⨾ es) = elim (act s vs i) [ finished s' vs' ↦ go s' vs' es | other ↦ other ]
+
+      pub act : State → Stack → Instr → Outcome
+      act s vs (block type body) = elim (split (length type.parameters) vs) [
+        | some (arguments, rest) ↦ elim (go s arguments body) [
+          | branching zero s' inner ↦ elim (split (length type.results) inner) [
+            | some (top, _) ↦ finished s' (top ++ rest)
+            | none ↦ stuck
+          ]
+          | other ↦ after_label rest other
+        ]
+        | none ↦ stuck
+      ]
+      act s (i32_of c ∷ vs) (if type on_true on_false) = elim (split (length type.parameters) vs) [
+        | some (arguments, rest) ↦ elim (cond (eqb c 0) (go s arguments on_false) (go s arguments on_true)) [
+          | branching zero s' inner ↦ elim (split (length type.results) inner) [
+            | some (top, _) ↦ finished s' (top ++ rest)
+            | none ↦ stuck
+          ]
+          | other ↦ after_label rest other
+        ]
+        | none ↦ stuck
+      ]
+      act s (i32_of more ∷ vs) memory_grow =
+          cond (leb (s.store.memory.pages + more) m.max_pages)
+            (finished (with_memory s (grown s.store.memory more)) (i32_of s.store.memory.pages ∷ vs))
+            (finished s (i32_of (2 ^ 32 - 1) ∷ vs))
+      act s vs (loop type body) = below s vs (loop type body)
+      act s vs (call x) = below s vs (call x)
+      act s vs (call_indirect type) = below s vs (call_indirect type)
+      act s vs i = compute i s vs
+
+  -- What a loop or a call does, with this many rounds and calls inside each other.
+  unfoldable pub deeper : (depth : ℕ) → State → Stack → Instr → Outcome
+  deeper zero s _ _ = out_of_fuel s.store
+  deeper (suc depth) s vs (loop type body) = elim (split (length type.parameters) vs) [
+    | some (arguments, rest) ↦ elim (go (deeper depth) s arguments body) [
+      | branching zero s' inner ↦ elim (split (length type.parameters) inner) [
+        | some (top, _) ↦ deeper depth s' (top ++ rest) (loop type body)
+        | none ↦ stuck
+      ]
+      | other ↦ after_label rest other
+    ]
+    | none ↦ stuck
+  ]
+  deeper (suc depth) s vs (call x) = elim (function_in m x) [
+    | some (own f) ↦ elim (split (length f.type.parameters) vs) [
+      | some (arguments, rest) ↦
+          after_call (length f.type.results) s rest
+            (go (deeper depth) (record { store = s.store; locals = entered f arguments }) [] f.body)
+      | none ↦ stuck
+    ]
+    | some (host type) ↦ elim (split (length type.parameters) vs) [
+      | some (arguments, rest) ↦
+          after_host m s x type arguments rest (h s.store.history x arguments s.store.memory)
+      | none ↦ stuck
+    ]
+    | none ↦ stuck
+  ]
+  deeper (suc depth) s (i32_of i ∷ vs) (call_indirect type) = elim (entry_in m i) [
+    | some x ↦ elim (function_in m x) [
+      | some f ↦ cond (same_type (type_of f) type) (deeper depth s vs (call x)) (trapping s.store)
+      | none ↦ stuck
+    ]
+    | none ↦ trapping s.store
+  ]
+  deeper (suc _) s vs i = compute i s vs
+
+  abbrev pub follow : (depth : ℕ) → State → Stack → Code → Outcome
+  follow depth = go (deeper depth)
+
+  -- ---- A run shows the requests that it began with, and maybe more
+
+  mod _ (below : State → Stack → Instr → Outcome)
+      (below_grows : (s : State) (vs : Stack) (i : Instr) → Since s.store.history (below s vs i)) where
+    mutual
+      unfolding go act
+      pub go_grows : (s : State) (vs : Stack) (es : Code) → Since s.store.history (go below s vs es)
+      go_grows s _ done = suffix_refl s.store.history
+      go_grows s vs (i ⨾ es) =
+          chain_keeps (λ s' vs'. go below s' vs' es)
+            (λ s' vs' since. since_earlier (go below s' vs' es) since (go_grows s' vs' es))
+            (act below s vs i) (act_grows s vs i)
+
+      pub act_grows : (s : State) (vs : Stack) (i : Instr) → Since s.store.history (act below s vs i)
+      act_grows s vs (block type body) =
+          begins_keeps (length type.parameters) (length type.results) vs
+            (λ arguments. go below s arguments body) (λ arguments. go_grows s arguments body)
+            (λ vs' s' top. finished s' (top ++ vs')) (λ _ _ _ since. since)
+            (split (length type.parameters) vs)
+      act_grows s (i32_of c ∷ vs) (if type on_true on_false) =
+          begins_keeps (length type.parameters) (length type.results) vs
+            (λ arguments. cond (eqb c 0) (go below s arguments on_false) (go below s arguments on_true))
+            (λ arguments.
+              either_keeps (eqb c 0) (go_grows s arguments on_false) (go_grows s arguments on_true))
+            (λ vs' s' top. finished s' (top ++ vs')) (λ _ _ _ since. since)
+            (split (length type.parameters) vs)
+      act_grows s (i32_of more ∷ _) memory_grow =
+          either_keeps (leb (s.store.memory.pages + more) m.max_pages) (suffix_refl s.store.history)
+            (suffix_refl s.store.history)
+      act_grows s vs (loop type body) = below_grows s vs (loop type body)
+      act_grows s vs (call x) = below_grows s vs (call x)
+      act_grows s vs (call_indirect type) = below_grows s vs (call_indirect type)
+      act_grows s vs i = compute_keeps i s vs
+
+  pub deeper_grows : (depth : ℕ) (s : State) (vs : Stack) (i : Instr) → Since s.store.history (deeper depth s vs i)
+  unfolding deeper
+  deeper_grows zero s _ _ = suffix_refl s.store.history
+  deeper_grows (suc depth) s vs (loop type body) =
+      begins_keeps (length type.parameters) (length type.parameters) vs
+        (λ arguments. go (deeper depth) s arguments body)
+        (λ arguments. go_grows (deeper depth) (deeper_grows depth) s arguments body)
+        (λ vs' s' top. deeper depth s' (top ++ vs') (loop type body))
+        (λ vs' s' top since.
+          since_earlier (deeper depth s' (top ++ vs') (loop type body)) since
+            (deeper_grows depth s' (top ++ vs') (loop type body)))
+        (split (length type.parameters) vs)
+  deeper_grows (suc depth) s vs (call x) =
+      call_keeps m s vs x (λ s' es. go (deeper depth) s' [] es)
+        (λ s' es. go_grows (deeper depth) (deeper_grows depth) s' [] es)
+        (λ s type arguments. h s.store.history x arguments s.store.memory) (function_in m x)
+  deeper_grows (suc depth) s (i32_of i ∷ vs) (call_indirect type) =
+      entry_keeps m s type (λ x. deeper depth s vs (call x)) (λ x. deeper_grows depth s vs (call x))
+        (entry_in m i)
+  deeper_grows (suc _) s vs i = compute_keeps i s vs
+
+  pub follow_grows : (depth : ℕ) (s : State) (vs : Stack) (es : Code) → Since s.store.history (follow depth s vs es)
+  follow_grows depth = go_grows (deeper depth) (deeper_grows depth)
+
+  -- ---- What a run with fuel does, `follow` does too
+
+  mutual
+    unfolding run perform go act deeper
+    pub run_follows : (fuel depth : ℕ) → fuel ≤ depth → (s : State) (vs : Stack) (es : Code)
+        → Grown (run h m fuel s vs es) (follow depth s vs es)
+    run_follows zero depth _ s vs es = follow_grows depth s vs es
+    run_follows (suc _) _ _ _ _ done = refl
+    run_follows (suc fuel) depth within s vs (i ⨾ es) =
+        chain_more m (perform h m fuel s vs i) (act (deeper depth) s vs i)
+          (perform_follows fuel depth (omega only within) s vs i)
+          (λ s' vs'. run h m fuel s' vs' es) (λ s' vs'. follow depth s' vs' es)
+          (λ s' vs'. run_follows fuel depth (omega only within) s' vs' es)
+          (λ s' vs'. follow_grows depth s' vs' es)
+
+    pub perform_follows : (fuel depth : ℕ) → fuel ≤ depth → (s : State) (vs : Stack) (i : Instr)
+        → Grown (perform h m fuel s vs i) (act (deeper depth) s vs i)
+    perform_follows zero depth _ s vs i = act_grows (deeper depth) (deeper_grows depth) s vs i
+    perform_follows (suc fuel) depth within s vs (block type body) =
+        begins_more m (length type.parameters) (length type.results) vs
+          (λ arguments. run h m fuel s arguments body) (λ arguments. follow depth s arguments body)
+          (λ arguments. run_follows fuel depth (omega only within) s arguments body)
+          (λ vs' s' top. finished s' (top ++ vs')) (λ vs' s' top. finished s' (top ++ vs'))
+          (λ _ _ _. refl) (λ vs' s' _. suffix_refl s'.store.history)
+          (split (length type.parameters) vs)
+    perform_follows (suc fuel) (suc depth) within s vs (loop type body) =
+        begins_more m (length type.parameters) (length type.parameters) vs
+          (λ arguments. run h m fuel s arguments body) (λ arguments. follow depth s arguments body)
+          (λ arguments. run_follows fuel depth (omega only within) s arguments body)
+          (λ vs' s' top. perform h m fuel s' (top ++ vs') (loop type body))
+          (λ vs' s' top. deeper depth s' (top ++ vs') (loop type body))
+          (λ vs' s' top. perform_follows fuel depth (omega only within) s' (top ++ vs') (loop type body))
+          (λ vs' s' top. deeper_grows depth s' (top ++ vs') (loop type body))
+          (split (length type.parameters) vs)
+    perform_follows (suc zero) depth within s (i32_of c ∷ vs) (if type on_true on_false) =
+        act_grows (deeper depth) (deeper_grows depth) s (i32_of c ∷ vs) (if type on_true on_false)
+    perform_follows (suc (suc fuel)) depth within s (i32_of c ∷ vs) (if type on_true on_false) =
+        begins_more m (length type.parameters) (length type.results) vs
+          (λ arguments. run h m fuel s arguments (cond (eqb c 0) on_false on_true))
+          (λ arguments. cond (eqb c 0) (follow depth s arguments on_false) (follow depth s arguments on_true))
+          (λ arguments. arm_grows (eqb c 0) (run h m fuel s arguments) on_false on_true
+              (run_follows fuel depth (omega only within) s arguments on_false)
+              (run_follows fuel depth (omega only within) s arguments on_true))
+          (λ vs' s' top. finished s' (top ++ vs')) (λ vs' s' top. finished s' (top ++ vs'))
+          (λ _ _ _. refl) (λ vs' s' _. suffix_refl s'.store.history)
+          (split (length type.parameters) vs)
+    perform_follows (suc fuel) (suc depth) within s vs (call x) =
+        call_more m s vs x (λ s' es. run h m fuel s' [] es) (λ s' es. follow depth s' [] es)
+          (λ s' es. run_follows fuel depth (omega only within) s' [] es)
+          (λ s type arguments. h s.store.history x arguments s.store.memory) (function_in m x)
+    perform_follows (suc fuel) (suc depth) within s (i32_of i ∷ vs) (call_indirect type) =
+        entry_more m s type (λ x. perform h m fuel s vs (call x)) (λ x. deeper depth s vs (call x))
+          (λ x. perform_follows fuel depth (omega only within) s vs (call x)) (entry_in m i)
+    perform_follows (suc fuel) zero within _ _ (loop _ _) = absurd (omega only within)
+    perform_follows (suc fuel) zero within _ _ (call _) = absurd (omega only within)
+    perform_follows (suc fuel) zero within _ _ (call_indirect _) = absurd (omega only within)
+    perform_follows (suc fuel) depth _ s vs i = grown_refl (perform h m (suc fuel) s vs i)
+
+  -- ---- What `follow` does, a run with enough fuel does too
+
+  mutual
+    unfolding run perform go act
+    -- The code between, given that of the loops and the calls.
+    go_runs : (depth : ℕ)
+        → ((s : State) (vs : Stack) (i : Instr) → is_deep i ≡ true
+          → Enough (deeper depth s vs i) (λ fuel. perform h m fuel s vs i))
+        → (s : State) (vs : Stack) (es : Code) → Enough (follow depth s vs es) (λ fuel. run h m fuel s vs es)
+    go_runs _ _ _ _ done = (1, inr refl)
+    go_runs depth deep s vs (i ⨾ es) =
+        later (λ fuel. run h m fuel s vs (i ⨾ es))
+          (enough_chain (λ s' vs'. follow depth s' vs' es) (λ fuel s' vs'. run h m fuel s' vs' es)
+            (λ s' vs' fuel extra. run_more_fuel m h fuel extra s' vs' es)
+            (λ fuel s' vs'. run_grows m h fuel s' vs' es)
+            (λ s' vs'. go_runs depth deep s' vs' es)
+            (λ fuel. perform h m fuel s vs i) (λ fuel extra. perform_more_fuel m h fuel extra s vs i)
+            (act (deeper depth) s vs i) (act_runs depth deep s vs i))
+
+    act_runs : (depth : ℕ)
+        → ((s : State) (vs : Stack) (i : Instr) → is_deep i ≡ true
+          → Enough (deeper depth s vs i) (λ fuel. perform h m fuel s vs i))
+        → (s : State) (vs : Stack) (i : Instr)
+        → Enough (act (deeper depth) s vs i) (λ fuel. perform h m fuel s vs i)
+    act_runs depth deep s vs (block type body) =
+        later (λ fuel. perform h m fuel s vs (block type body))
+          (enough_block (length type.results) (λ arguments. follow depth s arguments body)
+            (λ fuel arguments. run h m fuel s arguments body)
+            (λ arguments fuel extra. run_more_fuel m h fuel extra s arguments body)
+            (λ arguments. go_runs depth deep s arguments body) (split (length type.parameters) vs))
+    act_runs depth deep s (i32_of c ∷ vs) (if type on_true on_false) =
+        later (λ fuel. perform h m fuel s (i32_of c ∷ vs) (if type on_true on_false))
+          (later (λ fuel. perform h m fuel s vs (block type (cond (eqb c 0) on_false on_true)))
+            (enough_block (length type.results)
+              (λ arguments. cond (eqb c 0) (follow depth s arguments on_false) (follow depth s arguments on_true))
+              (λ fuel arguments. run h m fuel s arguments (cond (eqb c 0) on_false on_true))
+              (λ arguments fuel extra. run_more_fuel m h fuel extra s arguments (cond (eqb c 0) on_false on_true))
+              (λ arguments. enough_arm (eqb c 0) (λ fuel es. run h m fuel s arguments es) on_false on_true
+                (go_runs depth deep s arguments on_false) (go_runs depth deep s arguments on_true))
+              (split (length type.parameters) vs)))
+    act_runs _ _ s (i32_of more ∷ vs) memory_grow =
+        (1, inr (grown_refl (perform h m 1 s (i32_of more ∷ vs) memory_grow)))
+    act_runs depth deep s vs (loop type body) = deep s vs (loop type body) refl
+    act_runs depth deep s vs (call x) = deep s vs (call x) refl
+    act_runs depth deep s vs (call_indirect type) = deep s vs (call_indirect type) refl
+    act_runs _ _ s vs i = (1, inr (grown_refl (perform h m 1 s vs i)))
+
+  deeper_runs : (depth : ℕ) (s : State) (vs : Stack) (i : Instr) → is_deep i ≡ true
+      → Enough (deeper depth s vs i) (λ fuel. perform h m fuel s vs i)
+  unfolding perform deeper
+  deeper_runs zero s _ _ _ = (0, inr (suffix_refl s.store.history))
+  deeper_runs (suc depth) s vs (loop type body) _ =
+      later (λ fuel. perform h m fuel s vs (loop type body))
+        (enough_loop (length type.parameters) (λ arguments. follow depth s arguments body)
+          (λ fuel arguments. run h m fuel s arguments body)
+          (λ arguments fuel extra. run_more_fuel m h fuel extra s arguments body)
+          (λ arguments. go_runs depth (deeper_runs depth) s arguments body)
+          (λ s' vs'. deeper depth s' vs' (loop type body)) (λ fuel s' vs'. perform h m fuel s' vs' (loop type body))
+          (λ s' vs' fuel extra. perform_more_fuel m h fuel extra s' vs' (loop type body))
+          (λ fuel s' vs'. perform_grows m h fuel s' vs' (loop type body))
+          (λ s' vs'. deeper_runs depth s' vs' (loop type body) refl)
+          (split (length type.parameters) vs))
+  deeper_runs (suc depth) s vs (call x) _ =
+      later (λ fuel. perform h m fuel s vs (call x))
+        (enough_call m s vs x (λ s' es. follow depth s' [] es) (λ fuel s' es. run h m fuel s' [] es)
+          (λ s type arguments. h s.store.history x arguments s.store.memory) (function_in m x)
+          (λ g s' _. let (fuel, it) = go_runs depth (deeper_runs depth) s' [] g.body in (fuel, ahead_returns m it)))
+  deeper_runs (suc depth) s (i32_of i ∷ vs) (call_indirect type) _ =
+      later (λ fuel. perform h m fuel s (i32_of i ∷ vs) (call_indirect type))
+        (enough_entry m s type (λ x. deeper depth s vs (call x)) (λ fuel x. perform h m fuel s vs (call x))
+          (λ x. deeper_runs depth s vs (call x) refl) (entry_in m i))
+  deeper_runs (suc _) s vs (call_indirect type) _ =
+      (1, inr (grown_refl (compute (call_indirect type) s vs)))
+  deeper_runs (suc _) _ _ _ never = absurd (cc only never)
+
+  pub follow_runs : (depth : ℕ) (s : State) (vs : Stack) (es : Code)
+      → Enough (follow depth s vs es) (λ fuel. run h m fuel s vs es)
+  follow_runs depth = go_runs depth (deeper_runs depth)

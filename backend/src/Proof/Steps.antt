@@ -3,27 +3,25 @@
 
 -- Steps that several statements share.
 
+from WasmBackend.Proof.Exposed use exposing, is_some_real
+from WasmBackend.Proof.Areas use found_in
 from RattleLanguage.Target use Target
-from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌^◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌^◌
 from RattleDenotation.Context use Action, Context, with_layout
 from RattleDenotation.Denotation use run_action
 from RattleDenotation.Expressions use Locals
 from RattleDenotation.Operations use on_memory
 from RattleFunction.Agreement use block_is, is_own, is_real
-from RattleFunction.Proofs.Blocks use by_test, set_changes
+from RattleFunction.Proofs.Blocks use set_changes
 from RattleFunction.Proofs.Frame use Grows, after_change, block_found, change_agrees, change_grows, own_view
-from RattleFunction.Proofs.Moves use from_done
 from RattleIntegers.Integer use ℤ
 from RattleLanguage.Layout use Layout, layout_of
 from RattleLanguage.MemoryOp use find_static
 from RattleLanguage.Options use only_if
 from RattleLanguage.Syntax use StaticId
-from RattleLanguage.Target use x86_64
 from RattleLanguage.Types use Concrete
 from RattleLanguage.Value use BlockId, Pointer, Value, uninit
 from RattleMemory.Memory use Block, Memory, find_block, holds_static, mark_exposed, perform_memory, pointer_into
-use RattleMemory.Result as Results
-from RattleMemory.Result use Result, done, impossible, required
 from RattleMini.Frames use Home
 from RattleMini.Numbers use Number, of_word
 from RattleMini.Objects use set as set_object
@@ -47,9 +45,8 @@ from RattleMiniProof.Scalars use bits_of, scalar_size
 from RattleTrees.Node use op
 from RattleTrees.Proofs.Tree use root-node
 from RattleTrees.Tree use node, ◌>>=◌
-from native.List use get_elem?, set
+from native.List use get_elem?
 from std.Bool use Bool, cond, false, true, ◌&&◌
-from std.List use [], ◌∷◌
 from std.Logic use inl
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
@@ -72,55 +69,6 @@ pub layout_found :
 layout_found _ _ _ _ has_layout = rw has_layout
 
 -- ## Statics
-
-found_block : (test : Block → Bool) (first : ℕ) (memory : Memory) (id : BlockId) (it : Block)
-    → find_block test first memory ≡ some (id, it)
-    → (index : ℕ) × (id ≡ first + index) × (get_elem? memory index ≡ some it) × (test it ≡ true)
-found_block _ _ [] _ _ found = absurd (cc only found)
-found_block test first (head ∷ rest) id it found =
-    let by_head = λ (b : Bool) (is : test head ≡ b).
-      ap (λ c. cond c (some (first, head)) (find_block test (first + 1) rest)) (sym is) ∙ found in
-    by_test (test head)
-      (λ passes.
-        let same : ◌≡◌ {A = BlockId × Block} (first, head) (id, it) =
-          cc only (by_head true passes) in
-        let is_head = ap (λ (pair : BlockId × Block). pair.1) same in
-        (0, omega only (ap (λ (pair : BlockId × Block). pair.0) same), ap some is_head,
-          ap test (sym is_head) ∙ passes))
-      λ fails.
-        let (index, is_id, has_block, passes) =
-          found_block test (first + 1) rest id it (by_head false fails) in
-        (suc index, omega only is_id, has_block, passes)
-
-abbrev static_result : Memory → Option (BlockId × Block) → Result (Pointer × Memory)
-static_result memory option =
-    Results.◌>>=◌ (required option)
-      λ found. done (pointer_into found.0 found.1.addresses.start, memory)
-
-result_found : (memory : Memory) (option : Option (BlockId × Block)) (answer : Pointer × Memory)
-    → static_result memory option ≡ done answer
-    → (found : BlockId × Block) × (option ≡ some found)
-      × ◌≡◌ {A = Pointer × Memory} (pointer_into found.0 found.1.addresses.start, memory) answer
-result_found _ (some found) _ gives = (found, refl, from_done _ _ gives)
-result_found _ none _ gives = absurd (cc only gives)
-
-static_is_possible : (id : StaticId) (memory : Memory)
-    → ¬ (perform_memory x86_64 (find_static id) tt memory ≡ impossible)
-static_is_possible id memory =
-    elim (find_block (holds_static id) 0 memory)
-      as (λ found. ¬ (static_result memory found ≡ impossible)) [
-        | some _ ↦ λ wrong. absurd (cc only wrong)
-        | none ↦ λ wrong. absurd (cc only wrong)
-      ]
-
-abbrev exposing : Memory → BlockId → Option Block → Memory
-exposing memory id found = elim found [
-  | some it ↦ set memory id (record it { exposed = true })
-  | none ↦ memory
-]
-
-abbrev is_some_real : Option Block → Bool
-is_some_real found = elim found [ some it ↦ is_real it | none ↦ false ]
 
 pub after_exposing :
     {tg : Target} {this : Activation} {scope : Scope this} {locals : Locals}
@@ -220,7 +168,7 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap}
             → At tg goal h.memory (node (op (inl (on_memory (find_static id))) next))
         by_found (some found) is_found =
             let (index, is_id, is_block, is_static) =
-              found_block (holds_static id) 0 h.memory found.0 found.1 is_found in
+              found_in (holds_static id) 0 h.memory found.0 found.1 is_found in
             let is_index : found.0 ≡ index = omega only is_id in
             let has_block = ap (get_elem? h.memory) is_index ∙ is_block in
             let (is_really, is_placed) =

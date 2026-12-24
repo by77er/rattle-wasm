@@ -8,6 +8,7 @@
 -- program (`Calls.Refusals`). Calls through a pointer, a table or a method
 -- are proved in `Indirect` (`Others`).
 
+from WasmBackend.Proof.Lists use append_nil
 from WasmBackend.Bodies use Link
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
 from RattleDenotation.Context use Context
@@ -28,7 +29,7 @@ from Wasm.Step use Stack, State, split
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, function_in, own, ◌then◌
 from WasmBackend.Bodies use call_target, first_own
-from WasmBackend.Proof.CallSite use append_nil, reverse_reverse_aux, split_pushed
+from WasmBackend.Proof.CallSite use reverse_reverse_aux, split_pushed
 from WasmBackend.Proof.Calls use Calling, CallsBy, Refusals, Through, enters, refused, short
 from WasmBackend.Proof.Signatures use same_lengths, taken
 from RattleFunction.Proofs.Blocks use by_test

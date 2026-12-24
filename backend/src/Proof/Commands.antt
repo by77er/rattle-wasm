@@ -5,10 +5,9 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 from Rattle.assembler.specs.Instructions use Width
 from Rattle.assembler.specs.Machine use byte_count, stored
 from RattleFunction.Proofs.Blocks use by_test
-from RattleMini.Words use Command, Word
-from RattleMiniProof.Machine.Meaning use written, AllIn, CanCompute, Frame, Rights, after, value
+from RattleMini.Words use Word
+from RattleMiniProof.Machine.Meaning use written, AllIn, CanCompute, Frame, Rights, value
 from RattleMiniProof.Machine.Scene use Fits, Scene
-from RattleMiniProof.Machine.Words use after_has_bytes
 from Wasm.Interpreter use Host, compute
 from Wasm.Memory use is_inside, page_size, write_number
 from Wasm.Step use Stack, State, with_memory
@@ -188,18 +187,6 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
   abbrev pub scene_of : (bytes : ℕ → ℕ) → ((address : ℕ) → bytes address < 256) → Scene
   scene_of bytes are =
       record { frame = frame; fits = fits; rights = rights; bytes = bytes; are_bytes = are }
-
-  -- The scene once the command has run.
-  abbrev pub scene_after : Command → (bytes : ℕ → ℕ) → ((address : ℕ) → bytes address < 256) → Scene
-  scene_after c bytes are = scene_of (after frame c bytes) (after_has_bytes frame c bytes are)
-
-  -- The code runs to a state that shows the scene after the command.
-  pub record Did (c : Command) (t : ℕ) (bytes : ℕ → ℕ) (are : (address : ℕ) → bytes address < 256)
-      (s : State) (vs : Stack) (code : Code) : Type 0 where
-    pub state : State
-    pub leads : Leads h m s vs code state vs
-    pub shows : Shows (scene_after c bytes are) state
-    pub room : Room t state
 
   -- `Shows` reads no proof that the bytes are bytes.
   pub reshow : {bytes : ℕ → ℕ} {are are' : (address : ℕ) → bytes address < 256} {s : State}

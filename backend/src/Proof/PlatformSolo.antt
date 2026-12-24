@@ -127,12 +127,6 @@ mod _ (program : Program) where
   then_follows stopped first rest = steps_then first rest
   then_follows paused first (last, rest, is) = (last, steps_then first rest, is)
 
-  pub at_root : {t : Computation} {node : Node (Op ⊕ Call) Value Computation} {callers : List Caller}
-      {now later : Now} {history : History} {end : End Value}
-      → root t ≡ node → Follows node callers now history end later → Follows (root t) callers now history end later
-  at_root {callers = callers} {now} {later} {history} {end} is it =
-      subst (λ n. Follows n callers now history end later) (sym is) it
-
   -- A step of thread 0, the only thread, which never sleeps before it acts.
   pub alone : {thread : Thread} {world : World} {after : State}
       → world.sleepers ≡ [] → StepBy program [ thread ] world 0 thread after

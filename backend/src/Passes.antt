@@ -1,0 +1,24 @@
+-- A pass over each function, as the build runs it over the crates' indices: `Sinking` and `Checks`.
+
+from Prim.Native.Nat use ℕ
+from RattleGuarantees.Crates use CrateCode
+from RattleLanguage.Syntax use Function
+from RattleMini.Index use Index, Indices, empty, node
+from std.List use List, [], ◌∷◌
+
+mod _ (pass : Function → Function) where
+  abbrev pub passed_index : Index Function → Index Function
+  passed_index empty = empty
+  passed_index (node lower id value higher) =
+      node (passed_index lower) id (λ u. pass (value u)) (passed_index higher)
+
+  abbrev pub passed_indices : Indices → Indices
+  passed_indices it = record it { functions = passed_index it.functions }
+
+  abbrev pub passed_functions : List (ℕ × Function) → List (ℕ × Function)
+  passed_functions [] = []
+  passed_functions (first ∷ rest) = (first.0, pass first.1) ∷ passed_functions rest
+
+  abbrev pub passed_crates : List CrateCode → List CrateCode
+  passed_crates [] = []
+  passed_crates (one ∷ rest) = record one { functions = passed_functions one.functions } ∷ passed_crates rest

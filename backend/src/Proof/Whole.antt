@@ -39,7 +39,7 @@ from Wasm.Syntax use Code, Module, done, function_in, i64_of, own, ◌then◌, �
 from WasmBackend.Bodies use
     calls_system, first_own, fits_two_words, function_type, gives_by_address, host_index, host_types, exit_number, type_for
 from WasmBackend.Program use
-    Layout, Tree, entry, first_frame, frame_for, image, laid, leaf, link, main_is_first, module_of, numbered, places_in,
+    Layout, Tree, entry, first_frame, frame_for, image, laid, leaf, link, main_is_first, base_module_of, numbered, places_in,
     stack_bottom, stack_size
 from WasmBackend.Proof.Convention use Described, Entry, HoldsIn, Shown, lent_by
 from WasmBackend.Proof.Exposed use ExposedAreReal
@@ -85,9 +85,6 @@ abbrev pub exiting : Code
 exiting =
     number_code 0 then number_code 0 then number_code 0 then number_code 0 then number_code 0
     then W.call (host_index calls_system) ⨾ W.drop ⨾ done
-
-pub entry_is : entry.body ≡ pushes then (W.call first_own ⨾ W.drop ⨾ exiting)
-entry_is = refl
 
 -- The stack once it has pushed them, and what `main`'s first six locals are: it takes only the frame pointer.
 abbrev pub pushed : Stack
@@ -209,7 +206,7 @@ contract_stops {h} {m} contract imports kind rest fuel s vs =
 
 -- ---- The theorem
 
-mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of source layout ≡ some m)
+mod _ (source : Source) (layout : Layout) (m : Module) (is_module : base_module_of source layout ≡ some m)
     (h : Host) (setting : Setting) (contract : HostContract h setting)
     (same_declarations : setting.program.declarations ≡ source.declarations)
     (same_functions : setting.program.functions ≡ source.functions)

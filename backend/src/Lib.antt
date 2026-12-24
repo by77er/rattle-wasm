@@ -2,11 +2,13 @@
 
 pub mod Helpers
 pub mod Words
+pub mod Tidy
 pub mod Selecting
 pub mod Bodies
 pub mod Padding
 pub mod Program
 pub mod Loading
+pub mod Passes
 pub mod Sinking
 pub mod Checks
 pub mod Proof

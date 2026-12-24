@@ -100,11 +100,6 @@ IsComputed (Syn.intrinsic Syn.expose_provenance _) = false
 IsComputed (Syn.intrinsic Syn.with_exposed_provenance _) = false
 IsComputed _ = true
 
--- The simple statements other than assignments.
-abbrev pub IsAssignment : Statement → Bool
-IsAssignment (Syn.assign _ _) = true
-IsAssignment _ = false
-
 -- A number that is set in a home, from placed words.
 pub set_placed : (promoted : List Promoted) (frame : Frame) (bytes : ℕ → ℕ) (to : Object) (it : Number) (command : Command)
     → set to it ≡ some command → is_framed to.address ≡ true

@@ -10,7 +10,8 @@
 -- area is one of MIR's runs, and the one the code follows. The area is always the code's to reach
 -- (`Frame.rights_in`), so making the copy changes no rights.
 
-from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from WasmBackend.Proof.Lists use all_of, any_more, append_nil
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.x64_refinement.specs.Lemmas.Values use cond_found
 from RattleBehavior.Locals use layout_of_local
 from RattleDenotation.Context use performs, type_layout
@@ -57,31 +58,18 @@ from WasmBackend.Proof.Homes use home_facts, still_has_value
 from WasmBackend.Proof.Moves use along, if_found, stepping
 from WasmBackend.Proof.Reaches use local_step
 from WasmBackend.Proof.Reading use item_found
-from WasmBackend.Proof.Stack use append_nil
 from WasmBackend.Proof.Steps use gives_word, sets_home
 from native.Bool use all_below_of_forall, eqb, ltb
 from native.List use get_elem?, length
-from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
-from std.List use List, [], ◌++◌, ◌∷◌
+from std.Bool use cond, false, not, true, ◌&&◌
+from std.List use [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, none-ne-some, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ## Lists
 
-any_snoc : {A : Type 0} (test : A → Bool) (xs : List A) (y : A)
-    → any test (xs ++ [ y ]) ≡ (any test xs || test y)
-any_snoc _ [] _ = grind_qf
-any_snoc test (_ ∷ xs) y = grind_qf only (any_snoc test xs y)
-
-all_of : {A : Type 0} (test : A → Bool) (xs : List A)
-    → ((k : ℕ) (x : A) → get_elem? xs k ≡ some x → test x ≡ true)
-    → all test xs ≡ true
-all_of _ [] _ = refl
-all_of test (x ∷ xs) each =
-    grind_qf only (each 0 x refl, all_of test xs (λ k y found. each (suc k) y found))
-
-clear_unless_shared : (new : RattleLanguage.Bytes.Range) (old : Block)
+pub clear_unless_shared : (new : RattleLanguage.Bytes.Range) (old : Block)
     → ((address : ℕ) → in_range new address ≡ true → ¬ (has_address old address ≡ true))
     → is_clear_of new old ≡ true
 clear_unless_shared new old apart =
@@ -270,7 +258,7 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) {memory : Memory} {byt
               | inr old ↦
                   formed.is_mapped a (grind_qf only (any_at (has_byte a) memory k block old has))
             ])
-          λ no. formed.is_mapped a (grind_qf only (holds, no, any_snoc (has_byte a) memory copy));
+          λ no. formed.is_mapped a (grind_qf only (holds, no, any_more (has_byte a) memory copy));
     image_is_apart = λ a out.
         let old = formed.image_is_apart a out in
         by_test (any (λ (b : Block). has_byte a b && b.writable) after)
@@ -417,12 +405,12 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap} {byt
   same_rights_later =
       (λ a. by_test (this.has_tables.in_locals a)
           (λ yes. grind_qf only yes)
-          λ outside. grind_qf only (outside, not_copy a outside, any_snoc (has_byte a) h.memory the_copy),
+          λ outside. grind_qf only (outside, not_copy a outside, any_more (has_byte a) h.memory the_copy),
         λ a. by_test (this.has_tables.in_locals a)
           (λ yes. grind_qf only yes)
           λ outside.
-            grind_qf only (outside, not_copy a outside, any_snoc (has_byte a) h.memory the_copy,
-            any_snoc (λ (b : Block). has_byte a b && b.writable) h.memory the_copy))
+            grind_qf only (outside, not_copy a outside, any_more (has_byte a) h.memory the_copy,
+            any_more (λ (b : Block). has_byte a b && b.writable) h.memory the_copy))
 
 -- ## The rvalue
 

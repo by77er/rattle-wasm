@@ -9,6 +9,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$(realpath "$0")")/.." && pwd)
 runs=${1:-5}; shift || :
 W=$here/ext/wasmtime/wasmtime-v52.0.0-x86_64-linux/wasmtime
+N=$(node -p process.execPath)  # the program itself: a version manager's launcher on the path takes 100 ms more to start
 names=() places=() commands=()
 time_it() {  # time_it NAME PLACE COMMAND…: notes a command to time; only places that match the regex PLACES (default all)
   [[ $2 =~ ^(${PLACES:-.*})$ ]] || return 0
@@ -36,9 +37,9 @@ for b in ${@:-vcollatz vfib vsieve vsort vmandel vtrees}; do
   [ -x "$here/out/reference/$b/$b" ] && time_it "$b" rattle-native "$here/out/reference/$b/$b"
   [ -s "$rust" ] && time_it "$b" rust-wasmtime "$W" run "$rust"
   [ -s "$here/out/rust/$r.checked.wasm" ] && time_it "$b" rust-checked-wasmtime "$W" run "$here/out/rust/$r.checked.wasm"
-  [ -s "$rust" ] && time_it "$b" rust-node node "$here/bench/wasi.mjs" "$rust"
+  [ -s "$rust" ] && time_it "$b" rust-node "$N" "$here/bench/wasi.mjs" "$rust"
   [ -s "$ours" ] && time_it "$b" ours-wasmtime "$W" run --preload host="$here/portable/host.wasm" --invoke "f$(entry "$ours")" "$ours"
-  [ -s "$ours" ] && time_it "$b" ours-node node "$here/portable/run.mjs" "$ours"
+  [ -s "$ours" ] && time_it "$b" ours-node "$N" "$here/portable/run.mjs" "$ours"
   for v in ${VARIANTS:-}; do  # hand-edited modules, out/variants/B.V.wasm
     f=$here/out/variants/$b.$v.wasm
     [ -s "$f" ] && time_it "$b" "$v-wasmtime" "$W" run --preload host="$here/portable/host.wasm" --invoke "f$(entry "$f")" "$f"

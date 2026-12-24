@@ -1,4 +1,4 @@
--- The theorem for a whole program, part 1: the module that `module_of` gives, run from its first
+-- The theorem for a whole program, part 1: the module that `base_module_of` gives, run from its first
 -- state, ends as MIR's call of `main` may from MIR's first memory.
 --
 -- MIR's program is the source's, with the listed statics. Its first memory is what
@@ -24,7 +24,7 @@ from Wasm.Observed use initial
 from Wasm.Syntax use Module
 from WasmBackend.Program use
     main_is_first,
-    Layout, Tree, data_bytes, entry, has_static, image, laid, leaf, module_of, numbered, page,
+    Layout, Tree, data_bytes, entry, has_static, image, laid, leaf, base_module_of, numbered, page,
     places_in
 from WasmBackend.Proof.Emitted use is_at, placement
 from WasmBackend.Proof.Held use has_tables, locals_in_segment, locals_ready
@@ -55,7 +55,7 @@ first_is {source} (first ∷ _) holds =
     let facts : (first.id ≡ source.main) × (length first.generic_args ≡ 0) = grind_qf only holds in
     ap some (λ i. record { id = facts.0 i; generic_args = no_args first.generic_args facts.1 i })
 
-mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of source layout ≡ some m)
+mod _ (source : Source) (layout : Layout) (m : Module) (is_module : base_module_of source layout ≡ some m)
     (h : Host)
     (is_for_x86 : source.declarations.target ≡ x86_64)
     where

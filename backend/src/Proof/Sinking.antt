@@ -8,6 +8,14 @@
 -- change its fields. In the branch that reads `x` the new body builds it (`by_new_assign`), so the
 -- two agree but at the other dead ones, which that branch doesn't read.
 
+from RattleDenotation.Denotation use denotation
+from RattleMirOptimizer.Proofs.Refinement use refines_refl
+from RattleMirOptimizer.Proofs.Refinement.Relation use EntersRefining
+from RattleLanguage.Syntax use local_types
+from RattleLanguage.Types use Concrete
+from RattleDenotation.Program use Program
+from WasmBackend.Proof.Passed use IsRefining, body_enters, setting_for
+from WasmBackend.Sinking use dead_in, sink_function, sunk_with
 from Prim.Native.Nat use suc, zero, ℕ
 from RattleDenotation.Context use Context, concrete, gives
 from RattleDenotation.Denotation use normally
@@ -567,3 +575,22 @@ mod _ (setting : Setting) (context : Context) (types : List Ty) where
         let (body', is_body, same) = inverted (sink_body dead body) _ p in
         subst (λ a. Sim dead body (arm_for a bits)) (some-injective _ _ same)
           (sim_body dead body body' is_body)
+
+-- ---- A function
+
+-- Sinking refines each function; `Proof.Passed` takes it from there to programs, crates and indices.
+pub sinking_refines : (source : Program) → IsRefining sink_function source
+sinking_refines source old = by_found (sink_body (dead_in old) old.body) refl
+  where
+    by_found : (found : Option Body) → sink_body (dead_in old) old.body ≡ found
+        → (generic_args : List Concrete) (values : List Value) (result : Concrete)
+        → EntersRefining (setting_for source)
+            (denotation source.declarations (sunk_with old found) generic_args values result)
+            (denotation source.declarations old generic_args values result)
+    by_found (some body) sunk generic_args values result =
+        body_enters source old body (λ _. Agree (dead_in old)) (λ _ _. Agree (dead_in old))
+          (λ context locals.
+            (sim_body (setting_for source) context (local_types old) (dead_in old) old.body body sunk).runs locals
+              locals (λ _ _. refl))
+          generic_args values result
+    by_found none _ _ _ _ = inl (refines_refl _)

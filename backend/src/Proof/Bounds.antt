@@ -20,7 +20,7 @@ from native.Bool use eqb, eqb-eq-true_iff, leb, ltb
 from native.Nat use div-le_self, le-max_left, le-max_right, le-min, mod-le, mod-lt, mul-le-mul
 from std.Bool use Bool, cond, false, not, true
 from std.Option use some, some-injective
-from std.Path use ap, ap₂, refl, subst, ◌≡◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- The most that a word of this width can be, as a power of two.
 pub mask_is : (w : Width) → mask w + 1 ≡ 2 ^ bit_count w
@@ -177,13 +177,20 @@ mod _ {frame : Frame} {rights : Rights} {bytes : ℕ → ℕ} (fits : Fits frame
   value_most (binary is_below a b) _ = test_most _
   value_most (binary is_less a b) _ = test_most _
   value_most (choose test a b) can =
-      by_test (eqb (value frame bytes test) 0)
-        (λ zero.
-          let is_zero : value frame bytes test ≡ 0 = grind_qf only zero in
-          rw zero (omega only (value_most b (can.2 is_zero), le-max_right (most_of a) (most_of b))))
-        λ other.
-          let not_zero : ¬ (value frame bytes test ≡ 0) = grind_qf only other in
-          rw other (omega only (value_most a (can.1 not_zero), le-max_left (most_of a) (most_of b)))
+      by_test (is_niche test a b)
+        (λ niche.
+          let (is_test, is_b) = niche_is test a b niche in
+          let same : value frame bytes (choose test a b) ≡ cond (not (eqb (value frame bytes a) 0)) 1 0 =
+            ap₂ (λ t c. value frame bytes (choose t a c)) is_test is_b ∙ sym (niche_value (value frame bytes a)) in
+          rw (niche, same) (test_most (not (eqb (value frame bytes a) 0))))
+        λ plain. rw plain
+          (by_test (eqb (value frame bytes test) 0)
+            (λ zero.
+              let is_zero : value frame bytes test ≡ 0 = grind_qf only zero in
+              rw zero (omega only (value_most b (can.2 is_zero), le-max_right (most_of a) (most_of b))))
+            λ other.
+              let not_zero : ¬ (value frame bytes test ≡ 0) = grind_qf only other in
+              rw other (omega only (value_most a (can.1 not_zero), le-max_left (most_of a) (most_of b))))
   value_most a can = omega only (is_word a can)
 
   -- A word that is known to fit is its own low part.

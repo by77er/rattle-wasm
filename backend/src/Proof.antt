@@ -1,7 +1,12 @@
 -- The backend's proof.
 
+pub mod Lists
 pub mod Kept
 pub mod Runs
+pub mod Following
+pub mod Replacing
+pub mod Tidy
+pub mod TidyExamples
 pub mod Arithmetic
 pub mod Bounds
 pub mod Parts
@@ -92,14 +97,14 @@ pub mod PlatformRequests
 pub mod PlatformSolo
 pub mod PlatformTrace
 pub mod PlatformEnds
+pub mod PlatformEarlier
 pub mod PlatformFairRuns
 pub mod PlatformSafety
 pub mod PlatformLoader
 pub mod PlatformClaim
 pub mod Sinking
-pub mod Sunk
+pub mod Passed
 pub mod Checking
-pub mod Checked
 pub mod PlatformOptimized
 pub mod Whole
 pub mod Theorem

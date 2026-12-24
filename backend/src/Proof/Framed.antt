@@ -122,14 +122,6 @@ set_framed to it command found at is =
     by_width ty none found = rw found (grind_qf only (at, is))
 
 mod _ (context : Context) (plan : Plan) (places : Places) where
-  -- A local's address is in the frame.
-  pub local_framed : (index : Local) (it : Object) → local context plan places index ≡ some it
-      → is_framed it.address ≡ true
-  unfolding local
-  local_framed index it found =
-      let (home, _, same) = bind_found (plan.home index) _ found in
-      ap (λ (o : Object). is_framed o.address) (sym (some-injective _ _ same))
-
   constant_framed : (own : Concrete) (bits : ℕ) (it : Number) → constant_number own bits ≡ some it
       → framed_number it ≡ true
   constant_framed own bits it is = grind_qf only (is)

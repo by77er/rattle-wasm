@@ -188,34 +188,6 @@ mod _ (h : Host) (m : Module) where
       by_goes (inr (zero, _, is)) = inl (_, ap (run h m fuel s []) (sym (then-done body)) ∙ is, it.keeps)
       by_goes (inr (suc _, _, is)) = inr (ap (run h m fuel s []) (sym (then-done body)) ∙ is)
 
-  block_goes : {s s' : State} {vs inner : Stack} {results : List ValueTy} {body : Code}
-      → Leads s [] body s' inner
-      → (rest : Code) (fuel : ℕ)
-      → Goes h m fuel (run h m fuel s vs ((W.block (giving results) body ⨾ done) then rest)) s' (inner ++ vs) rest
-  unfolding run perform after_label
-  block_goes {s} {s'} {vs} {inner} {results} {body} it rest zero = inl (_, refl, sym it.keeps)
-  block_goes {s} {s'} {vs} {inner} {results} {body} it rest (suc zero) = inl (_, refl, sym it.keeps)
-  block_goes {s} {s'} {vs} {inner} {results} {body} it rest (suc (suc fuel)) =
-      subst (λ o. Goes h m (suc (suc fuel)) o s' (inner ++ vs) rest)
-        (sym (begins (suc fuel) s vs (W.block (giving results) body) rest
-          ∙ ap (after_it (suc fuel) rest) (block_performs fuel s vs results body)))
-        (by_end (ends_so it fuel))
-    where
-      by_end : Spends s (run h m fuel s [] body) ⊎ (run h m fuel s [] body ≡ finished s' inner)
-          → Goes h m (suc (suc fuel)) (after_it (suc fuel) rest (label_end results vs (run h m fuel s [] body)))
-              s' (inner ++ vs) rest
-      by_end (inl spent) =
-          inl (spent.0, ap (λ o. after_it (suc fuel) rest (label_end results vs o)) spent.1, spent.2 ∙ sym it.keeps)
-      by_end (inr ends) =
-          inr (suc fuel, omega, ap (λ o. after_it (suc fuel) rest (label_end results vs o)) ends)
-
-  -- A block whose body leads from an empty stack to `inner` puts `inner` above what it found.
-  pub leads_block : {s s' : State} {vs inner : Stack} {results : List ValueTy} {body : Code}
-      → Leads s [] body s' inner
-      → Leads s vs (W.block (giving results) body ⨾ done) s' (inner ++ vs)
-  unfolding run perform after_label
-  leads_block {s} {s'} {vs} {inner} {results} {body} it = record { goes = block_goes it; keeps = it.keeps }
-
   if_goes : {s s' : State} {vs inner : Stack} {c : ℕ} {results : List ValueTy} {yes no : Code}
       → Leads s [] (cond (eqb c 0) no yes) s' inner
       → (rest : Code) (fuel : ℕ)

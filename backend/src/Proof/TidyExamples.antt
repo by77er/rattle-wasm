@@ -1,0 +1,42 @@
+-- What the optimizer makes of some code, by computing.
+
+from Prim.Native.Nat use suc, zero, ℕ
+use Wasm.Syntax as W
+from Wasm.Syntax use Code, done, i64_of, ◌⨾◌
+from WasmBackend.Tidy use
+    all_pushed, any_reads, closed, fine, forgotten, fresh_in, has_top, held, known_after, lost_from, needs_of, pushed,
+    reads, reads_of, tidy_once, union, walk, walked, with_sources, without
+from std.Path use refl, ◌≡◌
+
+-- Each value used twice: x₂ = x₁ + x₁, x₃ = x₂ + x₂, and so on.
+unfoldable pub chain : (count from : ℕ) → (rest : Code) → Code
+chain zero _ rest = rest
+chain (suc count) from rest =
+    W.local_get from ⨾ W.local_get from ⨾ W.binary W.i64 W.add ⨾ W.local_set (suc from)
+    ⨾ chain count (suc from) rest
+
+-- No expression is put out twice, so a value that is read twice stays in its local, and a chain of them
+-- doesn't grow: only the last local, which is read once, goes.
+pub chain_stays : tidy_once (chain 60 1 (W.local_get 61 ⨾ done))
+    ≡ chain 59 1 (W.local_get 60 ⨾ W.local_get 60 ⨾ W.binary W.i64 W.add ⨾ done)
+unfolding chain all_pushed any_reads closed fine forgotten fresh_in has_top held known_after lost_from needs_of pushed reads
+    reads_of union walk walked with_sources without
+chain_stays = refl
+
+-- If nothing uses the last one, all go, and that takes no longer.
+pub chain_goes : tidy_once (chain 60 1 done) ≡ done
+unfolding chain all_pushed any_reads closed fine forgotten fresh_in has_top held known_after lost_from needs_of pushed reads
+    reads_of union walk walked with_sources without
+chain_goes = refl
+
+-- A condition as the code generator writes it: a comparison as a 64-bit word, negated, in a local, and
+-- tested again.
+pub takes_the_comparison :
+    tidy_once
+      (W.local_get 1 ⨾ W.local_get 2 ⨾ W.compare W.i64 (W.lt W.unsigned) ⨾ W.change (W.extend_i32 W.unsigned)
+        ⨾ W.const (i64_of 1) ⨾ W.binary W.i64 W.xor ⨾ W.local_set 3 ⨾ W.local_get 3 ⨾ W.eqz W.i64
+        ⨾ W.if W.plain (W.br 1 ⨾ done) done ⨾ done)
+    ≡ W.local_get 1 ⨾ W.local_get 2 ⨾ W.compare W.i64 (W.lt W.unsigned) ⨾ W.if W.plain (W.br 1 ⨾ done) done ⨾ done
+unfolding all_pushed any_reads closed fine forgotten fresh_in has_top held known_after lost_from needs_of pushed reads
+    reads_of union walk walked with_sources without
+takes_the_comparison = refl

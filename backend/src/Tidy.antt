@@ -1,0 +1,426 @@
+-- A small optimizer over a function's finished code.
+--
+-- The code generator writes each statement of MIR by itself, so a value goes from one statement to the
+-- next through a local, and a condition through a 64-bit word. `walk` runs the code with expressions in
+-- place of values: an expression is put out only where something uses it. So a local that only passes a
+-- value on goes, with the values that nothing uses, and a branch takes its comparison itself.
+--
+-- Which locals go is a guess, `needed_in`, and `fine` checks it. A local that goes hands its expression
+-- over to the first read after it was set, so no expression is put out twice. Any other read finds that
+-- it is `lost`, which only a value that nothing uses may be.
+--
+-- `Proof.Tidy` proves that a function's tidied code may stand for the code.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌/◌, ◌^◌
+use Wasm.Syntax as W
+from Wasm.Syntax use Code, FunctionType, Instr, Value, done, i64_of, ◌⨾◌
+from Wasm.Numbers use binary_bits
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+
+-- ---- Expressions
+
+-- What code pushes that does nothing else. `top` is the value that is on top of the stack already: only
+-- the lowest expression that waits has it, as the first that its code needs. `lost x` is a value that
+-- came from the local x, which went: `on_top` says whether a value on the stack stands in its place.
+pub data Expr : Type 0 where
+  top : Expr
+  value : Value → Expr
+  local : (index : ℕ) → Expr
+  one : Instr → Expr → Expr
+  two : Instr → Expr → Expr → Expr
+  chosen : (a b test : Expr) → Expr
+  lost : (index : ℕ) (on_top : Bool) → Expr
+
+-- An instruction that no module has (`Wasm.Syntax`), so `fine` can tell where a lost value came out.
+abbrev pub mark : ℕ → Instr
+mark x = W.frame x [] [] done
+
+-- Code that pushes it, before `rest`.
+unfoldable pub pushed : Expr → (rest : Code) → Code
+pushed top rest = rest
+pushed (value v) rest = W.const v ⨾ rest
+pushed (local x) rest = W.local_get x ⨾ rest
+pushed (one i a) rest = pushed a (i ⨾ rest)
+pushed (two i a b) rest = pushed a (pushed b (i ⨾ rest))
+pushed (chosen a b test) rest = pushed a (pushed b (pushed test (W.select ⨾ rest)))
+pushed (lost x _) rest = mark x ⨾ rest
+
+-- Each of a stack of them, the last first.
+unfoldable pub all_pushed : List Expr → (rest : Code) → Code
+all_pushed [] rest = rest
+all_pushed (e ∷ es) rest = all_pushed es (pushed e rest)
+
+unfoldable pub reads : ℕ → Expr → Bool
+reads _ top = false
+reads _ (value _) = false
+reads x (local y) = eqb x y
+reads x (one _ a) = reads x a
+reads x (two _ a b) = reads x a || reads x b
+reads x (chosen a b test) = reads x a || (reads x b || reads x test)
+reads _ (lost _ _) = false
+
+unfoldable pub any_reads : ℕ → List Expr → Bool
+any_reads _ [] = false
+any_reads x (e ∷ es) = reads x e || any_reads x es
+
+-- Whether it starts with the value on top of the stack.
+unfoldable pub has_top : Expr → Bool
+has_top top = true
+has_top (one _ a) = has_top a
+has_top (two _ a _) = has_top a
+has_top (chosen a _ _) = has_top a
+has_top (lost _ on_top) = on_top
+has_top _ = false
+
+-- ---- Instructions that only turn values into another
+
+abbrev pub is_total : W.Conversion → Bool
+is_total (W.truncate _ _ _) = false
+is_total _ = true
+
+abbrev pub is_unary : Instr → Bool
+is_unary (W.unary _ _) = true
+is_unary (W.eqz _) = true
+is_unary (W.float_unary _ _) = true
+is_unary (W.change c) = is_total c
+is_unary _ = false
+
+abbrev pub may_trap : W.BinaryOp → Bool
+may_trap (W.div _) = true
+may_trap (W.rem _) = true
+may_trap _ = false
+
+abbrev pub is_binary : Instr → Bool
+is_binary (W.binary _ op) = not (may_trap op)
+is_binary (W.compare _ _) = true
+is_binary (W.float_binary _ _) = true
+is_binary (W.float_compare _ _) = true
+is_binary _ = false
+
+-- What comes after these never runs.
+abbrev pub leaves : Instr → Bool
+leaves W.unreachable = true
+leaves W.return = true
+leaves (W.br _) = true
+leaves (W.br_table _ _) = true
+leaves _ = false
+
+-- ---- Simpler expressions
+
+abbrev pub opposite : W.Comparison → W.Comparison
+opposite W.eq = W.ne
+opposite W.ne = W.eq
+opposite (W.lt sign) = W.ge sign
+opposite (W.gt sign) = W.le sign
+opposite (W.le sign) = W.gt sign
+opposite (W.ge sign) = W.lt sign
+
+-- Whether it is a 32-bit 0 or 1.
+abbrev pub is_flag : Expr → Bool
+is_flag (one (W.eqz _) _) = true
+is_flag (two (W.compare _ _) _ _) = true
+is_flag (two (W.float_compare _ _) _ _) = true
+is_flag _ = false
+
+abbrev pub widened : Expr → Expr
+widened a = one (W.change (W.extend_i32 W.unsigned)) a
+
+-- Whether a 32-bit number is 0.
+abbrev pub negated : Expr → Expr
+negated (two (W.compare ty op) a b) = two (W.compare ty (opposite op)) a b
+negated (one (W.eqz W.i64) a) = two (W.compare W.i64 W.ne) a (value (i64_of 0))
+negated (one (W.eqz W.i32) a) = cond (is_flag a) a (one (W.eqz W.i32) (one (W.eqz W.i32) a))
+negated a = one (W.eqz W.i32) a
+
+-- An instruction on one expression. What is made of a lost value is lost.
+abbrev pub made_one : Instr → Expr → Expr
+made_one _ (lost x on_top) = lost x on_top
+made_one (W.change (W.to_float W.f64)) (value (i64_of n)) = value (W.float_of W.f64 n)
+made_one (W.eqz W.i32) a = negated a
+made_one (W.eqz W.i64) (one (W.change (W.extend_i32 W.unsigned)) a) = negated a
+made_one i a = one i a
+
+-- On two that are not lost.
+abbrev pub simple_two : Instr → Expr → Expr → Expr
+simple_two (W.binary W.i64 op) (value (i64_of a)) (value (i64_of b)) = elim (binary_bits op 64 a b) [
+  | some c ↦ value (i64_of c)
+  | none ↦ two (W.binary W.i64 op) (value (i64_of a)) (value (i64_of b))
+]
+simple_two (W.binary W.i64 W.xor) (one (W.change (W.extend_i32 W.unsigned)) a) (value (i64_of (suc zero))) =
+    cond (is_flag a) (widened (negated a)) (two (W.binary W.i64 W.xor) (widened a) (value (i64_of 1)))
+simple_two (W.binary W.i64 W.and) (one (W.change (W.extend_i32 W.unsigned)) a) (value (i64_of m)) =
+    cond (is_flag a && eqb (m % 2) 1) (widened a) (two (W.binary W.i64 W.and) (widened a) (value (i64_of m)))
+simple_two (W.compare W.i64 W.eq) a (value (i64_of zero)) = made_one (W.eqz W.i64) a
+simple_two (W.compare W.i64 W.eq) (one (W.change (W.extend_i32 W.unsigned)) a) (value (i64_of (suc zero))) =
+    cond (is_flag a) a (two (W.compare W.i64 W.eq) (widened a) (value (i64_of 1)))
+simple_two (W.compare W.i64 W.ne) (one (W.change (W.extend_i32 W.unsigned)) a) (value (i64_of zero)) =
+    cond (is_flag a) a (two (W.compare W.i64 W.ne) (widened a) (value (i64_of 0)))
+simple_two i a b = two i a b
+
+abbrev pub made_two : Instr → Expr → Expr → Expr
+made_two _ (lost x on_top) _ = lost x on_top
+made_two _ a (lost x _) = lost x (has_top a)
+made_two i a b = simple_two i a b
+
+-- `a` where the test isn't 0, else `b`.
+abbrev pub simple_choice : (a b test : Expr) → Expr
+simple_choice a b (one (W.eqz W.i32) test) = cond (has_top a) (chosen a b (one (W.eqz W.i32) test)) (chosen b a test)
+simple_choice a b test = chosen a b test
+
+abbrev pub made_choice : (a b test : Expr) → Expr
+made_choice (lost x on_top) _ _ = lost x on_top
+made_choice a (lost x _) _ = lost x (has_top a)
+made_choice a _ (lost x _) = lost x (has_top a)
+made_choice a b test = simple_choice a b test
+
+-- An `if` on a test: on what the test negates, with the arms the other way around, and with no empty
+-- first arm if the opposite test costs nothing.
+abbrev pub tested : Expr → FunctionType → (on_true on_false rest : Code) → Code
+tested (one (W.eqz W.i32) test) type on_true on_false rest = pushed test (W.if type on_false on_true ⨾ rest)
+tested (two (W.compare ty op) a b) type done on_false rest =
+    pushed (two (W.compare ty (opposite op)) a b) (W.if type on_false done ⨾ rest)
+tested test type on_true on_false rest = pushed test (W.if type on_true on_false ⨾ rest)
+
+-- ---- The walk
+
+-- What each local that went holds, until something reads it.
+abbrev pub Known : Type 0
+Known = List (ℕ × Expr)
+
+unfoldable pub held : Known → ℕ → Expr
+held [] x = lost x false
+held ((y, e) ∷ rest) x = cond (eqb x y) e (held rest x)
+
+unfoldable pub forgotten : ℕ → Known → Known
+forgotten _ [] = []
+forgotten x ((y, e) ∷ rest) = cond (eqb x y) (forgotten x rest) ((y, e) ∷ forgotten x rest)
+
+-- What is still known once the code sets a local that stays.
+unfoldable pub known_after : ℕ → Known → Known
+known_after _ [] = []
+known_after x ((y, e) ∷ rest) =
+    cond (eqb x y || reads x e) (known_after x rest) ((y, e) ∷ known_after x rest)
+
+-- The last expression that waits, or what is on top of the stack, and those before it.
+abbrev pub last_of : List Expr → Expr
+last_of [] = top
+last_of (e ∷ _) = e
+
+abbrev pub before_last : List Expr → List Expr
+before_last [] = []
+before_last (_ ∷ es) = es
+
+-- Code for the rest, given the expressions that wait and what is known.
+abbrev pub Next : Type 0
+Next = List Expr → Known → Code
+
+abbrev pub drop_from : List Expr → Known → Next → Code
+drop_from es now next = cond (has_top (last_of es)) (W.drop ⨾ next [] now) (next (before_last es) now)
+
+abbrev pub choose_from : List Expr → Known → Next → Code
+choose_from es now next =
+    let test = last_of es in
+    let b = last_of (before_last es) in
+    let more = before_last (before_last es) in
+    cond (has_top test) (pushed test (W.select ⨾ next [] now))
+      (cond (has_top b) (pushed b (pushed test (W.select ⨾ next [] now)))
+        (next (made_choice (last_of more) b test ∷ before_last more) now))
+
+-- Any other instruction but those with code inside.
+abbrev pub do_other : Instr → List Expr → Known → Next → Code
+do_other i es now next =
+    cond (is_unary i) (next (made_one i (last_of es) ∷ before_last es) now)
+      (cond (is_binary i)
+        (cond (has_top (last_of es)) (pushed (last_of es) (i ⨾ next [] now))
+          (next (made_two i (last_of (before_last es)) (last_of es) ∷ before_last (before_last es)) now))
+        (all_pushed es (i ⨾ cond (leaves i) done (next [] now))))
+
+mod _ (goes : ℕ → Bool) where
+  -- A local is set. If it stays, the expressions that read it come out before.
+  abbrev pub set_to : (x : ℕ) → List Expr → Known → Next → Code
+  set_to x es now next = cond (goes x)
+      (cond (has_top (last_of es)) (W.drop ⨾ next [] (forgotten x now))
+        (next (before_last es) ((x, last_of es) ∷ forgotten x now)))
+      (cond (any_reads x (before_last es)) (all_pushed es (W.local_set x ⨾ next [] (known_after x now)))
+        (pushed (last_of es) (W.local_set x ⨾ next (before_last es) (known_after x now))))
+
+  -- A local is set, and the value stays.
+  abbrev pub tee_to : (x : ℕ) → List Expr → Known → Next → Code
+  tee_to x es now next = cond (goes x) (next es (forgotten x now))
+      (set_to x es now λ es' now'. next (local x ∷ es') now')
+
+  abbrev pub get_from : (x : ℕ) → List Expr → Known → Next → Code
+  get_from x es now next = cond (goes x) (next (held now x ∷ es) (forgotten x now)) (next (local x ∷ es) now)
+
+  -- The code after a branch or a label knows nothing.
+  unfoldable pub walk : Code → Next
+  walk done es _ = all_pushed es done
+  walk (W.block type body ⨾ rest) es now = all_pushed es (W.block type (walk body [] now) ⨾ walk rest [] [])
+  walk (W.loop type body ⨾ rest) es _ = all_pushed es (W.loop type (walk body [] []) ⨾ walk rest [] [])
+  walk (W.if type on_true on_false ⨾ rest) es now =
+      all_pushed (before_last es)
+        (tested (last_of es) type (walk on_true [] now) (walk on_false [] now) (walk rest [] []))
+  walk (W.const v ⨾ rest) es now = walk rest (value v ∷ es) now
+  walk (W.local_get x ⨾ rest) es now = get_from x es now (walk rest)
+  walk (W.local_set x ⨾ W.local_get y ⨾ rest) es now =
+      cond (eqb x y) (tee_to x es now (walk rest)) (set_to x es now (walk (W.local_get y ⨾ rest)))
+  walk (W.local_set x ⨾ rest) es now = set_to x es now (walk rest)
+  walk (W.local_tee x ⨾ rest) es now = tee_to x es now (walk rest)
+  walk (W.drop ⨾ rest) es now = drop_from es now (walk rest)
+  walk (W.select ⨾ rest) es now = choose_from es now (walk rest)
+  walk (i ⨾ rest) es now = do_other i es now (walk rest)
+
+-- No lost value came out.
+unfoldable pub fine : Code → Bool
+fine done = true
+fine (W.frame _ _ _ _ ⨾ _) = false
+fine (W.block _ body ⨾ rest) = fine body && fine rest
+fine (W.loop _ body ⨾ rest) = fine body && fine rest
+fine (W.if _ on_true on_false ⨾ rest) = fine on_true && (fine on_false && fine rest)
+fine (_ ⨾ rest) = fine rest
+
+-- ---- Which locals go
+--
+-- Nothing is proved about this guess: `fine` checks what comes of it. Sets of locals are numbers, a bit
+-- for each.
+
+abbrev pub has : (set x : ℕ) → Bool
+has set x = eqb (set / 2 ^ x % 2) 1
+
+abbrev pub alone : ℕ → ℕ
+alone x = 2 ^ x
+
+pub record Needs : Type 0 where
+  -- What the code's effects read, and for each local that it sets, what the value reads.
+  pub roots : ℕ
+  pub links : List (ℕ × ℕ)
+  -- Read at least once, at least twice, and where the code just before did not set it.
+  pub once : ℕ
+  pub twice : ℕ
+  pub stray : ℕ
+
+abbrev pub no_needs : Needs
+no_needs = record { roots = 0; links = []; once = 0; twice = 0; stray = 0 }
+
+-- What a value that waits reads, and whether it starts with one on the stack.
+abbrev pub Reads : Type 0
+Reads = ℕ × Bool
+
+unfoldable pub union : List Reads → ℕ
+union [] = 0
+union ((s, _) ∷ rest) = bit_or s (union rest)
+
+unfoldable pub fresh_in : List (ℕ × ℕ) → ℕ → Bool
+fresh_in [] _ = false
+fresh_in ((y, _) ∷ rest) x = eqb x y || fresh_in rest x
+
+unfoldable pub reads_of : List (ℕ × ℕ) → ℕ → ℕ
+reads_of [] _ = 0
+reads_of ((y, s) ∷ rest) x = cond (eqb x y) s (reads_of rest x)
+
+unfoldable pub without : ℕ → List (ℕ × ℕ) → List (ℕ × ℕ)
+without _ [] = []
+without x ((y, s) ∷ rest) = cond (eqb x y || has s x) (without x rest) ((y, s) ∷ without x rest)
+
+abbrev pub read_once : ℕ → Needs → Needs
+read_once x n =
+    record n { once = bit_or n.once (alone x); twice = bit_or n.twice (bit_and n.once (alone x)) }
+
+abbrev pub rooted : ℕ → Needs → Needs
+rooted s n = record n { roots = bit_or n.roots s }
+
+abbrev pub linked : ℕ → List Reads → Needs → Needs
+linked x [] n = n
+linked x ((s, _) ∷ _) n = record n { links = (x, s) ∷ n.links }
+
+abbrev pub fresh_after : ℕ → List Reads → List (ℕ × ℕ) → List (ℕ × ℕ)
+fresh_after x ((s, false) ∷ _) fresh = (x, s) ∷ without x fresh
+fresh_after x _ fresh = without x fresh
+
+abbrev pub last_reads : List Reads → Reads
+last_reads [] = (0, true)
+last_reads (r ∷ _) = r
+
+abbrev pub others : List Reads → List Reads
+others [] = []
+others (_ ∷ rest) = rest
+
+abbrev pub together : Reads → Reads → Reads
+together (s, on_top) (t, _) = (bit_or s t, on_top)
+
+-- As `walk` goes: the values that wait, and what each local that was just set reads.
+unfoldable pub needs_of : Code → List Reads → (fresh : List (ℕ × ℕ)) → Needs → Needs
+needs_of done es _ n = rooted (union es) n
+needs_of (W.block _ body ⨾ rest) es fresh n =
+    needs_of rest [] [] (needs_of body [] fresh (rooted (union es) n))
+needs_of (W.loop _ body ⨾ rest) es _ n = needs_of rest [] [] (needs_of body [] [] (rooted (union es) n))
+needs_of (W.if _ on_true on_false ⨾ rest) es fresh n =
+    needs_of rest [] [] (needs_of on_false [] fresh (needs_of on_true [] fresh (rooted (union es) n)))
+needs_of (W.const _ ⨾ rest) es fresh n = needs_of rest ((0, false) ∷ es) fresh n
+needs_of (W.local_get x ⨾ rest) es fresh n =
+    needs_of rest ((bit_or (alone x) (reads_of fresh x), false) ∷ es) fresh
+      (read_once x (cond (fresh_in fresh x) n (record n { stray = bit_or n.stray (alone x) })))
+needs_of (W.local_set x ⨾ W.local_get y ⨾ rest) es fresh n = cond (eqb x y)
+    (needs_of rest es (fresh_after x es fresh) (read_once x (linked x es n)))
+    (needs_of (W.local_get y ⨾ rest) (others es) (fresh_after x es fresh) (linked x es n))
+needs_of (W.local_set x ⨾ rest) es fresh n =
+    needs_of rest (others es) (fresh_after x es fresh) (linked x es n)
+needs_of (W.local_tee x ⨾ rest) es fresh n =
+    needs_of rest es (fresh_after x es fresh) (read_once x (linked x es n))
+needs_of (W.drop ⨾ rest) es fresh n = needs_of rest (others es) fresh n
+needs_of (W.select ⨾ rest) es fresh n =
+    let test = last_reads es in
+    let b = last_reads (others es) in
+    let more = others (others es) in
+    cond (test.1 || b.1) (needs_of rest [] fresh (rooted (bit_or test.0 b.0) n))
+      (needs_of rest (together (last_reads more) (together b test) ∷ others more) fresh n)
+needs_of (i ⨾ rest) es fresh n =
+    cond (is_unary i) (needs_of rest es fresh n)
+      (cond (is_binary i)
+        (cond (last_reads es).1 (needs_of rest [] fresh (rooted (last_reads es).0 n))
+          (needs_of rest (together (last_reads (others es)) (last_reads es) ∷ others (others es)) fresh n))
+        (cond (leaves i) (rooted (union es) n) (needs_of rest [] fresh (rooted (union es) n))))
+
+-- What the locals in `s` are set from, too.
+unfoldable pub with_sources : List (ℕ × ℕ) → ℕ → ℕ
+with_sources [] s = s
+with_sources ((x, from) ∷ rest) s = with_sources rest (cond (has s x) (bit_or s from) s)
+
+unfoldable pub closed : (fuel : ℕ) → List (ℕ × ℕ) → ℕ → ℕ
+closed zero _ s = s
+closed (suc fuel) links s =
+    let more = with_sources links s in cond (eqb more s) s (closed fuel links more)
+
+-- The locals that stay: something needs their value, and they are read twice, or not right after they
+-- were set.
+abbrev pub needed_in : Code → ℕ
+needed_in code =
+    let n = needs_of code [] [] no_needs in bit_and (closed 64 n.links n.roots) (bit_or n.twice n.stray)
+
+-- The locals whose lost values came out.
+unfoldable pub lost_from : Code → ℕ → ℕ
+lost_from done s = s
+lost_from (W.frame x _ _ _ ⨾ rest) s = lost_from rest (bit_or s (alone x))
+lost_from (W.block _ body ⨾ rest) s = lost_from rest (lost_from body s)
+lost_from (W.loop _ body ⨾ rest) s = lost_from rest (lost_from body s)
+lost_from (W.if _ on_true on_false ⨾ rest) s = lost_from rest (lost_from on_false (lost_from on_true s))
+lost_from (_ ⨾ rest) s = lost_from rest s
+
+-- ---- A function's code
+
+-- The walk with the locals in `stay` kept, or with more of them where a lost value came out.
+unfoldable pub walked : (fuel : ℕ) → (stay : ℕ) → Code → Code
+walked zero _ code = code
+walked (suc fuel) stay code =
+    let new = walk (λ x. not (has stay x)) code [] [] in
+    cond (fine new) new (walked fuel (bit_or stay (lost_from new 0)) code)
+
+abbrev pub tidy_once : Code → Code
+tidy_once code = walked 8 (needed_in code) code
+
+-- Twice: a value that nothing uses may have been one of a local's two reads.
+unfoldable pub tidied : W.Function → W.Function
+tidied f = record f { body = tidy_once (tidy_once f.body) }
