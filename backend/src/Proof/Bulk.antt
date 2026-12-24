@@ -2,7 +2,8 @@
 --
 -- Ported from Rattle's bootstrap proof, `Simple/Bulk.antt` (Copyright 2026 Anthropic PBC,
 -- Apache-2.0), for the WebAssembly frame. MIR's loads leave its memory as it was, and its store is
--- the one that `Stores` catches up with.
+-- the one that `Stores` catches up with. Both miss the promoted homes, so the commands are placed
+-- (`Promoting.Placed`).
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
 from Rattle.x64_refinement.specs.Lemmas.Values use holds_unit
@@ -46,8 +47,16 @@ from WasmBackend.Proof.Accesses use
     AreMirs, HasStored, after_loading, after_storing, is_hidden, mirs_are_readable, stored_rights
 from WasmBackend.Proof.Assigning use
     IsOwed, Poised, SameRights, View, finishes, object_of, same_rights, scene_at, scene_in, view_of
-from WasmBackend.Proof.Claims use IsSimple
-from WasmBackend.Proof.Frame use Activation, Described, HasValue, IsFrame, PublicIn, Scope, encoding_in
+from WasmBackend.Proof.Claims use IsSimple, set_placed
+use RattleDenotation.Denotation as Den
+from WasmBackend.Proof.Framed use word_framed
+from WasmBackend.Proof.Placing use mirs_clear
+from WasmBackend.Proof.Promoting use Placed
+from WasmBackend.Proof.Statements use IsDonePlaced, done_unplaced
+from WasmBackend.Proof.WordCode use Clear, PlacedWord, framed_placed
+from WasmBackend.Words use Promoted
+from WasmBackend.Proof.Frame use
+    Activation, Described, HasValue, IsFrame, PublicIn, Scope, encoding_in, frame_pointer, the_frame
 from WasmBackend.Proof.Homes use home_facts, with_value
 from WasmBackend.Proof.Located use number_value, on_x86, pointer_is, usize_is
 from WasmBackend.Proof.Moves use At, Computation, along, giving, if_found, regrouped, unless_fault
@@ -101,6 +110,12 @@ three_values : (context : Context) (op : BulkOp) (values : List Value) (it : Tra
       × (bind (as_usize context count) (transfer_of op first second) ≡ some it)
 three_values _ _ [ ptr first, second, count ] _ found = (first, second, count, refl, found)
 three_values _ _ _ _ never = absurd (cc only never)
+
+-- The same part, clear.
+clear_at : {promoted : List Promoted} {pointer start start' count count' : ℕ}
+    → start ≡ start' → count ≡ count' → Clear promoted pointer start' count' → Clear promoted pointer start count
+clear_at start_is count_is clear x low high =
+    clear x (omega only (low, start_is)) (omega only (high, start_is, count_is))
 
 mod _ (to room : ℕ) (new old : ℕ → ℕ) where
   written_inside : (i : ℕ) → i < room → written to room new old (to + i) ≡ new i
@@ -171,6 +186,7 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap} {byt
       (changed : Locals) (later : Heap)
       → SameRights this h later
       → IsOwed this scope command changed later bytes
+      → Placed this.promoted (the_frame this) bytes command
       → At tg Goal later.memory (rest (normally changed))
 
   -- MIR stores a run of bytes, which the command then writes.
@@ -186,9 +202,11 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap} {byt
                 stored.hidden) in
             CanRunIn scene command
             × (after_in scene command ≡ written (to.address % 2 ^ 64) count new bytes))
+      → (Clear this.promoted (frame_pointer this) (to.address % 2 ^ 64) count
+          → Placed this.promoted (the_frame this) bytes command)
       → Then command
       → At tg Goal h.memory (run_transfer (storing to count encoded) >>= ending)
-  stores_run now command to is_public count encoded new stands are_new runs next =
+  stores_run now command to is_public count encoded new stands are_new runs placed next =
       along tg (node-bind _ ending) (
         after_storing h bytes now.frame now.well_formed to is_public count 1 tg encoded
           (λ _. or_fault (some unit) >>= ending)
@@ -232,7 +250,8 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap} {byt
                               λ _. inl refl));
                     well_formed = subst⁻¹ (λ it. IsWellFormed this.setting memory it) is_after
                           caught.1;
-                  }))))
+                  })
+                  (placed (mirs_clear stored.hidden stored.are_mirs)))))
 
   mod _ (now : Poised this scope locals h bytes) (a b c : Operand) (x y z : Word)
       (is_x : read_word this.context this.plan this.places a ≡ some x)
@@ -254,6 +273,18 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap} {byt
         → PublicIn this h.memory pointer.provenance
     is_known operand word pointer is_word is_value =
         (pointer_is (view_of now) operand word (ptr pointer) is_word is_value pointer refl).1
+
+    -- The words read no promoted home through a pointer.
+    are_placed : PlacedWord this.promoted (the_frame this) bytes x × PlacedWord this.promoted (the_frame this) bytes y
+        × PlacedWord this.promoted (the_frame this) bytes z
+    are_placed =
+        let placed = λ (operand : Operand) (word : Word) (is_word : read_word this.context this.plan this.places operand ≡ some word).
+          framed_placed this.promoted (the_frame this) bytes word
+            (word_framed this.context this.plan this.places operand word is_word) in
+        (placed a x is_x, placed b y is_y, placed c z is_z)
+
+    counts_is : value_of (the_frame this) bytes z ≡ count
+    counts_is = (usize_is (view_of now) c z size is_z is_size count is_count).0.has_value
 
     copies : (from : Pointer)
         → Meaning.read this.context locals b ≡ some (ptr from)
@@ -278,6 +309,11 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap} {byt
                   (usize_is view c z size is_z is_size count is_count).0
                   (stored.can_write h.touched)
                   (mirs_are_readable stored.hidden are_mirs h.touched))
+              (λ clear.
+                (are_placed.0, are_placed.1, are_placed.2,
+                  clear_at (points (view_of now) a x first is_x is_first).has_value counts_is clear,
+                  clear_at (points (view_of now) b y from is_y is_from).has_value counts_is
+                    (mirs_clear (is_hidden now.frame.is_laid_out now.well_formed) has.are_mirs)))
               next)
 
     does : (op : BulkOp) (second : Value) (it : Transfer) (command : Command)
@@ -309,6 +345,9 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap} {byt
               fills (scene_in view) x y z _ _ count (points view a x first is_x is_first)
                 (read_word_is view b y (int u8 (pos n)) _ is_y is_int refl).0
                 (usize_is view c z size is_z is_size count is_count).0 (stored.can_write h.touched))
+            (λ clear.
+              (are_placed.0, are_placed.1, are_placed.2,
+                clear_at (points (view_of now) a x first is_x is_first).has_value counts_is clear))
             (subst⁻¹ Then (some-injective _ command code) next))
     does compare_bytes (ptr other) it command is_second is_it code next =
         let both = λ (left right : Bytes). finally (comparing count left right) in
@@ -347,15 +386,24 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap} {byt
                             (home_facts this index home is_home) code refl tt
                             (gives_word (scene_at now) 1 _ _ is.can_compute
                               (ap (λ w. w % 256) is.has_value ∙ order)))
-                          λ changed owed. next changed h (same_rights this h) owed)))
+                          λ changed owed. next changed h (same_rights this h) owed
+                            (set_placed this.promoted (the_frame this) bytes (object_of home) _ command code refl
+                              (are_placed.0, are_placed.1, are_placed.2,
+                                clear_at (points view a x first is_x is_first).has_value counts_is
+                                  (mirs_clear hidden has_left.are_mirs),
+                                clear_at (points view b y other is_y is_second).has_value counts_is
+                                  (mirs_clear hidden has_right.are_mirs))
+                              tt))))
     does copy_bytes _ _ _ _ never _ _ = absurd (cc only never)
     does _ _ _ _ _ never _ _ = absurd (cc only never)
 
 mod _ (target : Target) (this : Activation) (scope : Scope this) where
-  pub simple_bulk : (local : Local) (op : BulkOp) (operands : List Operand)
-      → IsSimple target this scope (Syn.bulk local op operands)
+  pub bulk_is_placed : (local : Local) (op : BulkOp) (operands : List Operand) (command : Command)
+      → simple this.context this.plan this.places (Syn.bulk local op operands) ≡ some command
+      → IsDonePlaced this.promoted target this scope
+          (λ locals. Den.run_statement this.context (local_types this.f) (Syn.bulk local op operands) locals) command
   unfolding simple
-  simple_bulk index op operands command found Goal locals h bytes rest now next =
+  bulk_is_placed index op operands command found Goal locals h bytes rest now next =
       let (to, is_local, more) =
         bind_found (Operands.local this.context this.plan this.places index) _ found in
       let (home, is_home, is_object) = local_found {this = this} index to is_local in
@@ -382,3 +430,7 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) where
             does target index home is_home rest now a b c x y z is_x is_y is_z first size count
               (rw equal.0 is_d) (rw equal.2 is_f) is_count op second it command (rw equal.1 is_e)
               is_made (rw (is_three, is_object) at code) next))
+
+  pub simple_bulk : (local : Local) (op : BulkOp) (operands : List Operand)
+      → IsSimple target this scope (Syn.bulk local op operands)
+  simple_bulk index op operands command found = done_unplaced (bulk_is_placed index op operands command found)

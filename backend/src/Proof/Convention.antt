@@ -2,7 +2,9 @@
 --
 -- After the bootstrap's calling convention through a descriptor (`Rattle.x64_refinement.specs.
 -- Convention`, `signature_by word_passing`; Apache-2.0, Anthropic PBC): every argument takes one word,
--- itself or its address, and a result that is not a word goes to an address in the caller's frame.
+-- itself or its address. A result's size alone says how it comes back: one of at most 16 bytes in the
+-- function's two words (`Bodies.fits_two_words`), as that convention's `in_two_words`, and a larger one at an
+-- address in the caller's frame.
 -- What goes is the processor: the frame pointer, the result's address and the first four words are
 -- the callee's first WebAssembly locals, the fifth and sixth are in its spare slots, below its frame
 -- pointer, and the rest are just above its frame, at the bottom of the
@@ -32,6 +34,7 @@ from Wasm.Syntax use i64_of
 from WasmBackend.Proof.Frame use is_readable_in
 from WasmBackend.Proof.Exposed use ExposedAreReal
 from WasmBackend.Proof.Areas use InArea, Ready
+from WasmBackend.Bodies use fits_two_words
 from native.Bool use leb
 from native.List use drop, get_elem?, length, replicate, take
 from std.Bool use Bool, false, not, true, ◌&&◌
@@ -84,9 +87,21 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) where
         × HoldsIn memory value (bytes_from word bytes)
   ]
 
-  -- Which bytes the callee may write besides its own: the place for its result.
+  -- Whether a result of this type comes back in the function's two words.
+  abbrev pub is_returned : Concrete → Bool
+  is_returned ty = fits_two_words (type_size setting.program.declarations ty)
+
+  -- Which bytes the callee may write besides its own: the place for its result, if it goes there.
   abbrev pub lent_by : Concrete → (result : ℕ) (address : ℕ) → Bool
-  lent_by ty result address = not (is_word ty) && in_range (place_for ty result) address
+  lent_by ty result address = not (is_returned ty) && in_range (place_for ty result) address
+
+  -- What a function gives back for a value of this type: the value's bytes are those of the two words, the first
+  -- word's first; or they are at the result's address.
+  abbrev pub GivesBack : Memory → (bytes : ℕ → ℕ) → Concrete → Value → (result first second : ℕ) → Type 0
+  GivesBack later bytes ty value result first second = elim (is_returned ty) [
+    | true ↦ HoldsIn later value (word_bytes (first + 2 ^ 64 * second))
+    | false ↦ HoldsIn later value (bytes_from result bytes)
+  ]
 
   -- The callee starts, as the caller called it for `i`, with MIR's memory `memory`. `params` are its
   -- WebAssembly arguments.
@@ -95,7 +110,7 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) where
     pub start : Start setting
     pub same_memory : start.memory ≡ memory
     pub pointer : ℕ  -- the callee's frame pointer
-    pub result : ℕ  -- where a result that is not a word goes
+    pub result : ℕ  -- where the result goes, if it does not come back in the two words
     pub words : List ℕ  -- one for each argument
     pub same_count : length words ≡ length (arguments_of i)
     pub are_words : (pointer < 2 ^ 47) × (result < 2 ^ 64)
@@ -114,7 +129,7 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) where
         → get_elem? (arguments_of i) index ≡ some value
         → get_elem? words index ≡ some word
         → HasArgument memory start.bytes start.top value word
-    pub has_result_place : is_word (result_of i) ≡ false
+    pub has_result_place : is_returned (result_of i) ≡ false
         → IsInCaller memory start.top (place_for (result_of i) result)
     pub lends : (address : ℕ) → start.is_lent address ≡ lent_by (result_of i) result address
     pub well_formed : IsWellFormed setting memory start.bytes
@@ -123,10 +138,10 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) where
     pub exposed_are_real : ExposedAreReal memory
     pub locals_ready : Ready setting image places memory start.bytes
 
-  -- The callee has given back `value`, in the word `word` or at the result's address, and kept its
+  -- The callee has given back `value`, in its two words or at the result's address, and kept its
   -- caller's private bytes above its frame.
   pub record Exit {i : Invocation} {memory : Memory} {store : Store} {params : List W.Value}
-      (entry : Entry i memory store params) (later : Memory) (store' : Store) (word : ℕ) (value : Value)
+      (entry : Entry i memory store params) (later : Memory) (store' : Store) (first second : ℕ) (value : Value)
       : Type 0 where
     pub bytes : ℕ → ℕ
     pub becomes : MayBecome setting
@@ -137,8 +152,5 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) where
     pub shown : Shown later bytes store'
     pub exposed_are_real : ExposedAreReal later
     pub locals_ready : Ready setting image places later bytes
-    pub small : word < 2 ^ 64
-    pub has_result : elim (is_word (result_of i)) [
-      | true ↦ HoldsIn later value (word_bytes word)
-      | false ↦ HoldsIn later value (bytes_from entry.result bytes)
-    ]
+    pub are_words : (first < 2 ^ 64) × (second < 2 ^ 64)
+    pub has_result : GivesBack later bytes (result_of i) value entry.result first second

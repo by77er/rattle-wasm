@@ -10,7 +10,7 @@
 -- and `IsWellFormed` carried through (`Stack`).
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.x64_refinement.specs.Convention use Holds, bytes_from, word_bytes
+from Rattle.x64_refinement.specs.Convention use Holds, bytes_from, type_size, word_bytes
 from Rattle.x64_refinement.specs.Lemmas.Values use holds_weaken
 from RattleDenotation.Context use Context, concrete, performs, type_layout
 use RattleDenotation.Denotation as Den
@@ -55,10 +55,10 @@ from Wasm.Step use Stack, State
 from Wasm.Syntax use Code, Module, ◌then◌
 use RattleMachine.History
 use WasmBackend.Bodies as B
-from WasmBackend.Bodies use run_body, run_statement
+from WasmBackend.Bodies use fits_two_words, run_body, run_statement
 from WasmBackend.Proof.Assigning use IsOwed, Poised, WritesHome, is_owed, scene_at
 from WasmBackend.Proof.Claims use sets_home
-from WasmBackend.Proof.Commands use command_runs, reshow
+from WasmBackend.Proof.Commands use reshow
 from WasmBackend.Proof.HostHistory use heard_after, seen_after
 from WasmBackend.Proof.Control use
     After, Follows, Matches, goes_on, hands_back, leaves, may_fault, prefixed, returns, spent,
@@ -81,6 +81,7 @@ from WasmBackend.Proof.Steps use gives_word
 from WasmBackend.Proof.Structure use ProvesQ, ProvesBodyQ, cframeQ
 from WasmBackend.Proof.WordCode use Helps, Shows, code_frame
 from WasmBackend.Words use Promoted, command_code, valid
+from WasmBackend.Proof.Framed use set_framed, storage_framed
 from WasmBackend.Proof.Promoting use DoesIn, commands_run_in, held_kept_in
 from WasmBackend.Proof.WordCode use ShowsIn, View, code_frame_in, held_in, shows_in, small_in, view_in
 from WasmBackend.Proof.Frame use StandsP
@@ -482,17 +483,20 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         let (freed, grows, shrinks, real, ready) =
           after_free does r.in_frame r.exposed_are_real r.locals_ready in
         record {
-          word = r.word;
+          first = r.first;
+          second = r.second;
           rest = r.rest;
-          has_word = r.has_word;
-          small = r.small;
+          has_words = r.has_words;
+          are_words = r.are_words;
           bytes = r.bytes;
           well_formed = shrunk_formed this.setting shrinks r.well_formed;
           in_frame = freed;
           exposed_are_real = real;
           locals_ready = ready;
           shown = shown_within {this = this} (readable_before this.setting shrinks) r.shown;
-          has_result = moved_result {this = this} {word = r.word} {bytes = r.bytes} grows (RattleMini.Statements.Calls.is_word result) r.has_result;
+          has_result =
+              moved_result {this = this} {word = r.first + 2 ^ 64 * r.second} {bytes = r.bytes} grows
+                (fits_two_words (type_size this.setting.program.declarations result)) r.has_result;
         }
 
     -- However the body ends, the block is freed and the frame is the outer scope's again.
@@ -720,7 +724,9 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
               let does_c =
                 from_some {P = DoesIn h wasm (the_frame this) this.fits rights helps promoted command t}
                   (command_code (code_frame_in promoted (the_frame this)) t command) is_command
-                  (commands_run_in h wasm (the_frame this) this.fits rights helps promoted promoted_valid t command) in
+                  (commands_run_in h wasm (the_frame this) this.fits rights helps promoted promoted_valid t command
+                    (set_framed (object (below home.depth) home.type) (of_word at.1) command sets refl
+                      (rw (storage_framed this.context top bytes align) refl))) in
               let did =
                 does_c st.bytes st.well_formed.has_bytes owed.can_run s
                   (views_within {this = this} {promoted = promoted} {hp = record { memory = before; touched = st.seen }}

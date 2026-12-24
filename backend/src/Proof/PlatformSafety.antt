@@ -20,7 +20,7 @@
 -- that MIR makes, whose argument is the status. A run that is out of fuel has run as the machine
 -- may, and the host has seen its calls (`RunsOut`); termination is open.
 
-from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌<◌, ◌^◌
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌<◌, ◌^◌, ◌*◌, ◌+◌
 from RattleBehavior.Behavior use Status, exited, has_aborted, has_exited, has_returned, overflowed, panicked, status_for
 use RattleBehavior.Behavior as B
 from WasmBackend.Proof.PlatformEnds use EndsAsClaimed
@@ -265,12 +265,13 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
 
   byte_of : (contract : HostContract h setting) {later : Now} {value : Value} {word : ℕ}
       → Gives contract later value word → ByteOf value word
-  byte_of contract {later} {value} {word} gives code small is_code =
-      let holds = gives refl in
-      exit_code program.declarations
-        (Describes image (places_in (T.tree source layout m is_module h is_for_x86))) later.memory code word small
-        (subst (λ v. HoldsIn setting image (places_in (T.tree source layout m is_module h is_for_x86))
-            later.memory v (word_bytes word)) is_code holds)
+  byte_of contract {later} {value} {word} (second, holds) code small is_code =
+      omega only
+        (exit_code program.declarations
+          (Describes image (places_in (T.tree source layout m is_module h is_for_x86))) later.memory code
+          (word + 2 ^ 64 * second) small
+          (subst (λ v. HoldsIn setting image (places_in (T.tree source layout m is_module h is_for_x86))
+              later.memory v (word_bytes (word + 2 ^ 64 * second))) is_code holds))
 
   ends_as : (contract : HostContract h setting) (depth : ℕ) {o : I.Outcome}
       → W.ProgramEnds h m platform (Mir depth) (Gives contract) o → EndsAs o

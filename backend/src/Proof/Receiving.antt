@@ -2,8 +2,8 @@
 --
 -- A port of the bootstrap's `Control/Entering/Receiving` (bootstrap/proof/src/Control/Entering/
 -- Receiving.antt, Copyright 2026 Anthropic PBC, Apache-2.0) to the WebAssembly frame: the words come
--- from an `Entry`, the first six as the prologue kept them below the frame pointer and the rest as the
--- caller spilled them above it.
+-- from an `Entry`, the first six in their places below the frame pointer (the first four are there in the
+-- scene alone, `Arriving`) and the rest where the caller spilled them above it.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Instructions use Bits64
@@ -43,10 +43,10 @@ from WasmBackend.Proof.Assigning use stays_well_formed
 from native.Bool use ltb
 from native.List use drop, get_elem?, length
 from std.Bool use Bool, cond, false, true
-from std.List use List, [], ◌++◌, ◌∷◌
+from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use some, some-injective
-from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 pub drop_at : {A : Type 0} (n j : ℕ) (l : List A) → get_elem? (drop n l) j ≡ get_elem? l (n + j)
 drop_at zero j l = ap (get_elem? l) (omega only)
@@ -355,6 +355,67 @@ mod _ (this : Activation) (hp : Heap) (same_memory : hp.memory ≡ this.start.me
       let (can_next, next) = receives index inside _ first home is_home in
       rw (← some-injective (earlier ⨾ receive index home) command same)
         ((can_first, can_next), next)
+
+  -- What a prologue's code for one argument takes (`Arriving`): its command may run; its word may be
+  -- read whole; what goes by address is above the frame; and the home is below the words' places.
+  pub record Arrives (index : ℕ) (home : Home) (bytes : ℕ → ℕ) : Type 0 where
+    pub are_bytes : (address : ℕ) → bytes address < 256
+    pub can_run : CanRun (the_frame this) (rights_in this hp) bytes (receive index home)
+    pub reads_word : AllIn (rights_in this hp).may_read
+        (value_of (the_frame this) bytes (incoming index)) 8
+    pub is_far : is_word home.type ≡ false
+        → arguments_top this ≤ value_of (the_frame this) bytes (Words.load Bits64 (incoming index))
+    pub is_low : 64 + home.size ≤ home.depth
+
+  mod _ (index : ℕ) (inside : index < length this.f.parameters) (bytes : ℕ → ℕ)
+      (so_far : Received index bytes) where
+    arrives : (home : Home) → this.plan.home index ≡ some home → Arrives index home bytes
+    unfolding value_of
+    arrives home is_home = record {
+      are_bytes = so_far.are_bytes;
+      can_run = (receives index inside bytes so_far home is_home).0;
+      reads_word =
+          rw ((finds_slot index inside bytes so_far).has_value) (reads_slot index inside bytes so_far 8 omega);
+      is_far = λ not_word.
+          let (value, ty, found, listed, is_typed) =
+            typed_at this.context args this.f.parameters this.f.variables index typed inside in
+          let (own, _, is_own, is_concrete, _, _, _, _) =
+            this.is_planned.is_home index home is_home in
+          let is_of =
+            is_of_type this.context value ty home.type
+              (rw (some-injective ty own (sym listed ∙ is_own)) is_concrete) is_typed in
+          let (w, has_word) = WasmBackend.Proof.Entering.found_at words index (omega only (inside, same_args)) in
+          let kind : is_word (type_of value) ≡ false =
+            same_kind this.context.declarations value home.type is_of ∙ not_word in
+          let has = rw kind at (arguments index w value found has_word) in
+          let is_w : value_of (the_frame this) bytes (Words.load Bits64 (incoming index)) ≡ w =
+            ap (λ a. load 8 a bytes) (finds_slot index inside bytes so_far).has_value
+            ∙ still_has_word index inside bytes so_far w has_word in
+          rw is_w has.0.is_above.0;
+      is_low = omega only (home_facts this index home is_home).is_inside;
+    }
+
+  -- What holds of the opened bytes, and of the bytes after each argument if before it, holds of the
+  -- bytes once the arguments are in their homes.
+  pub receives_by : (P : ℕ → (ℕ → ℕ) → Type 0)
+      → P 0 opened
+      → ((index : ℕ) (home : Home) (bytes : ℕ → ℕ) → index < length this.f.parameters
+          → this.plan.home index ≡ some home → Arrives index home bytes
+          → P index bytes → P (suc index) (after (the_frame this) (receive index home) bytes))
+      → (count : ℕ) (command : Command)
+      → count ≤ length this.f.parameters
+      → receive_all this.plan count ≡ some command
+      → P count (after (the_frame this) command opened)
+  unfolding receive_all after
+  receives_by P first step zero command _ found = rw (← some-injective skip command found) first
+  receives_by P first step (suc index) command inside found =
+      let (earlier, is_earlier, rest) = bind_found (receive_all this.plan index) _ found in
+      let (home, is_home, same) = bind_found (this.plan.home index) _ rest in
+      let (_, so_far) = receives_first index earlier (omega only inside) is_earlier in
+      rw (← some-injective (earlier ⨾ receive index home) command same)
+        (step index home (after (the_frame this) earlier opened) inside is_home
+          (arrives index inside (after (the_frame this) earlier opened) so_far home is_home)
+          (receives_by P first step index earlier (omega only inside) is_earlier))
 
   -- Once every argument is in its home, the bytes hold the outermost frame.
   pub receives_all : (command : Command)

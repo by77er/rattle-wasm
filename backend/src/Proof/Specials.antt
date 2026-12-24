@@ -2,12 +2,12 @@
 --
 -- `Rest` asks for every rvalue that `B.special` compiles and for the statements `Simple.Apart`
 -- leaves out. The float operations (`FloatOps`), the fence, waits, wakes and spawns (`Atomics`), and
--- the vector and bulk statements (`Vectors`, `Bulk`), thread locals (`Copies`) and the atomic loads,
--- stores, swaps, compare-exchanges and fetches (`AtomicOps`) are proved, and so are the host's page
--- mapping (`Maps`, `Remaps`) and system calls (`SystemCalls`), under the host's contract.
+-- the vector statements (`Vectors`), thread locals (`Copies`) and the atomic loads, stores, swaps,
+-- compare-exchanges and fetches (`AtomicOps`) are proved, and so are the host's page mapping (`Maps`,
+-- `Remaps`) and system calls (`SystemCalls`), under the host's contract.
 
 
-from WasmBackend.Proof.Promoting use valid_empty
+from WasmBackend.Proof.Promoting use placed_command_empty, valid_empty
 from WasmBackend.Words use Promoted, valid
 from WasmBackend.Proof.Storage use storage_ok
 from WasmBackend.Proof.Simple use Apart, simple_is_done
@@ -112,10 +112,8 @@ from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from WasmBackend.Proof.Claims use Evaluates, IsSimple
 from WasmBackend.Proof.Atomics use follows_fence, follows_spawn, follows_wait, follows_wake
 from WasmBackend.Proof.AtomicOps use atomic_done
-from WasmBackend.Proof.Statements use done_by
+from WasmBackend.Proof.Statements use done_by, done_unplaced, done_when_placed
 from WasmBackend.Proof.FloatOps use follows_binary, follows_binary_in, follows_rounding_cast, follows_rounding_cast_in
-from WasmBackend.Proof.Bulk use simple_bulk
-from WasmBackend.Proof.Across use kept_ok
 from WasmBackend.Proof.Vectors use simple_vector
 use WasmBackend.Proof.Functions as F
 from WasmBackend.Words use command_code
@@ -173,7 +171,8 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
     atomics scope labels to name operands command code is_command coded =
         done_by h wasm platform (answers (suc depth)) this scope touched t helps (Gives this result scope)
           (suc depth) [] valid_empty {labels = labels}
-          (atomic_done target this scope stack_limit t target_is to name operands command is_command)
+          (done_when_placed {promoted = []} (λ bytes. placed_command_empty (the_frame this) bytes command)
+            (done_unplaced (atomic_done target this scope stack_limit t target_is to name operands command is_command)))
           coded
 
   -- The host keeps its contract; the module imports the host's functions, and its memory may grow
@@ -258,13 +257,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
       apart = λ scope. record {
         thread_local = evaluates_thread_local_pointer target this scope target_is;
         vectors = simple_vector target this scope;
-        bulk = simple_bulk target this scope;
       };
       specials = specials;
       floats = floats;
-      kept_calls =
-          kept_ok h wasm platform (answers (suc depth)) this touched t helps (Gives this result) (suc depth) stack_limit
-            result
-            (F.IsFor h wasm helps stops target setting image places thread stack_limit low_limit small_limit small_thread
-              no_thread stack_low image_not_null static_address has_tables places_fit is_for_x86 target_is touched);
     }

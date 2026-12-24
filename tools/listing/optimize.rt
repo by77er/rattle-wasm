@@ -4,7 +4,8 @@
 //! The MIR optimizer over a whole program, as Rattle's O3 build runs it
 //! (`compiler/backend/build/src/rewrites.rt`, `whole_program`, `as_one` and `defined`, and
 //! `optimize.rt`, `apply`; Apache-2.0, Anthropic PBC), with no profile, no plain atomics and no
-//! instances for pointers. One run of `mir_optimizer::rewrite_by` (`IsRewrite`), which
+//! instances for pointers, and with functions that have loops kept out of line (`out_of_line`, not
+//! Rattle's). One run of `mir_optimizer::rewrite_by` (`IsRewrite`), which
 //! `apply::apply` joins to the crates (`Applies`); then, as that build does, recursion turned into
 //! loops (`recur.rt`'s `crates`, copied here: `IsPassedOver`), loads of statics folded
 //! (`static_loads::fold_loads`: `AreFolded`) and what `main` can't reach pruned
@@ -113,6 +114,19 @@ fn defined(named: &Named<PackedFunction>, hints: &Library<'_>) -> Defined {
         id: named.id(),
         name: named.name().clone(),
         header: known.and_then(|it| it.header.clone()),
-        source: Some(Source::new(named.item().clone(), hint)),
+        source: Some(out_of_line(named, hint)),
+    }
+}
+
+/// A function with a loop is not inlined, unless it says `inline(always)`. WebAssembly engines that start with a
+/// quick compiler, as V8 does, move a function to their optimizing one when it is called again, and can't replace
+/// one that is running: a hot loop inlined into `main`, which runs once, would stay slow. (Any choice of what to
+/// inline is a run of the optimizer, which the backend's theorem covers.)
+fn out_of_line(named: &Named<PackedFunction>, hint: Hint) -> Source {
+    let source = Source::new(named.item().clone(), hint);
+    if source.summary.loop_depth > 0 && !hint.is_always() {
+        Source::new(named.item().clone(), Hint::NEVER)
+    } else {
+        source
     }
 }

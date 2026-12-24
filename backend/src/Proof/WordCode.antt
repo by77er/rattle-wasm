@@ -4,7 +4,8 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
 from Rattle.assembler.specs.Loaded use sign_extend
-from Rattle.assembler.specs.Machine use bit, byte_count, load as read
+from Rattle.assembler.specs.Lemmas.Bytes use low_bytes-suc
+from Rattle.assembler.specs.Machine use bit, bit_count, byte_count, load as read
 from RattleFunction.Proofs.Blocks use by_test
 from RattleMini.Words use
     Binary, Half, Unary, Word, above, add, address_of, and, below, binary, choose, compare_bytes,
@@ -16,38 +17,33 @@ from RattleMiniProof.Machine.Meaning use
     AllIn, CanApply, CanCompute, apply, apply_unary, compared, half_of, joined, value
 use RattleMiniProof.Machine.Meaning as Meaning
 from RattleMiniProof.Machine.Scene use CanComputeIn, Scene, value_in
-from RattleMiniProof.Machine.Words use value_is_word
+from RattleMiniProof.Machine.Words use read_is_word, value_is_word
 from Wasm.Interpreter use Host, compute
-from Wasm.Memory use Memory, is_inside, page_size, read_number, size_of, write_number
-from Wasm.Step use Stack, State, with_memory
+from Wasm.Memory use is_inside, page_size, size_of
+from Wasm.Step use Stack, State
 use Wasm.Syntax as W
-from Wasm.Syntax use Code, Module, done, i32_of, i64_of, int, ◌then◌, ◌⨾◌
+from Wasm.Syntax use Code, Module, done, i32_of, i64_of, ◌then◌, ◌⨾◌
 from WasmBackend.Proof.Arithmetic use
     extended, reads_same, same_leading, same_ones, same_trailing, signed_shift
 from WasmBackend.Proof.Runs use Leads, leads_as, leads_done, leads_if, leads_straight, leads_then
 from WasmBackend.Helpers use compare_bytes_function, long_division_function, multiply_high_function
 from WasmBackend.Words use
-    Access, Frame, Promoted, access, guarded, home_access, in_local, in_memory, load_code, misses, refused, same_width,
-    binary_code, frame_pointer, gives, half_kind, most_by, number_code, one, unary_code, width_of,
-    word_code, ◌>>◌
+    Access, Frame, Promoted, access, home_access, in_local, in_low, in_memory, load_code, misses, refused, same_width,
+    binary_code, frame_pointer, gives, half_kind, most_by, number_code, one, unary_code, width_of, word_code, ◌>>◌
 from WasmBackend.Words use held_value, of_word, to_word
-from WasmBackend.Words use
-    apart_all, as_address, can_check, checked_load, checks_in, clash_code, deepest, home_address, swap_code, swapped_code, valid
+from WasmBackend.Words use framed, home_address, is_framed, low_part
 from WasmCompiler.Correct use IfSome, both
 from WasmCompiler.Straight use execute
 from native.Bool use eqb, leb, leb-eq-true_iff, ltb
 from native.Bits use bit_and-two-pow-sub-one
-from native.List use get_elem?, length, length-set, set
-from native.Nat use
-    div-eq_of_lt, div-le_self, div-lt_iff_lt-mul, le-div_iff_mul-le, mod-eq_of_lt, mul_comm,
-    add-mul-div_left, add-mul-mod_self_left, div-div-eq-div-mul, div-one, pow-suc
+from native.List use get_elem?
+from native.Nat use div-eq_of_lt, div-le_self, div-lt_iff_lt-mul, le-div_iff_mul-le, mod-eq_of_lt, mul_comm, mod-one
 from native.Bool use eqb-eq-true_iff
 from std.Bool use false≢true
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
-from std.Path use ap, ap₂, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
-from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- The bootstrap's frame, as the backend's code sees it: the frame pointer is in local 0, and the
 -- promoted homes are in locals.
@@ -75,6 +71,82 @@ Clear promoted pointer start count =
 
 pub clear_empty : (pointer start count : ℕ) → Clear [] pointer start count
 clear_empty _ _ _ _ _ _ = refl
+
+-- The `count` bytes at an address that the code can't place in the frame miss every promoted home.
+abbrev pub Misses : List Promoted → Meaning.Frame → (bytes : ℕ → ℕ) → Word → (count : ℕ) → Type 0
+Misses promoted frame bytes a count =
+    is_framed a ≡ false → Clear promoted frame.pointer (value frame bytes a) count
+
+-- What the code of a word takes for given: each access at an address that is not in the frame, by its
+-- form, misses every promoted home, since the code goes to memory there. MIR's own bytes and the
+-- image's do. A word that reads only homes (`framed`) takes nothing (`framed_placed`).
+abbrev pub PlacedWord : List Promoted → Meaning.Frame → (bytes : ℕ → ℕ) → Word → Type 0
+PlacedWord promoted frame bytes (load w a) =
+    PlacedWord promoted frame bytes a × Misses promoted frame bytes a (byte_count w)
+PlacedWord promoted frame bytes (unary _ a) = PlacedWord promoted frame bytes a
+PlacedWord promoted frame bytes (binary _ a b) = PlacedWord promoted frame bytes a × PlacedWord promoted frame bytes b
+PlacedWord promoted frame bytes (choose test a b) =
+    PlacedWord promoted frame bytes test × PlacedWord promoted frame bytes a × PlacedWord promoted frame bytes b
+PlacedWord promoted frame bytes (long_quotient _ a b c d) =
+    PlacedWord promoted frame bytes a × PlacedWord promoted frame bytes b
+    × PlacedWord promoted frame bytes c × PlacedWord promoted frame bytes d
+PlacedWord promoted frame bytes (long_remainder _ a b c d) =
+    PlacedWord promoted frame bytes a × PlacedWord promoted frame bytes b
+    × PlacedWord promoted frame bytes c × PlacedWord promoted frame bytes d
+PlacedWord promoted frame bytes (compare_bytes left right count) =
+    PlacedWord promoted frame bytes left × PlacedWord promoted frame bytes right × PlacedWord promoted frame bytes count
+    × Clear promoted frame.pointer (value frame bytes left) (value frame bytes count)
+    × Clear promoted frame.pointer (value frame bytes right) (value frame bytes count)
+PlacedWord _ _ _ _ = Unit {0}
+
+pub framed_misses : (promoted : List Promoted) (frame : Meaning.Frame) (bytes : ℕ → ℕ) (a : Word) (count : ℕ)
+    → is_framed a ≡ true → PlacedWord promoted frame bytes a × Misses promoted frame bytes a count
+framed_misses _ _ _ (below _) _ _ = (tt, λ never. absurd (cc only never))
+framed_misses _ _ _ _ _ never = absurd (cc only never)
+
+pub framed_placed : (promoted : List Promoted) (frame : Meaning.Frame) (bytes : ℕ → ℕ) (w : Word)
+    → framed w ≡ true → PlacedWord promoted frame bytes w
+framed_placed promoted frame bytes (load w a) is = framed_misses promoted frame bytes a (byte_count w) is
+framed_placed promoted frame bytes (unary _ a) is = framed_placed promoted frame bytes a is
+framed_placed promoted frame bytes (binary _ a b) is =
+    (framed_placed promoted frame bytes a (grind_qf only is), framed_placed promoted frame bytes b (grind_qf only is))
+framed_placed promoted frame bytes (choose test a b) is =
+    (framed_placed promoted frame bytes test (grind_qf only is), framed_placed promoted frame bytes a (grind_qf only is),
+      framed_placed promoted frame bytes b (grind_qf only is))
+framed_placed promoted frame bytes (long_quotient _ a b c d) is =
+    (framed_placed promoted frame bytes a (grind_qf only is), framed_placed promoted frame bytes b (grind_qf only is),
+      framed_placed promoted frame bytes c (grind_qf only is), framed_placed promoted frame bytes d (grind_qf only is))
+framed_placed promoted frame bytes (long_remainder _ a b c d) is =
+    (framed_placed promoted frame bytes a (grind_qf only is), framed_placed promoted frame bytes b (grind_qf only is),
+      framed_placed promoted frame bytes c (grind_qf only is), framed_placed promoted frame bytes d (grind_qf only is))
+framed_placed _ _ _ (compare_bytes _ _ _) never = absurd (cc only never)
+framed_placed _ _ _ (number _) _ = tt
+framed_placed _ _ _ (below _) _ = tt
+framed_placed _ _ _ (above _) _ = tt
+framed_placed _ _ _ (address_of _) _ = tt
+framed_placed _ _ _ thread_pointer _ = tt
+
+-- With no promoted home, nothing is taken.
+pub placed_empty : (frame : Meaning.Frame) (bytes : ℕ → ℕ) (w : Word) → PlacedWord [] frame bytes w
+placed_empty frame bytes (load w a) =
+    (placed_empty frame bytes a, λ _. clear_empty frame.pointer (value frame bytes a) (byte_count w))
+placed_empty frame bytes (unary _ a) = placed_empty frame bytes a
+placed_empty frame bytes (binary _ a b) = (placed_empty frame bytes a, placed_empty frame bytes b)
+placed_empty frame bytes (choose test a b) =
+    (placed_empty frame bytes test, placed_empty frame bytes a, placed_empty frame bytes b)
+placed_empty frame bytes (long_quotient _ a b c d) =
+    (placed_empty frame bytes a, placed_empty frame bytes b, placed_empty frame bytes c, placed_empty frame bytes d)
+placed_empty frame bytes (long_remainder _ a b c d) =
+    (placed_empty frame bytes a, placed_empty frame bytes b, placed_empty frame bytes c, placed_empty frame bytes d)
+placed_empty frame bytes (compare_bytes left right count) =
+    (placed_empty frame bytes left, placed_empty frame bytes right, placed_empty frame bytes count,
+      clear_empty frame.pointer (value frame bytes left) (value frame bytes count),
+      clear_empty frame.pointer (value frame bytes right) (value frame bytes count))
+placed_empty _ _ (number _) = tt
+placed_empty _ _ (below _) = tt
+placed_empty _ _ (above _) = tt
+placed_empty _ _ (address_of _) = tt
+placed_empty _ _ thread_pointer = tt
 
 -- What a WebAssembly state shows of a scene: the frame pointer in local 0, and every byte that the
 -- scene may read, but those of the promoted homes. Everything that it may read or write is inside
@@ -166,6 +238,10 @@ abbrev pub float_of_access : Access → Bool
 float_of_access (in_local _ float) = float
 float_of_access _ = false
 
+abbrev pub low_of : Access → ℕ
+low_of (in_low index) = index
+low_of _ = 0
+
 -- The home that an access finds is the one it asks for, and its local holds its bytes.
 pub held_home : (scene : Scene) (s : State) (promoted : List Promoted) (depth : ℕ) (w : Width) (i : ℕ) (f : Bool)
     → home_access promoted depth w ≡ in_local i f → Held promoted scene s
@@ -173,16 +249,41 @@ pub held_home : (scene : Scene) (s : State) (promoted : List Promoted) (depth : 
 unfolding home_access
 held_home _ _ [] _ _ _ _ never _ = absurd (cc only never)
 held_home scene s (p ∷ rest) depth w i f found held =
-    by_test (eqb p.depth depth && same_width p.width w)
-      (λ hit.
-        let at_depth : p.depth ≡ depth = grind_qf only hit in
-        let widths : same_width p.width w ≡ true = grind_qf only hit in
-        let at_width : p.width ≡ w = same_width_is p.width w widths in
-        let at_index : p.index ≡ i = ap local_of (rw hit at found) in
-        let at_float : p.float ≡ f = ap float_of_access (rw hit at found) in
-        rw (← at_depth, ← at_width, ← at_index, ← at_float) held.1)
+    by_test (eqb p.depth depth)
+      (λ hit. by_test (same_width p.width w)
+        (λ widths.
+          let at_depth : p.depth ≡ depth = grind_qf only hit in
+          let at_width : p.width ≡ w = same_width_is p.width w widths in
+          let at_index : p.index ≡ i = ap local_of (rw (hit, widths) at found) in
+          let at_float : p.float ≡ f = ap float_of_access (rw (hit, widths) at found) in
+          rw (← at_depth, ← at_width, ← at_index, ← at_float) held.1)
+        λ other. by_test (ltb (byte_count w) (byte_count p.width) && not p.float)
+          (λ low. absurd (cc only (rw (hit, other, low) at found)))
+          λ high. absurd (cc only (rw (hit, other, high) at found)))
       λ miss. by_test (misses p depth (byte_count w))
         (λ apart. held_home scene s rest depth w i f (rw (miss, apart) at found) held.2)
+        λ clash. absurd (cc only (rw (miss, clash) at found))
+
+-- The low bytes that an access finds are those of a wider home at its depth, whose local holds them all.
+pub held_low : (scene : Scene) (s : State) (promoted : List Promoted) (depth : ℕ) (w : Width) (i : ℕ)
+    → home_access promoted depth w ≡ in_low i → Held promoted scene s
+    → (wide : Width) × (byte_count w < byte_count wide)
+      × (get_elem? s.locals i ≡ some (i64_of (read (byte_count wide) (scene.frame.pointer - depth) scene.bytes)))
+unfolding home_access
+held_low _ _ [] _ _ _ never _ = absurd (cc only never)
+held_low scene s (p ∷ rest) depth w i found held =
+    by_test (eqb p.depth depth)
+      (λ hit. by_test (same_width p.width w)
+        (λ widths. absurd (cc only (rw (hit, widths) at found)))
+        λ other. by_test (ltb (byte_count w) (byte_count p.width) && not p.float)
+          (λ low.
+            let at_depth : p.depth ≡ depth = grind_qf only hit in
+            let at_index : p.index ≡ i = ap low_of (rw (hit, other, low) at found) in
+            let no_float : p.float ≡ false = grind_qf only low in
+            (p.width, grind_qf only low, rw (← at_depth, ← at_index) (rw no_float at held.1)))
+          λ high. absurd (cc only (rw (hit, other, high) at found)))
+      λ miss. by_test (misses p depth (byte_count w))
+        (λ apart. held_low scene s rest depth w i (rw (miss, apart) at found) held.2)
         λ clash. absurd (cc only (rw (miss, clash) at found))
 
 -- An access that goes to memory touches no promoted home.
@@ -192,8 +293,11 @@ pub home_memory : (pointer : ℕ) (promoted : List Promoted) (depth : ℕ) (w : 
 unfolding home_access
 home_memory pointer [] depth w _ _ = clear_empty pointer (pointer - depth) (byte_count w)
 home_memory pointer (p ∷ rest) depth w found inside = λ address low high.
-    by_test (eqb p.depth depth && same_width p.width w)
-      (λ hit. absurd (cc only (rw hit at found)))
+    by_test (eqb p.depth depth)
+      (λ hit. by_test (same_width p.width w) (λ widths. absurd (cc only (rw (hit, widths) at found)))
+        λ other. by_test (ltb (byte_count w) (byte_count p.width) && not p.float)
+          (λ low_bytes. absurd (cc only (rw (hit, other, low_bytes) at found)))
+          λ none_low. absurd (cc only (rw (hit, other, none_low) at found)))
       λ miss. by_test (misses p depth (byte_count w))
         (λ apart.
           let later : outside rest pointer address ≡ true =
@@ -211,14 +315,24 @@ access_local _ _ [] _ _ _ _ never _ = absurd (cc only never)
 access_local scene s (p ∷ rest) (below depth) w i f found held = held_home scene s (p ∷ rest) depth w i f found held
 access_local _ _ (_ ∷ _) _ _ _ _ never _ = absurd (cc only never)
 
+pub access_low : (scene : Scene) (s : State) (promoted : List Promoted) (a : Word) (w : Width) (i : ℕ)
+    → access promoted a w ≡ in_low i → Held promoted scene s
+    → (wide : Width) × (byte_count w < byte_count wide)
+      × (get_elem? s.locals i ≡ some (i64_of (read (byte_count wide) (value_in scene a) scene.bytes)))
+unfolding value
+access_low _ _ [] _ _ _ never _ = absurd (cc only never)
+access_low scene s (p ∷ rest) (below depth) w i found held = held_low scene s (p ∷ rest) depth w i found held
+access_low _ _ (_ ∷ _) _ _ _ never _ = absurd (cc only never)
+
 pub access_memory : (scene : Scene) (promoted : List Promoted) (a : Word) (w : Width)
     → access promoted a w ≡ in_memory → CanComputeIn scene a
+    → Misses promoted scene.frame scene.bytes a (byte_count w)
     → Clear promoted scene.frame.pointer (value_in scene a) (byte_count w)
 unfolding value CanCompute
-access_memory scene [] a w _ _ = clear_empty scene.frame.pointer (value_in scene a) (byte_count w)
-access_memory scene (p ∷ rest) (below depth) w found can =
+access_memory scene [] a w _ _ _ = clear_empty scene.frame.pointer (value_in scene a) (byte_count w)
+access_memory scene (p ∷ rest) (below depth) w found can _ =
     home_memory scene.frame.pointer (p ∷ rest) depth w found can
-access_memory _ (_ ∷ _) _ _ never _ = absurd (cc only never)
+access_memory _ (_ ∷ _) _ _ _ _ misses = misses refl
 
 -- ---- Joining code that may be missing
 
@@ -263,6 +377,26 @@ extended_64 a small =
     by_test (ltb (a % 2 ^ 64) (2 ^ 63))
       (λ low. rw low (mod-eq_of_lt small))
       λ high. rw high (omega only (mod-eq_of_lt small))
+
+-- The low bytes of a number that is read are the number that fewer bytes make.
+pub read_low : (n m a : ℕ) (bytes : ℕ → ℕ) → n ≤ m → read m a bytes % 256 ^ n ≡ read n a bytes
+unfolding read
+read_low zero m a bytes _ = mod-one _
+read_low (suc _) zero _ _ never = absurd (omega only never)
+read_low (suc n) (suc m) a bytes le =
+    let r : ℕ = read m (a + 1) bytes in
+    let v : ℕ = bytes a % 256 + 256 * r in
+    let low : v % 256 ≡ bytes a % 256 = omega only in
+    let high : v / 256 ≡ r = omega only in
+    low_bytes-suc n v
+    ∙ ap₂ (λ x y. x + 256 * (y % 256 ^ n)) low high
+    ∙ ap (λ y. bytes a % 256 + 256 * y) (read_low n m (a + 1) bytes (omega only le))
+
+pub width_powers : (w : Width) → 2 ^ bit_count w ≡ 256 ^ byte_count w
+width_powers Bits8 = refl
+width_powers Bits16 = refl
+width_powers Bits32 = refl
+width_powers Bits64 = refl
 
 -- ---- What the helpers do
 
@@ -385,6 +519,15 @@ mod _ (h : Host) (m : Module) (s : State) where
   unary_runs count_ones a _ vs =
       leads_as h m refl (ap (λ n. i64_of n ∷ vs) (same_ones 64 a)) (leads_straight h m _ refl)
 
+  -- The low bytes of a word, as a store of `w` keeps them.
+  pub low_part_runs : (w : Width) (v : ℕ) → v < 2 ^ 64 → (vs : Stack)
+      → Leads h m s (i64_of v ∷ vs) (low_part w) s (i64_of (v % 2 ^ bit_count w) ∷ vs)
+  low_part_runs Bits8 v small vs = unary_runs (zero_extend Bits8) v small vs
+  low_part_runs Bits16 v small vs = unary_runs (zero_extend Bits16) v small vs
+  low_part_runs Bits32 v small vs = unary_runs (zero_extend Bits32) v small vs
+  low_part_runs Bits64 v small vs =
+      leads_as h m refl (ap (λ n. i64_of n ∷ vs) (sym (mod-eq_of_lt small))) (leads_done h m)
+
 -- ---- A product with a constant fits in a word when the other factor is at most `most_by`
 
 pub fits_below : (d x : ℕ) → 0 < d → x < 2 ^ 64
@@ -437,272 +580,7 @@ pub at_most_is : (c x : ℕ) → x < 2 ^ 64
     → bit (leb x (most_by (c % 2 ^ 64) % 2 ^ 64)) ≡ bit (eqb (c % 2 ^ 64 * x / 2 ^ 64) 0)
 at_most_is c x small = at_most_by x (c % 2 ^ 64) small
 
--- ---- Homes and their locals changing places
-
--- An access that the code cannot place checks its address when it runs: away from every home, it
--- goes to memory; else each home's local and its bytes in memory change places around it, so that
--- the memory shows every byte, and change back after it.
-
-found_below : {A : Type 0} (l : List A) (i : ℕ) (a : A) → get_elem? l i ≡ some a → i < length l
-found_below [] _ _ never = absurd (cc only never)
-found_below (_ ∷ _) zero _ _ = omega
-found_below (_ ∷ rest) (suc i) a found = omega only (found_below rest i a found)
-
-gets_set : {A : Type 0} (l : List A) (i : ℕ) (a : A) → i < length l → get_elem? (set l i a) i ≡ some a
-gets_set [] i _ inside = absurd (omega only inside)
-gets_set (_ ∷ _) zero _ _ = refl
-gets_set (_ ∷ rest) (suc i) a inside = gets_set rest i a (omega only inside)
-
-gets_other : {A : Type 0} (l : List A) (i j : ℕ) (a : A) → ¬ (i ≡ j) → get_elem? (set l i a) j ≡ get_elem? l j
-gets_other [] _ _ _ _ = refl
-gets_other (_ ∷ _) zero zero _ other = absurd (other refl)
-gets_other (_ ∷ _) zero (suc _) _ _ = refl
-gets_other (_ ∷ _) (suc _) zero _ _ = refl
-gets_other (_ ∷ rest) (suc i) (suc j) a other = gets_other rest i j a λ same. other (ap suc same)
-
-set_twice : {A : Type 0} (l : List A) (i : ℕ) (a b : A) → set (set l i a) i b ≡ set l i b
-set_twice [] _ _ _ = refl
-set_twice (_ ∷ _) zero _ _ = refl
-set_twice (x ∷ rest) (suc i) a b = ap (λ r. x ∷ r) (set_twice rest i a b)
-
-or_else : {A : Type 0} → A → Option A → A
-or_else d none = d
-or_else _ (some y) = y
-
-set_found : {A : Type 0} (l : List A) (i : ℕ) (a : A) → get_elem? l i ≡ some a → set l i a ≡ l
-unfolding or_else
-set_found [] _ _ _ = refl
-set_found (x ∷ rest) zero a found = ap (λ y. y ∷ rest) (sym (ap (or_else x) found))
-set_found (x ∷ rest) (suc i) a found = ap (λ r. x ∷ r) (set_found rest i a found)
-
--- The `k`th byte of the number in `n` bytes is the `k`th of them.
-pub number_byte : (n a k : ℕ) (bytes : ℕ → ℕ) → ((y : ℕ) → a ≤ y → y < a + n → bytes y < 256) → k < n
-    → read_number bytes a n / 256 ^ k % 256 ≡ bytes (a + k)
-number_byte zero _ _ _ _ beyond = absurd (omega only beyond)
-number_byte (suc n) a zero bytes are _ =
-    let r : ℕ = read_number bytes (a + 1) n in
-    let first : bytes a < 256 = are a (omega only) (omega only) in
-    let at : a ≡ a + 0 = omega only in
-    ap (λ q. q % 256) (div-one (bytes a + 256 * r))
-    ∙ add-mul-mod_self_left (bytes a) 256 r ∙ mod-eq_of_lt first ∙ ap bytes at
-number_byte (suc n) a (suc k) bytes are lt_n =
-    let r : ℕ = read_number bytes (a + 1) n in
-    let first : bytes a < 256 = are a (omega only) (omega only) in
-    let positive : 0 < 256 = omega only in
-    let nothing : 0 + r ≡ r = omega only in
-    let shift : (bytes a + 256 * r) / 256 ≡ r =
-      add-mul-div_left (bytes a) r positive ∙ ap (λ q. q + r) (div-eq_of_lt first) ∙ nothing in
-    let power : 256 ^ suc k ≡ 256 * 256 ^ k = omega only (pow-suc 256 k) in
-    let rest : r / 256 ^ k % 256 ≡ bytes (a + 1 + k) =
-      number_byte n (a + 1) k bytes (λ y low high. are y (omega only low) (omega only high)) (omega only lt_n) in
-    let at : a + 1 + k ≡ a + suc k = omega only in
-    ap (λ d. (bytes a + 256 * r) / d % 256) power
-    ∙ ap (λ q. q % 256) (sym (div-div-eq-div-mul (bytes a + 256 * r) 256 (256 ^ k)))
-    ∙ ap (λ q. q / 256 ^ k % 256) shift
-    ∙ rest ∙ ap bytes at
-
--- `n` bytes make a number under `256 ^ n`.
-pub number_small : (n a : ℕ) (bytes : ℕ → ℕ) → ((y : ℕ) → a ≤ y → y < a + n → bytes y < 256)
-    → read_number bytes a n < 256 ^ n
-number_small zero _ _ _ = omega
-number_small (suc n) a bytes are =
-    let first : bytes a < 256 = are a (omega only) (omega only) in
-    let rest : read_number bytes (a + 1) n < 256 ^ n =
-      number_small n (a + 1) bytes λ y low high. are y (omega only low) (omega only high) in
-    omega only (first, rest, pow-suc 256 n)
-
-pub number_word : (w : Width) (a : ℕ) (bytes : ℕ → ℕ)
-    → ((y : ℕ) → a ≤ y → y < a + byte_count w → bytes y < 256)
-    → read_number bytes a (byte_count w) < 2 ^ 64
-number_word Bits8 a bytes are = omega only (number_small 1 a bytes are)
-number_word Bits16 a bytes are = omega only (number_small 2 a bytes are)
-number_word Bits32 a bytes are = omega only (number_small 4 a bytes are)
-number_word Bits64 a bytes are = omega only (number_small 8 a bytes are)
-
-pub at_most_8 : (w : Width) → byte_count w ≤ 8
-at_most_8 Bits8 = omega
-at_most_8 Bits16 = omega
-at_most_8 Bits32 = omega
-at_most_8 Bits64 = omega
-
--- What a write leaves: the old bytes away from it, and in it a number's bytes.
-pub written_away : (bytes : ℕ → ℕ) (a n u x : ℕ) → (x < a) ⊎ (a + n ≤ x) → write_number bytes a n u x ≡ bytes x
-written_away bytes a n u x apart =
-    let away : (leb a x && ltb x (a + n)) ≡ false = elim apart [
-      | inl before ↦ grind_qf only before
-      | inr after ↦ grind_qf only after
-    ] in
-    rw away refl
-
-pub written_number : (other bytes : ℕ → ℕ) (a n x : ℕ) → ((y : ℕ) → a ≤ y → y < a + n → bytes y < 256)
-    → a ≤ x → x < a + n → write_number other a n (read_number bytes a n) x ≡ bytes x
-written_number other bytes a n x are low high =
-    let inside : (leb a x && ltb x (a + n)) ≡ true = grind_qf only (low, high) in
-    let at : a + (x - a) ≡ x = omega only low in
-    rw inside (number_byte n a (x - a) bytes are (omega only (low, high)) ∙ ap bytes at)
-
-pub written_read : (other bytes : ℕ → ℕ) (are : (y : ℕ) → bytes y < 256) (a n x : ℕ)
-    → a ≤ x → x < a + n → write_number other a n (read n a bytes) x ≡ bytes x
-written_read other bytes are a n x low high =
-    ap (λ u. write_number other a n u x) (sym (reads_same bytes bytes are n a λ _ _ _. refl))
-    ∙ written_number other bytes a n x (λ y _ _. are y) low high
-
--- The state once a home's local and its bytes in memory change places: the memory there gets `u`,
--- and the local the number that the memory had.
-abbrev pub swap_state : Promoted → (a u : ℕ) → State → State
-swap_state p a u s =
-    with_memory
-      (record s {
-        locals = set s.locals p.index (held_value p.float (read_number s.store.memory.bytes a (byte_count p.width)));
-      })
-      (record s.store.memory { bytes = write_number s.store.memory.bytes a (byte_count p.width) u })
-
--- Once every home has changed places with its local, from `bytes` as its local holds them.
-unfoldable pub swapped_in : List Promoted → (pointer : ℕ) → (bytes : ℕ → ℕ) → State → State
-swapped_in [] _ _ s = s
-swapped_in (p ∷ rest) fp bytes s =
-    swapped_in rest fp bytes (swap_state p (fp - p.depth) (read (byte_count p.width) (fp - p.depth) bytes) s)
-
--- Each home is in the frame and in the memory, and its local holds the number that `bytes` have
--- there.
-abbrev pub Homes : List Promoted → (pointer : ℕ) → (bytes : ℕ → ℕ) → State → Type 0
-Homes [] _ _ _ = Unit {0}
-Homes (p ∷ rest) fp bytes s =
-    (p.depth ≤ fp)
-    × (fp - p.depth + byte_count p.width ≤ s.store.memory.pages * page_size)
-    × (get_elem? s.locals p.index ≡ some (held_value p.float (read (byte_count p.width) (fp - p.depth) bytes)))
-    × Homes rest fp bytes s
-
--- The later homes, when an earlier one changes places.
-pub homes_other : (q : Promoted) (rest : List Promoted) (fp : ℕ) (bytes : ℕ → ℕ) (s : State) (a u : ℕ)
-    → apart_all q rest ≡ true → Homes rest fp bytes s → Homes rest fp bytes (swap_state q a u s)
-unfolding apart_all
-homes_other _ [] _ _ _ _ _ _ _ = tt
-homes_other q (r ∷ rest) fp bytes s a u apart homes =
-    let other_index : ¬ (q.index ≡ r.index) = λ same_index. absurd (grind_qf only (apart, same_index)) in
-    (homes.0, homes.1,
-      gets_other s.locals q.index r.index _ other_index ∙ homes.2,
-      homes_other q rest fp bytes s a u (grind_qf only apart) homes.3)
-
--- An address in a later home is not in `q`'s.
-pub apart_home : (q : Promoted) (rest : List Promoted) (fp x : ℕ) (bytes : ℕ → ℕ) (s : State)
-    → apart_all q rest ≡ true → q.depth ≤ fp → Homes rest fp bytes s
-    → outside rest fp x ≡ false → (x < fp - q.depth) ⊎ (fp - q.depth + byte_count q.width ≤ x)
-unfolding apart_all
-apart_home _ [] _ _ _ _ _ _ _ never = absurd (cc only never)
-apart_home q (r ∷ rest) fp x bytes s apart q_in homes inside =
-    by_test (ltb (x + r.depth) fp || leb (fp + byte_count r.width) (x + r.depth))
-      (λ away. apart_home q rest fp x bytes s (grind_qf only apart) q_in homes.3 (grind_qf only (inside, away)))
-      λ here.
-        let r_in : r.depth ≤ fp = homes.0 in
-        let low : fp ≤ x + r.depth = grind_qf only here in
-        let high : x + r.depth < fp + byte_count r.width = grind_qf only here in
-        by_test (leb (r.depth + byte_count q.width) q.depth)
-          (λ deeper.
-            let d : r.depth + byte_count q.width ≤ q.depth = (leb-eq-true_iff _ _).0 deeper in
-            inr (omega only (d, low, q_in, r_in)))
-          λ shallower.
-            let d : q.depth + byte_count r.width ≤ r.depth =
-              (leb-eq-true_iff _ _).0 (grind_qf only (apart, shallower)) in
-            inl (omega only (d, high, q_in, r_in))
-
--- An address in a home is not outside the homes.
-pub in_home : (p : Promoted) (rest : List Promoted) (fp y : ℕ) → p.depth ≤ fp
-    → fp - p.depth ≤ y → y < fp - p.depth + byte_count p.width → outside (p ∷ rest) fp y ≡ false
-in_home p rest fp y p_in low high =
-    let ge : fp ≤ y + p.depth = omega only (low, p_in) in
-    let lt : y + p.depth < fp + byte_count p.width = omega only (high, p_in) in
-    grind_qf only (ge, lt)
-
--- An address that a home's write misses is away from it.
-pub away_home : (p : Promoted) (fp x : ℕ) → p.depth ≤ fp
-    → (ltb (x + p.depth) fp || leb (fp + byte_count p.width) (x + p.depth)) ≡ true
-    → (x < fp - p.depth) ⊎ (fp - p.depth + byte_count p.width ≤ x)
-away_home p fp x p_in away =
-    by_test (ltb (x + p.depth) fp)
-      (λ yes. let below : x + p.depth < fp = grind_qf only yes in inl (omega only (below, p_in)))
-      λ no. let above : fp + byte_count p.width ≤ x + p.depth = grind_qf only (no, away) in
-        inr (omega only (above, p_in))
-
-pub swapped_pages : (promoted : List Promoted) (fp : ℕ) (bytes : ℕ → ℕ) (s : State)
-    → (swapped_in promoted fp bytes s).store.memory.pages ≡ s.store.memory.pages
-unfolding swapped_in
-swapped_pages [] _ _ _ = refl
-swapped_pages (p ∷ rest) fp bytes s = swapped_pages rest fp bytes _
-
-pub swapped_pointer : (promoted : List Promoted) (fp : ℕ) (bytes : ℕ → ℕ) (s : State) → valid promoted ≡ true
-    → get_elem? (swapped_in promoted fp bytes s).locals 0 ≡ get_elem? s.locals 0
-unfolding swapped_in valid
-swapped_pointer [] _ _ _ _ = refl
-swapped_pointer (p ∷ rest) fp bytes s ok =
-    let not_pointer : ¬ (p.index ≡ 0) = λ zero. absurd (grind_qf only (ok, zero)) in
-    swapped_pointer rest fp bytes _ (grind_qf only ok) ∙ gets_other s.locals p.index 0 _ not_pointer
-
--- With every home changed, the memory has `bytes` in the homes and its own elsewhere.
-pub swapped_bytes : (promoted : List Promoted) (fp : ℕ) (bytes : ℕ → ℕ) (are : (x : ℕ) → bytes x < 256)
-    (s : State) → valid promoted ≡ true → Homes promoted fp bytes s → (x : ℕ)
-    → (swapped_in promoted fp bytes s).store.memory.bytes x
-      ≡ cond (outside promoted fp x) (s.store.memory.bytes x) (bytes x)
-unfolding swapped_in valid
-swapped_bytes [] _ _ _ _ _ _ _ = refl
-swapped_bytes (p ∷ rest) fp bytes are s ok homes x =
-    let a : ℕ = fp - p.depth in
-    let n : ℕ = byte_count p.width in
-    let u : ℕ = read n a bytes in
-    let apart : apart_all p rest ≡ true = grind_qf only ok in
-    let later = swapped_bytes rest fp bytes are (swap_state p a u s) (grind_qf only ok)
-      (homes_other p rest fp bytes s a u apart homes.3) x in
-    by_test (outside rest fp x)
-      (λ out_rest. by_test (ltb (x + p.depth) fp || leb (fp + n) (x + p.depth))
-        (λ away. later ∙ rw (out_rest, away) (written_away s.store.memory.bytes a n u x (away_home p fp x homes.0 away)))
-        λ here.
-          let ge : fp ≤ x + p.depth = grind_qf only here in
-          let lt : x + p.depth < fp + n = grind_qf only here in
-          let low : a ≤ x = omega only (ge, homes.0) in
-          let high : x < a + n = omega only (lt, homes.0) in
-          later ∙ rw (out_rest, here) (written_read s.store.memory.bytes bytes are a n x low high))
-      λ in_rest.
-        let both_in : ((ltb (x + p.depth) fp || leb (fp + n) (x + p.depth)) && outside rest fp x) ≡ false =
-          grind_qf only in_rest in
-        later ∙ rw (both_in, in_rest) refl
-
--- Every home is less than `deepest` below the frame pointer and less than 8 bytes above it: an
--- address further away is outside them all.
-pub far_outside : (promoted : List Promoted) (fp x : ℕ) → (x + deepest promoted < fp) ⊎ (fp + 8 ≤ x)
-    → outside promoted fp x ≡ true
-unfolding deepest
-far_outside [] _ _ _ = refl
-far_outside (p ∷ rest) fp x far =
-    let bounds : (p.depth ≤ deepest (p ∷ rest)) × (deepest rest ≤ deepest (p ∷ rest)) =
-      (omega only, omega only) in
-    let later : outside rest fp x ≡ true =
-      far_outside rest fp x (elim far [
-        | inl near ↦ inl (omega only (near, bounds.1))
-        | inr high ↦ inr high
-      ]) in
-    let first : (ltb (x + p.depth) fp || leb (fp + byte_count p.width) (x + p.depth)) ≡ true =
-      elim far [
-        | inl near ↦ let below : x + p.depth < fp = omega only (near, bounds.0) in grind_qf only below
-        | inr high ↦
-            let wide : byte_count p.width ≤ 8 = at_most_8 p.width in
-            let above : fp + byte_count p.width ≤ x + p.depth = omega only (high, wide) in
-            grind_qf only above
-      ] in
-    rw (first, later) refl
-
--- The homes in memory: from the locals, and the memory's own bytes there.
-pub homes_held : (promoted : List Promoted) (scene : Scene) (s : State) → Held promoted scene s
-    → Small promoted scene s → Homes promoted scene.frame.pointer scene.bytes s
-homes_held [] _ _ _ _ = tt
-homes_held (p ∷ rest) scene s held small =
-    let fp : ℕ = scene.frame.pointer in
-    let n : ℕ = byte_count p.width in
-    let some_bytes : 0 < n = counts p.width in
-    let last : fp - p.depth + n - 1 < s.store.memory.pages * page_size =
-      (small (fp - p.depth + n - 1)
-        (in_home p rest fp (fp - p.depth + n - 1) held.0 (omega only some_bytes) (omega only some_bytes))).1 in
-    (held.0, omega only (last, some_bytes), held.1,
-      homes_held rest scene s held.2 (λ x out. small x (grind_qf only out)))
+-- ---- The address of a home
 
 mod _ (h : Host) (m : Module) where
   -- The address of a home.
@@ -715,375 +593,7 @@ mod _ (h : Host) (m : Module) where
         omega only (in_frame, fp_small, low) in
       leads_as h m refl (ap (λ k. i32_of k ∷ vs) wrap) (leads_straight h m _ (rw pointer refl))
 
-  -- A home's local and its bytes change places.
-  pub swap_runs : (s : State) (p : Promoted) (fp u : ℕ) (vs : Stack)
-      → get_elem? s.locals frame_pointer ≡ some (i64_of fp) → fp < 2 ^ 64
-      → p.depth ≤ fp → fp - p.depth + byte_count p.width ≤ s.store.memory.pages * page_size
-      → s.store.memory.pages * page_size < 2 ^ 32
-      → get_elem? s.locals p.index ≡ some (held_value p.float u) → u < 2 ^ 64
-      → read_number s.store.memory.bytes (fp - p.depth) (byte_count p.width) < 2 ^ 64
-      → Leads h m s vs (swap_code p) (swap_state p (fp - p.depth) u s) vs
-  unfolding compute
-  swap_runs s p fp u vs pointer fp_small in_frame fits small local u_small r_small =
-      let a : ℕ = fp - p.depth in
-      let n : ℕ = byte_count p.width in
-      let r : ℕ = read_number s.store.memory.bytes a n in
-      let some_bytes : 0 < n = counts p.width in
-      let wrap : (fp + (2 ^ 64 - p.depth % 2 ^ 64)) % 2 ^ 64 % 2 ^ 32 ≡ a =
-        omega only (in_frame, fits, small, fp_small, some_bytes) in
-      let addr : (ws : Stack) → Leads h m s ws (home_address p) s (i32_of a ∷ ws) = λ ws.
-        leads_as h m refl (ap (λ k. i32_of k ∷ ws) wrap) (leads_straight h m _ (rw pointer refl)) in
-      let get : execute (W.local_get p.index ⨾ done) s (i32_of a ∷ vs)
-          ≡ some (s, held_value p.float u ∷ i32_of a ∷ vs) =
-        rw local refl in
-      let inside : is_inside s.store.memory a n ≡ true =
-        (leb-eq-true_iff (a + n) (s.store.memory.pages * page_size)).1 fits in
-      let plus_zero : a + 0 ≡ a = omega only in
-      let load : execute (W.load W.i64 (width_of p.width) W.unsigned 0 ⨾ done) s (i32_of a ∷ i64_of u ∷ i32_of a ∷ vs)
-          ≡ some (s, i64_of r ∷ i64_of u ∷ i32_of a ∷ vs) =
-        rw (plus_zero, sizes p.width, inside) refl in
-      let within : p.index < length s.locals = found_below s.locals p.index _ local in
-      let is_less : ltb p.index (length s.locals) ≡ true = grind_qf only within in
-      let set_store : execute (W.local_set p.index ⨾ W.store W.i64 (width_of p.width) 0 ⨾ done) s
-          (held_value p.float r ∷ i64_of u ∷ i32_of a ∷ vs) ≡ some (swap_state p a u s, vs) =
-        rw (is_less, plus_zero, sizes p.width, inside) refl in
-      leads_then h m (addr vs)
-        (leads_then h m {a = W.local_get p.index ⨾ done} (leads_straight h m _ get)
-          (leads_then h m (to_word_runs h m s p.float u u_small (i32_of a ∷ vs))
-            (leads_then h m (addr (i64_of u ∷ i32_of a ∷ vs))
-              (leads_then h m {a = W.load W.i64 (width_of p.width) W.unsigned 0 ⨾ done} (leads_straight h m _ load)
-                (leads_then h m (of_word_runs h m s p.float r r_small (i64_of u ∷ i32_of a ∷ vs))
-                  (leads_straight h m _ set_store))))))
-
-  -- Code that leaves the state as it was, run with the homes changed, leaves it as it was.
-  pub swaps_keep : (promoted : List Promoted) (fp : ℕ) (bytes : ℕ → ℕ) (are : (x : ℕ) → bytes x < 256)
-      (inner : Code) (vs out : Stack) (s : State)
-      → get_elem? s.locals frame_pointer ≡ some (i64_of fp) → fp < 2 ^ 64
-      → s.store.memory.pages * page_size < 2 ^ 32
-      → valid promoted ≡ true → Homes promoted fp bytes s
-      → ((x : ℕ) → outside promoted fp x ≡ false → s.store.memory.bytes x < 256)
-      → Leads h m (swapped_in promoted fp bytes s) vs inner (swapped_in promoted fp bytes s) out
-      → Leads h m s vs (swapped_code promoted inner) s out
-  unfolding swapped_in swapped_code valid
-  swaps_keep [] _ _ _ _ _ _ _ _ _ _ _ _ _ runs = runs
-  swaps_keep (p ∷ rest) fp bytes are inner vs out s pointer fp_small small ok homes held_bytes runs =
-      let a : ℕ = fp - p.depth in
-      let n : ℕ = byte_count p.width in
-      let u : ℕ = read n a bytes in
-      let r : ℕ = read_number s.store.memory.bytes a n in
-      let s1 : State = swap_state p a u s in
-      let not_pointer : ¬ (p.index ≡ 0) = λ zero. absurd (grind_qf only (ok, zero)) in
-      let pointer1 : get_elem? s1.locals frame_pointer ≡ some (i64_of fp) =
-        gets_other s.locals p.index 0 _ not_pointer ∙ pointer in
-      let mem_bytes : (y : ℕ) → a ≤ y → y < a + n → s.store.memory.bytes y < 256 = λ y low high.
-        held_bytes y (in_home p rest fp y homes.0 low high) in
-      let r_small : r < 2 ^ 64 = number_word p.width a s.store.memory.bytes mem_bytes in
-      let u_is : read_number bytes a n ≡ u = reads_same bytes bytes are n a λ _ _ _. refl in
-      let u_small : u < 2 ^ 64 = subst (λ k. k < 2 ^ 64) u_is (number_word p.width a bytes λ y _ _. are y) in
-      let apart : apart_all p rest ≡ true = grind_qf only ok in
-      let homes1 : Homes rest fp bytes s1 = homes_other p rest fp bytes s a u apart homes.3 in
-      let bytes1 : (x : ℕ) → outside rest fp x ≡ false → s1.store.memory.bytes x < 256 = λ x in_rest.
-        subst (λ v. v < 256)
-          (sym (written_away s.store.memory.bytes a n u x (apart_home p rest fp x bytes s apart homes.0 homes.3 in_rest)))
-          (held_bytes x (grind_qf only in_rest)) in
-      let first : Leads h m s vs (swap_code p) s1 vs =
-        swap_runs s p fp u vs pointer fp_small homes.0 homes.1 small homes.2 u_small r_small in
-      let later : Leads h m s1 vs (swapped_code rest inner) s1 out =
-        swaps_keep rest fp bytes are inner vs out s1 pointer1 fp_small small (grind_qf only ok) homes1 bytes1 runs in
-      let local1 : get_elem? s1.locals p.index ≡ some (held_value p.float r) =
-        gets_set s.locals p.index _ (found_below s.locals p.index _ homes.2) in
-      let read1 : read_number s1.store.memory.bytes a n ≡ u =
-        reads_same s1.store.memory.bytes bytes are n a
-          (λ y low high. written_read s.store.memory.bytes bytes are a n y low high) in
-      let back : Leads h m s1 out (swap_code p) (swap_state p a r s1) out =
-        swap_runs s1 p fp r out pointer1 fp_small homes.0 homes.1 small local1 r_small (rw read1 u_small) in
-      let locals_back : set (set s.locals p.index (held_value p.float r)) p.index
-          (held_value p.float (read_number s1.store.memory.bytes a n)) ≡ s.locals =
-        set_twice s.locals p.index _ _
-        ∙ ap (λ v. set s.locals p.index (held_value p.float v)) read1
-        ∙ set_found s.locals p.index _ homes.2 in
-      let bytes_back : write_number s1.store.memory.bytes a n r ≡ s.store.memory.bytes =
-        fun_ext λ y. by_test (leb a y && ltb y (a + n))
-          (λ inside.
-            let low : a ≤ y = grind_qf only inside in
-            let high : y < a + n = grind_qf only inside in
-            written_number s1.store.memory.bytes s.store.memory.bytes a n y mem_bytes low high)
-          λ away.
-            let apart_y : (y < a) ⊎ (a + n ≤ y) =
-              by_test (ltb y a) (λ yes. inl (grind_qf only yes))
-                λ no. let beyond : a + n ≤ y = grind_qf only (no, away) in inr beyond in
-            written_away s1.store.memory.bytes a n r y apart_y
-            ∙ written_away s.store.memory.bytes a n u y apart_y in
-      let restored : swap_state p a r s1 ≡ s =
-        ap₂ (λ l b. with_memory (record s { locals = l }) (record s.store.memory { bytes = b })) locals_back bytes_back in
-      leads_then h m first (leads_then h m later (leads_as h m restored refl back))
-
-  -- The check: 1 when the bytes at the address may touch a home.
-  pub clash_runs : (s : State) (promoted : List Promoted) (count x fp : ℕ) (vs : Stack)
-      → get_elem? s.locals frame_pointer ≡ some (i64_of fp)
-      → Leads h m s (i64_of x ∷ vs) (clash_code promoted count) s
-          (i32_of (cond (ltb (((x + (deepest promoted + count - 1) % 2 ^ 64) % 2 ^ 64 + (2 ^ 64 - fp)) % 2 ^ 64)
-            ((deepest promoted + count + 7) % 2 ^ 64)) 1 0) ∷ vs)
-  unfolding compute
-  clash_runs s promoted count x fp vs pointer = leads_straight h m _ (rw pointer refl)
-
--- A check that finds nothing near: the bytes are outside every home.
-pub clash_clear : (promoted : List Promoted) (count x fp : ℕ) → 0 < count → count ≤ 8
-    → x + count ≤ 2 ^ 32 → deepest promoted < 2 ^ 32 → fp < 2 ^ 64
-    → ltb (((x + (deepest promoted + count - 1) % 2 ^ 64) % 2 ^ 64 + (2 ^ 64 - fp)) % 2 ^ 64)
-        ((deepest promoted + count + 7) % 2 ^ 64) ≡ false
-    → Clear promoted fp x count
-clash_clear promoted count x fp some_bytes few low_end shallow fp_small far y low high =
-    let A : ℕ = deepest promoted in
-    let not_near : (A + count + 7) % 2 ^ 64 ≤ ((x + (A + count - 1) % 2 ^ 64) % 2 ^ 64 + (2 ^ 64 - fp)) % 2 ^ 64 =
-      grind_qf only far in
-    far_outside promoted fp y (by_test (ltb (x + A + count - 1) fp)
-      (λ near_low. let lt : x + A + count - 1 < fp = grind_qf only near_low in inl (omega only (lt, low, high, some_bytes)))
-      λ above. let ge : fp ≤ x + A + count - 1 = grind_qf only above in
-        inr (omega only (ge, not_near, low, some_bytes, few, low_end, shallow, fp_small)))
-
--- With every home's bytes in memory, the state shows every byte.
-pub view_swapped : (promoted : List Promoted) (scene : Scene) (s : State) → View promoted scene s
-    → valid promoted ≡ true → Homes promoted scene.frame.pointer scene.bytes s
-    → View [] scene (swapped_in promoted scene.frame.pointer scene.bytes s)
-view_swapped promoted scene s shows ok homes =
-    let fp : ℕ = scene.frame.pointer in
-    let pages_same : (swapped_in promoted fp scene.bytes s).store.memory.pages ≡ s.store.memory.pages =
-      swapped_pages promoted fp scene.bytes s in
-    record {
-      pointer = swapped_pointer promoted fp scene.bytes s ok ∙ shows.pointer;
-      small = rw pages_same shows.small;
-      readable = λ address r. rw pages_same (shows.readable address r);
-      writable = λ address wr. rw pages_same (shows.writable address wr);
-      has_bytes = λ address r.
-        swapped_bytes promoted fp scene.bytes scene.are_bytes s ok homes address
-        ∙ by_test (outside promoted fp address)
-            (λ out. rw out (shows.has_bytes address (grind_qf only (out, r))))
-            λ inside. rw inside refl;
-    }
-
--- ---- Code between that changes the memory
-
--- Once the code between has changed the memory by `change`, each home changes back: its local gets
--- the number now in its bytes, and its bytes the number that they had before.
-unfoldable pub swapped_out : List Promoted → (pointer : ℕ) → (bytes : ℕ → ℕ) → (Memory → Memory) → State → State
-swapped_out [] _ _ change s = with_memory s (change s.store.memory)
-swapped_out (p ∷ rest) fp bytes change s =
-    swap_state p (fp - p.depth) (read_number s.store.memory.bytes (fp - p.depth) (byte_count p.width))
-      (swapped_out rest fp bytes change
-        (swap_state p (fp - p.depth) (read (byte_count p.width) (fp - p.depth) bytes) s))
-
--- An address in a home is in no later one.
-pub home_outside_rest : (p : Promoted) (rest : List Promoted) (fp y : ℕ) (bytes : ℕ → ℕ) (s : State)
-    → apart_all p rest ≡ true → p.depth ≤ fp → Homes rest fp bytes s
-    → fp - p.depth ≤ y → y < fp - p.depth + byte_count p.width → outside rest fp y ≡ true
-home_outside_rest p rest fp y bytes s apart p_in homes low high =
-    by_test (outside rest fp y) (λ yes. yes)
-      λ no. absurd (elim (apart_home p rest fp y bytes s apart p_in homes no) [
-        | inl before ↦ omega only (before, low)
-        | inr after ↦ omega only (after, high)
-      ])
-
--- The memory keeps its bytes in the later homes when an earlier home changes.
-pub bytes_other : (p : Promoted) (rest : List Promoted) (fp u : ℕ) (bytes : ℕ → ℕ) (s : State)
-    → apart_all p rest ≡ true → p.depth ≤ fp → Homes rest fp bytes s
-    → ((x : ℕ) → outside (p ∷ rest) fp x ≡ false → s.store.memory.bytes x < 256)
-    → (x : ℕ) → outside rest fp x ≡ false
-    → (swap_state p (fp - p.depth) u s).store.memory.bytes x < 256
-bytes_other p rest fp u bytes s apart p_in homes held_bytes x in_rest =
-    subst (λ v. v < 256)
-      (sym (written_away s.store.memory.bytes (fp - p.depth) (byte_count p.width) u x
-        (apart_home p rest fp x bytes s apart p_in homes in_rest)))
-      (held_bytes x (grind_qf only in_rest))
-
-pub out_pages : (promoted : List Promoted) (fp : ℕ) (bytes : ℕ → ℕ) (change : Memory → Memory)
-    → ((memory : Memory) → (change memory).pages ≡ memory.pages) → (s : State)
-    → (swapped_out promoted fp bytes change s).store.memory.pages ≡ s.store.memory.pages
-unfolding swapped_out
-out_pages [] _ _ _ keeps s = keeps s.store.memory
-out_pages (p ∷ rest) fp bytes change keeps s = out_pages rest fp bytes change keeps _
-
-pub out_length : (promoted : List Promoted) (fp : ℕ) (bytes : ℕ → ℕ) (change : Memory → Memory) (s : State)
-    → length (swapped_out promoted fp bytes change s).locals ≡ length s.locals
-unfolding swapped_out
-out_length [] _ _ _ _ = refl
-out_length (p ∷ rest) fp bytes change s =
-    length-set _ p.index _ ∙ out_length rest fp bytes change _ ∙ length-set s.locals p.index _
-
-pub out_local : (q : Promoted) (rest : List Promoted) (fp : ℕ) (bytes : ℕ → ℕ) (change : Memory → Memory)
-    (s : State) → apart_all q rest ≡ true
-    → get_elem? (swapped_out rest fp bytes change s).locals q.index ≡ get_elem? s.locals q.index
-unfolding swapped_out apart_all
-out_local _ [] _ _ _ _ _ = refl
-out_local q (r ∷ rest) fp bytes change s apart =
-    let other : ¬ (r.index ≡ q.index) = λ same. absurd (grind_qf only (apart, same)) in
-    gets_other _ r.index q.index _ other
-    ∙ out_local q rest fp bytes change _ (grind_qf only apart)
-    ∙ gets_other s.locals r.index q.index _ other
-
-pub out_pointer : (promoted : List Promoted) (fp : ℕ) (bytes : ℕ → ℕ) (change : Memory → Memory) (s : State)
-    → valid promoted ≡ true
-    → get_elem? (swapped_out promoted fp bytes change s).locals 0 ≡ get_elem? s.locals 0
-unfolding swapped_out valid
-out_pointer [] _ _ _ _ _ = refl
-out_pointer (p ∷ rest) fp bytes change s ok =
-    let not_pointer : ¬ (p.index ≡ 0) = λ zero. absurd (grind_qf only (ok, zero)) in
-    gets_other _ p.index 0 _ not_pointer
-    ∙ out_pointer rest fp bytes change _ (grind_qf only ok)
-    ∙ gets_other s.locals p.index 0 _ not_pointer
-
--- Outside the homes, the memory is as the code between left it.
-pub out_outside : (promoted : List Promoted) (fp : ℕ) (bytes : ℕ → ℕ) (change : Memory → Memory) (s : State)
-    → valid promoted ≡ true → Homes promoted fp bytes s → (x : ℕ) → outside promoted fp x ≡ true
-    → (swapped_out promoted fp bytes change s).store.memory.bytes x
-      ≡ (change (swapped_in promoted fp bytes s).store.memory).bytes x
-unfolding swapped_out swapped_in valid
-out_outside [] _ _ _ _ _ _ _ _ = refl
-out_outside (p ∷ rest) fp bytes change s ok homes x out =
-    let a : ℕ = fp - p.depth in
-    let n : ℕ = byte_count p.width in
-    let u : ℕ = read n a bytes in
-    let away : (ltb (x + p.depth) fp || leb (fp + n) (x + p.depth)) ≡ true = grind_qf only out in
-    let apart : apart_all p rest ≡ true = grind_qf only ok in
-    written_away (swapped_out rest fp bytes change (swap_state p a u s)).store.memory.bytes a n (read_number s.store.memory.bytes a n) x (away_home p fp x homes.0 away)
-    ∙ out_outside rest fp bytes change (swap_state p a u s) (grind_qf only ok)
-        (homes_other p rest fp bytes s a u apart homes.3) x (grind_qf only out)
-
--- In the homes, the memory has its bytes from before.
-pub out_home : (promoted : List Promoted) (fp : ℕ) (bytes : ℕ → ℕ) (change : Memory → Memory) (s : State)
-    → valid promoted ≡ true → Homes promoted fp bytes s
-    → ((y : ℕ) → outside promoted fp y ≡ false → s.store.memory.bytes y < 256)
-    → (x : ℕ) → outside promoted fp x ≡ false
-    → (swapped_out promoted fp bytes change s).store.memory.bytes x ≡ s.store.memory.bytes x
-unfolding swapped_out swapped_in valid
-out_home [] _ _ _ _ _ _ _ _ never = absurd (cc only never)
-out_home (p ∷ rest) fp bytes change s ok homes held_bytes x inside =
-    let a : ℕ = fp - p.depth in
-    let n : ℕ = byte_count p.width in
-    let u : ℕ = read n a bytes in
-    let apart : apart_all p rest ≡ true = grind_qf only ok in
-    let mem_bytes : (y : ℕ) → a ≤ y → y < a + n → s.store.memory.bytes y < 256 = λ y low high.
-      held_bytes y (in_home p rest fp y homes.0 low high) in
-    by_test (ltb (x + p.depth) fp || leb (fp + n) (x + p.depth))
-      (λ away.
-        let in_rest : outside rest fp x ≡ false = grind_qf only (inside, away) in
-        let apart_x : (x < a) ⊎ (a + n ≤ x) = away_home p fp x homes.0 away in
-        written_away (swapped_out rest fp bytes change (swap_state p a u s)).store.memory.bytes a n (read_number s.store.memory.bytes a n) x apart_x
-        ∙ out_home rest fp bytes change (swap_state p a u s) (grind_qf only ok)
-            (homes_other p rest fp bytes s a u apart homes.3)
-            (bytes_other p rest fp u bytes s apart homes.0 homes.3 held_bytes) x in_rest
-        ∙ written_away s.store.memory.bytes a n u x apart_x)
-      λ here.
-        let ge : fp ≤ x + p.depth = grind_qf only here in
-        let lt : x + p.depth < fp + n = grind_qf only here in
-        written_number (swapped_out rest fp bytes change (swap_state p a u s)).store.memory.bytes s.store.memory.bytes a n x mem_bytes (omega only (ge, homes.0)) (omega only (lt, homes.0))
-
--- A later home's local, once an earlier one's is set.
-pub held_set_other : (q : Promoted) (rest : List Promoted) (scene : Scene) (s : State) (v : W.Value)
-    (memory : Memory) → apart_all q rest ≡ true → Held rest scene s
-    → Held rest scene (with_memory (record s { locals = set s.locals q.index v }) memory)
-unfolding apart_all
-held_set_other _ [] _ _ _ _ _ _ = tt
-held_set_other q (r ∷ rest) scene s v memory apart held =
-    let other : ¬ (q.index ≡ r.index) = λ same. absurd (grind_qf only (apart, same)) in
-    (held.0, gets_other s.locals q.index r.index v other ∙ held.1,
-      held_set_other q rest scene s v memory (grind_qf only apart) held.2)
-
--- Each local holds the bytes that the code between left in its home.
-pub out_held : (promoted : List Promoted) (fp : ℕ) (bytes : ℕ → ℕ) (change : Memory → Memory) (s : State)
-    (scene : Scene) → valid promoted ≡ true → Homes promoted fp bytes s → scene.frame.pointer ≡ fp
-    → ((y : ℕ) → outside promoted fp y ≡ false
-        → (change (swapped_in promoted fp bytes s).store.memory).bytes y ≡ scene.bytes y)
-    → Held promoted scene (swapped_out promoted fp bytes change s)
-unfolding swapped_out swapped_in valid
-out_held [] _ _ _ _ _ _ _ _ _ = tt
-out_held (p ∷ rest) fp bytes change s scene ok homes at same =
-    let a : ℕ = fp - p.depth in
-    let n : ℕ = byte_count p.width in
-    let u : ℕ = read n a bytes in
-    let s1 : State = swap_state p a u s in
-    let apart : apart_all p rest ≡ true = grind_qf only ok in
-    let homes1 : Homes rest fp bytes s1 = homes_other p rest fp bytes s a u apart homes.3 in
-    let t1 : State = swapped_out rest fp bytes change s1 in
-    let later : Held rest scene t1 =
-      out_held rest fp bytes change s1 scene (grind_qf only ok) homes1 at (λ y o. same y (grind_qf only o)) in
-    let read_t1 : read_number t1.store.memory.bytes a n ≡ read n a scene.bytes =
-      reads_same t1.store.memory.bytes scene.bytes scene.are_bytes n a λ y low high.
-        out_outside rest fp bytes change s1 (grind_qf only ok) homes1 y
-          (home_outside_rest p rest fp y bytes s apart homes.0 homes.3 low high)
-        ∙ same y (in_home p rest fp y homes.0 low high) in
-    let local_t1 : get_elem? t1.locals p.index ≡ some (held_value p.float (read_number s.store.memory.bytes a n)) =
-      out_local p rest fp bytes change s1 apart ∙ gets_set s.locals p.index _ (found_below s.locals p.index _ homes.2) in
-    let within : p.index < length t1.locals = found_below t1.locals p.index _ local_t1 in
-    (rw at homes.0,
-      rw at (gets_set t1.locals p.index _ within ∙ ap (λ v. some (held_value p.float v)) read_t1),
-      held_set_other p rest scene t1 _ _ apart later)
-
-mod _ (h : Host) (m : Module) where
-  -- Code between that changes only the memory, run with the homes changed.
-  pub swaps_run : (promoted : List Promoted) (fp : ℕ) (bytes : ℕ → ℕ) (are : (x : ℕ) → bytes x < 256)
-      (change : Memory → Memory) (inner : Code) (vs out : Stack) (s : State)
-      → get_elem? s.locals frame_pointer ≡ some (i64_of fp) → fp < 2 ^ 64
-      → s.store.memory.pages * page_size < 2 ^ 32
-      → valid promoted ≡ true → Homes promoted fp bytes s
-      → ((x : ℕ) → outside promoted fp x ≡ false → s.store.memory.bytes x < 256)
-      → ((memory : Memory) → (change memory).pages ≡ memory.pages)
-      → ((x : ℕ) → outside promoted fp x ≡ false
-          → (change (swapped_in promoted fp bytes s).store.memory).bytes x < 256)
-      → Leads h m (swapped_in promoted fp bytes s) vs inner
-          (with_memory (swapped_in promoted fp bytes s) (change (swapped_in promoted fp bytes s).store.memory)) out
-      → Leads h m s vs (swapped_code promoted inner) (swapped_out promoted fp bytes change s) out
-  unfolding swapped_in swapped_out swapped_code valid
-  swaps_run [] _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ runs = runs
-  swaps_run (p ∷ rest) fp bytes are change inner vs out s pointer fp_small small ok homes held_bytes keeps changed
-      runs =
-      let a : ℕ = fp - p.depth in
-      let n : ℕ = byte_count p.width in
-      let u : ℕ = read n a bytes in
-      let r : ℕ = read_number s.store.memory.bytes a n in
-      let s1 : State = swap_state p a u s in
-      let not_pointer : ¬ (p.index ≡ 0) = λ zero. absurd (grind_qf only (ok, zero)) in
-      let pointer1 : get_elem? s1.locals frame_pointer ≡ some (i64_of fp) =
-        gets_other s.locals p.index 0 _ not_pointer ∙ pointer in
-      let mem_bytes : (y : ℕ) → a ≤ y → y < a + n → s.store.memory.bytes y < 256 = λ y low high.
-        held_bytes y (in_home p rest fp y homes.0 low high) in
-      let r_small : r < 2 ^ 64 = number_word p.width a s.store.memory.bytes mem_bytes in
-      let u_is : read_number bytes a n ≡ u = reads_same bytes bytes are n a λ _ _ _. refl in
-      let u_small : u < 2 ^ 64 = subst (λ k. k < 2 ^ 64) u_is (number_word p.width a bytes λ y _ _. are y) in
-      let apart : apart_all p rest ≡ true = grind_qf only ok in
-      let homes1 : Homes rest fp bytes s1 = homes_other p rest fp bytes s a u apart homes.3 in
-      let first : Leads h m s vs (swap_code p) s1 vs =
-        swap_runs h m s p fp u vs pointer fp_small homes.0 homes.1 small homes.2 u_small r_small in
-      let later : Leads h m s1 vs (swapped_code rest inner) (swapped_out rest fp bytes change s1) out =
-        swaps_run rest fp bytes are change inner vs out s1 pointer1 fp_small small (grind_qf only ok) homes1
-          (bytes_other p rest fp u bytes s apart homes.0 homes.3 held_bytes) keeps
-          (λ x o. changed x (grind_qf only o)) runs in
-      let t1 : State = swapped_out rest fp bytes change s1 in
-      let pages1 : t1.store.memory.pages ≡ s.store.memory.pages = out_pages rest fp bytes change keeps s1 in
-      let pointer_t : get_elem? t1.locals frame_pointer ≡ some (i64_of fp) =
-        out_pointer rest fp bytes change s1 (grind_qf only ok) ∙ pointer1 in
-      let local_t : get_elem? t1.locals p.index ≡ some (held_value p.float r) =
-        out_local p rest fp bytes change s1 apart ∙ gets_set s.locals p.index _ (found_below s.locals p.index _ homes.2) in
-      let t_bytes : (y : ℕ) → a ≤ y → y < a + n → t1.store.memory.bytes y < 256 = λ y low high.
-        subst (λ v. v < 256)
-          (sym (out_outside rest fp bytes change s1 (grind_qf only ok) homes1 y
-            (home_outside_rest p rest fp y bytes s apart homes.0 homes.3 low high)))
-          (changed y (in_home p rest fp y homes.0 low high)) in
-      let back : Leads h m t1 out (swap_code p) (swap_state p a r t1) out =
-        swap_runs h m t1 p fp r out pointer_t fp_small homes.0 (rw pages1 homes.1) (rw pages1 small) local_t r_small
-          (number_word p.width a t1.store.memory.bytes t_bytes) in
-      leads_then h m first (leads_then h m later back)
-
 -- ---- Words
-
-pub guarded_some : {R : Code → Type 0} (promoted : List Promoted) (x : Option Code)
-    → (promoted ≡ [] → IfSome x R) → IfSome (guarded promoted x) R
-guarded_some [] _ f = f refl
-guarded_some (_ ∷ _) _ _ = tt
-
-pub outside_none : {promoted : List Promoted} → promoted ≡ [] → (pointer address : ℕ)
-    → outside promoted pointer address ≡ true
-outside_none empty _ _ = rw empty refl
 
 pub loads_shown : (promoted : List Promoted) (scene : Scene) (s : State) (shows : View promoted scene s)
   (w : Width) (va : ℕ) (vs : Stack) → AllIn scene.rights.may_read va (byte_count w)
@@ -1112,10 +622,14 @@ mod _ (h : Host) (m : Module) (promoted : List Promoted) (scene : Scene) (s : St
   abbrev frame : Frame
   frame = code_frame_in promoted scene.frame
 
+  -- What the word's code takes for given.
+  abbrev pub PlacedIn : Word → Type 0
+  PlacedIn w = PlacedWord promoted scene.frame scene.bytes w
+
   -- The code leaves the word's value on whatever stack it finds.
   abbrev pub Runs : Word → Code → Type 0
   Runs w code =
-      CanComputeIn scene w → (vs : Stack) → Leads h m s vs code s (i64_of (value_in scene w) ∷ vs)
+      CanComputeIn scene w → PlacedIn w → (vs : Stack) → Leads h m s vs code s (i64_of (value_in scene w) ∷ vs)
 
   reads_pointer : (rest : Code) (vs : Stack)
       → execute (W.local_get frame_pointer ⨾ rest) s vs
@@ -1141,8 +655,8 @@ mod _ (h : Host) (m : Module) (promoted : List Promoted) (scene : Scene) (s : St
       → Runs test test' → Runs a a' → Runs b b'
       → Runs (choose test a b) (test' then W.eqz W.i64 ⨾ W.if gives b' a' ⨾ done)
   unfolding CanCompute value compute
-  chosen test a b test' a' b' runs_test runs_a runs_b can vs =
-      leads_then h m (runs_test can.0 vs)
+  chosen test a b test' a' b' runs_test runs_a runs_b can placed vs =
+      leads_then h m (runs_test can.0 placed.0 vs)
         (leads_then h m {a = W.eqz W.i64 ⨾ done} {b = W.if gives b' a' ⨾ done}
           (leads_straight h m _ refl)
           (leads_if h m {inner = [ i64_of (value_in scene (choose test a b)) ]} arm))
@@ -1152,149 +666,97 @@ mod _ (h : Host) (m : Module) (promoted : List Promoted) (scene : Scene) (s : St
 
       arm : Leads h m s [] (cond (eqb (cond (eqb t 0) 1 0) 0) a' b') s [ i64_of (value_in scene (choose test a b)) ]
       arm = by_test (eqb t 0)
-        (λ zero. let is_zero : t ≡ 0 = grind_qf only zero in rw zero (runs_b (can.2 is_zero) []))
-        λ other. let not_zero : ¬ (t ≡ 0) = grind_qf only other in rw other (runs_a (can.1 not_zero) [])
+        (λ zero. let is_zero : t ≡ 0 = grind_qf only zero in rw zero (runs_b (can.2 is_zero) placed.2 []))
+        λ other. let not_zero : ¬ (t ≡ 0) = grind_qf only other in rw other (runs_a (can.1 not_zero) placed.1 [])
 
-  pub word_runs_with : (small : Small promoted scene s) (w : Word)
-      → IfSome (word_code frame w) (Runs w)
+  pub word_runs_with : (w : Word) → IfSome (word_code frame w) (Runs w)
   unfolding word_code value CanCompute compute
-  word_runs_with small (number n) = λ _ vs. leads_straight h m _ refl
-  word_runs_with small (binary is_equal (binary multiply_high (number c) b) (number zero)) =
+  word_runs_with (number n) = λ _ _ vs. leads_straight h m _ refl
+  word_runs_with (binary is_equal (binary multiply_high (number c) b) (number zero)) =
       after_some {P = Runs b}
         {R = Runs (binary is_equal (binary multiply_high (number c) b) (number zero))}
-        (word_code frame b) _ (word_runs_with small b)
-        λ code pushes can vs.
+        (word_code frame b) _ (word_runs_with b)
+        λ code pushes can placed vs.
           let small : value_in scene b < 2 ^ 64 =
             value_is_word {rights = scene.rights} {bytes = scene.bytes} scene.fits b can.0.1 in
-          leads_then h m (pushes can.0.1 vs)
+          leads_then h m (pushes can.0.1 placed.0.1 vs)
             (leads_as h m refl (ap (λ n. i64_of n ∷ vs) (at_most_is c (value_in scene b) small))
               (leads_straight h m _ refl))
-  word_runs_with small (binary is_equal (binary multiply_high a (number c)) (number zero)) =
+  word_runs_with (binary is_equal (binary multiply_high a (number c)) (number zero)) =
       after_some {P = Runs a}
         {R = Runs (binary is_equal (binary multiply_high a (number c)) (number zero))}
-        (word_code frame a) _ (word_runs_with small a)
-        λ code pushes can vs.
+        (word_code frame a) _ (word_runs_with a)
+        λ code pushes can placed vs.
           let small : value_in scene a < 2 ^ 64 =
             value_is_word {rights = scene.rights} {bytes = scene.bytes} scene.fits a can.0.0 in
-          leads_then h m (pushes can.0.0 vs)
+          leads_then h m (pushes can.0.0 placed.0.0 vs)
             (leads_as h m refl
               (ap (λ n. i64_of n ∷ vs)
                 (at_most_is c (value_in scene a) small
                   ∙ ap (λ p. bit (eqb (p / 2 ^ 64) 0)) (mul_comm (c % 2 ^ 64) (value_in scene a))))
               (leads_straight h m _ refl))
-  word_runs_with small (below offset) = λ can vs.
+  word_runs_with (below offset) = λ can _ vs.
       let runs : execute (W.local_get frame_pointer ⨾ W.const (i64_of (offset % 2 ^ 64)) ⨾ W.binary W.i64 W.sub ⨾ done) s vs
           ≡ some (s, i64_of ((scene.frame.pointer + (2 ^ 64 - offset % 2 ^ 64)) % 2 ^ 64) ∷ vs) =
         reads_pointer (W.const (i64_of (offset % 2 ^ 64)) ⨾ W.binary W.i64 W.sub ⨾ done) vs in
       pushes_as h m s runs (omega only (can, scene.fits.pointer))
-  word_runs_with small (above offset) = λ can vs.
+  word_runs_with (above offset) = λ can _ vs.
       let runs : execute (W.local_get frame_pointer ⨾ W.const (i64_of (offset % 2 ^ 64)) ⨾ W.binary W.i64 W.add ⨾ done) s vs
           ≡ some (s, i64_of ((scene.frame.pointer + offset % 2 ^ 64) % 2 ^ 64) ∷ vs) =
         reads_pointer (W.const (i64_of (offset % 2 ^ 64)) ⨾ W.binary W.i64 W.add ⨾ done) vs in
       pushes_as h m s runs (omega only (can, scene.fits.pointer))
-  word_runs_with small (address_of item) = λ can vs.
+  word_runs_with (address_of item) = λ can _ vs.
       pushes_number _ vs (value_is_word {rights = scene.rights} {bytes = scene.bytes} scene.fits (address_of item) can)
-  word_runs_with small thread_pointer = λ can vs. pushes_number _ vs scene.fits.thread
-  word_runs_with small (load w a) = loaded (access promoted a w) refl (word_runs_with small a)
+  word_runs_with thread_pointer = λ can _ vs. pushes_number _ vs scene.fits.thread
+  word_runs_with (load w a) = loaded (access promoted a w) refl (word_runs_with a)
     where
-      checked_runs : (x : Code) → Runs a x → can_check promoted ≡ true
-          → Runs (load w a)
-              (x then clash_code promoted (byte_count w) then W.if gives
-                (x then swapped_code promoted (as_address then one (W.load W.i64 (width_of w) W.unsigned 0)))
-                (x then as_address then one (W.load W.i64 (width_of w) W.unsigned 0)) ⨾ done)
-      checked_runs x runs_x ok can vs =
-          let fp : ℕ = scene.frame.pointer in
-          let va : ℕ = value_in scene a in
-          let n : ℕ = byte_count w in
-          let v : ℕ = read n va scene.bytes in
-          let A : ℕ = deepest promoted in
-          let valid_ok : valid promoted ≡ true = grind_qf only ok in
-          let shallow : A < 2 ^ 32 = grind_qf only ok in
-          let some_bytes : 0 < n = counts w in
-          let fp_small : fp < 2 ^ 64 = omega only scene.fits.pointer in
-          let last : va + n - 1 < s.store.memory.pages * page_size =
-            shows.readable (va + n - 1) (can.1 (va + n - 1) (omega only some_bytes) (omega only some_bytes)) in
-          let low_end : va + n ≤ 2 ^ 32 = omega only (last, shows.small, some_bytes) in
-          let fast : Clear promoted fp va n
-              → Leads h m s [] (x then as_address then one (W.load W.i64 (width_of w) W.unsigned 0)) s [ i64_of v ] =
-            λ clear. leads_then h m (runs_x can.0 []) (leads_straight h m _ (loads w va [] can.1 clear)) in
-          let slow : Leads h m s []
-              (x then swapped_code promoted (as_address then one (W.load W.i64 (width_of w) W.unsigned 0))) s [ i64_of v ] =
-            let t : State = swapped_in promoted fp scene.bytes s in
-            let homes : Homes promoted fp scene.bytes s = homes_held promoted scene s held small in
-            let pages_same : t.store.memory.pages ≡ s.store.memory.pages = swapped_pages promoted fp scene.bytes s in
-            let view_t : View [] scene t = record {
-              pointer = swapped_pointer promoted fp scene.bytes s valid_ok ∙ shows.pointer;
-              small = rw pages_same shows.small;
-              readable = λ address r. rw pages_same (shows.readable address r);
-              writable = λ address wr. rw pages_same (shows.writable address wr);
-              has_bytes = λ address r.
-                swapped_bytes promoted fp scene.bytes scene.are_bytes s valid_ok homes address
-                ∙ by_test (outside promoted fp address)
-                    (λ out. rw out (shows.has_bytes address (grind_qf only (out, r))))
-                    λ inside. rw inside refl;
-            } in
-            leads_then h m (runs_x can.0 [])
-              (swaps_keep h m promoted fp scene.bytes scene.are_bytes _ [ i64_of va ] [ i64_of v ] s shows.pointer fp_small
-                shows.small valid_ok homes (λ y o. (small y o).0)
-                (leads_straight h m _
-                  (loads_shown [] scene t view_t w va [] can.1 (clear_empty fp va n)))) in
-          let arm : Leads h m s []
-              (cond (eqb (cond (ltb (((va + (A + n - 1) % 2 ^ 64) % 2 ^ 64 + (2 ^ 64 - fp)) % 2 ^ 64)
-                  ((A + n + 7) % 2 ^ 64)) 1 0) 0)
-                (x then as_address then one (W.load W.i64 (width_of w) W.unsigned 0))
-                (x then swapped_code promoted (as_address then one (W.load W.i64 (width_of w) W.unsigned 0))))
-              s [ i64_of v ] =
-            by_test (ltb (((va + (A + n - 1) % 2 ^ 64) % 2 ^ 64 + (2 ^ 64 - fp)) % 2 ^ 64) ((A + n + 7) % 2 ^ 64))
-              (λ near. rw near slow)
-              λ far. rw far (fast (clash_clear promoted n va fp some_bytes (at_most_8 w) low_end shallow fp_small far)) in
-          leads_then h m (runs_x can.0 vs)
-            (leads_then h m (clash_runs h m s promoted n va fp vs shows.pointer)
-              (leads_if h m {inner = [ i64_of v ]} arm))
-
-      checked : (ox : Option Code) → IfSome ox (Runs a) → IfSome (checked_load promoted w ox) (Runs (load w a))
-      checked none _ = by_test (can_check promoted) (λ yes. rw yes tt) λ no. rw no tt
-      checked (some x) runs_x =
-          by_test (can_check promoted) (λ ok. rw ok (checked_runs x runs_x ok)) λ no. rw no tt
-
       loaded : (x : Access) → access promoted a w ≡ x → IfSome (word_code frame a) (Runs a)
-          → IfSome (load_code promoted w (word_code frame a) (leb (checks_in promoted a) 2) x)
-              (Runs (load w a))
-      loaded (in_local i f) found _ = λ can vs.
+          → IfSome (load_code w (word_code frame a) x) (Runs (load w a))
+      loaded (in_local i f) found _ = λ can _ vs.
           leads_then h m
             (leads_straight h m (one (W.local_get i)) (rw (access_local scene s promoted a w i f found held) refl))
             (to_word_runs h m s f _
               (value_is_word {rights = scene.rights} {bytes = scene.bytes} scene.fits (load w a) can) vs)
+      loaded (in_low i) found _ = λ can _ vs.
+          let (wide, narrower, got) = access_low scene s promoted a w i found held in
+          let va : ℕ = value_in scene a in
+          let same : read (byte_count wide) va scene.bytes % 2 ^ bit_count w ≡ read (byte_count w) va scene.bytes =
+            ap (λ k. read (byte_count wide) va scene.bytes % k) (width_powers w)
+            ∙ read_low (byte_count w) (byte_count wide) va scene.bytes (omega only narrower) in
+          leads_then h m {a = W.local_get i ⨾ done} (leads_straight h m _ (rw got refl))
+            (leads_as h m refl (ap (λ n. i64_of n ∷ vs) same)
+              (low_part_runs h m s w _ (read_is_word wide va scene.bytes) vs))
       loaded in_memory found runs_a =
           after_some {P = Runs a} {R = Runs (load w a)} (word_code frame a) _ runs_a
-            λ code pushes can vs.
-              leads_then h m (pushes can.0 vs)
-                (leads_straight h m _ (loads w _ vs can.1 (access_memory scene promoted a w found can.0)))
-      loaded refused _ runs_a =
-          by_test (leb (checks_in promoted a) 2) (λ yes. rw yes (checked (word_code frame a) runs_a)) λ no. rw no tt
+            λ code pushes can placed vs.
+              leads_then h m (pushes can.0 placed.0 vs)
+                (leads_straight h m _
+                  (loads w _ vs can.1 (access_memory scene promoted a w found can.0 placed.1)))
+      loaded refused _ _ = tt
 
-  word_runs_with small (unary op a) =
-      after_some {P = Runs a} {R = Runs (unary op a)} (word_code frame a) _ (word_runs_with small a)
-        λ code pushes can vs.
-          leads_then h m (pushes can vs)
+  word_runs_with (unary op a) =
+      after_some {P = Runs a} {R = Runs (unary op a)} (word_code frame a) _ (word_runs_with a)
+        λ code pushes can placed vs.
+          leads_then h m (pushes can placed vs)
             (unary_runs h m s op _ (value_is_word {rights = scene.rights} {bytes = scene.bytes} scene.fits a can) vs)
-  word_runs_with small (binary op a b) =
+  word_runs_with (binary op a b) =
       after_both {P = Runs a}
-        {Q = λ code. (can : CanComputeIn scene (binary op a b)) → (vs : Stack)
+        {Q = λ code. (can : CanComputeIn scene (binary op a b)) → PlacedIn (binary op a b) → (vs : Stack)
           → Leads h m s (i64_of (value_in scene a) ∷ vs) code s (i64_of (value_in scene (binary op a b)) ∷ vs)}
         {R = Runs (binary op a b)}
-        (word_code frame a) (word_code frame b >> binary_code op) (word_runs_with small a)
+        (word_code frame a) (word_code frame b >> binary_code op) (word_runs_with a)
         (after_both {P = Runs b}
           {Q = λ code. (can : CanComputeIn scene (binary op a b)) → (vs : Stack)
             → Leads h m s (i64_of (value_in scene b) ∷ i64_of (value_in scene a) ∷ vs) code s
                 (i64_of (value_in scene (binary op a b)) ∷ vs)}
-          {R = λ code. (can : CanComputeIn scene (binary op a b)) → (vs : Stack)
+          {R = λ code. (can : CanComputeIn scene (binary op a b)) → PlacedIn (binary op a b) → (vs : Stack)
             → Leads h m s (i64_of (value_in scene a) ∷ vs) code s (i64_of (value_in scene (binary op a b)) ∷ vs)}
-          (word_code frame b) (binary_code op) (word_runs_with small b)
+          (word_code frame b) (binary_code op) (word_runs_with b)
           (operator op)
-          λ first second pushes operates can vs.
-            leads_then h m (pushes can.1 (i64_of (value_in scene a) ∷ vs)) (operates can vs))
-        λ first rest pushes continues can vs. leads_then h m (pushes can.0 vs) (continues can vs)
+          λ first second pushes operates can placed vs.
+            leads_then h m (pushes can.1 placed.1 (i64_of (value_in scene a) ∷ vs)) (operates can vs))
+        λ first rest pushes continues can placed vs.
+          leads_then h m (pushes can.0 placed.0 vs) (continues can placed vs)
     where
       operator : (op : Binary)
           → IfSome (binary_code op) λ code. (can : CanComputeIn scene (binary op a b)) → (vs : Stack)
@@ -1305,14 +767,14 @@ mod _ (h : Host) (m : Module) (promoted : List Promoted) (scene : Scene) (s : St
             λ code runs can vs.
               runs (value_is_word {rights = scene.rights} {bytes = scene.bytes} scene.fits a can.0)
                 (value_is_word {rights = scene.rights} {bytes = scene.bytes} scene.fits b can.1) can.2 vs
-  word_runs_with small (choose test a b) =
-      both {Q = Runs test} {P = Runs (choose test a b)} (word_code frame test) (word_runs_with small test) λ test' runs_test.
-        both {Q = Runs a} {P = Runs (choose test a b)} (word_code frame a) (word_runs_with small a) λ a' runs_a.
-          both {Q = Runs b} {P = Runs (choose test a b)} (word_code frame b) (word_runs_with small b) λ b' runs_b.
+  word_runs_with (choose test a b) =
+      both {Q = Runs test} {P = Runs (choose test a b)} (word_code frame test) (word_runs_with test) λ test' runs_test.
+        both {Q = Runs a} {P = Runs (choose test a b)} (word_code frame a) (word_runs_with a) λ a' runs_a.
+          both {Q = Runs b} {P = Runs (choose test a b)} (word_code frame b) (word_runs_with b) λ b' runs_b.
             chosen test a b test' a' b' runs_test runs_a runs_b
-  word_runs_with small (long_quotient half a b c d) =
+  word_runs_with (long_quotient half a b c d) =
       wide (word_code frame a) (word_code frame b) (word_code frame c) (word_code frame d) refl refl refl refl
-        (word_runs_with small a) (word_runs_with small b) (word_runs_with small c) (word_runs_with small d)
+        (word_runs_with a) (word_runs_with b) (word_runs_with c) (word_runs_with d)
     where
       wide : (oa ob oc od : Option Code)
           → word_code frame a ≡ oa → word_code frame b ≡ ob → word_code frame c ≡ oc → word_code frame d ≡ od
@@ -1320,25 +782,25 @@ mod _ (h : Host) (m : Module) (promoted : List Promoted) (scene : Scene) (s : St
           → IfSome (word_code frame c) (Runs c) → IfSome (word_code frame d) (Runs d)
           → IfSome (oa >> ob >> oc >> od >> some (number_code (half_kind half) then one (W.call long_division_function)))
               (Runs (long_quotient half a b c d))
-      wide (some xa) (some xb) (some xc) (some xd) ea eb ec ed ra rb rc rd = λ can vs.
+      wide (some xa) (some xb) (some xc) (some xd) ea eb ec ed ra rb rc rd = λ can placed vs.
         let va : ℕ = value_in scene a in
         let vb : ℕ = value_in scene b in
         let vc : ℕ = value_in scene c in
         let vd : ℕ = value_in scene d in
         let word : (w : Word) → CanComputeIn scene w → value_in scene w < 2 ^ 64 =
           λ w can_w. value_is_word {rights = scene.rights} {bytes = scene.bytes} scene.fits w can_w in
-        leads_then h m {a = xa} (subst (λ o. IfSome o (Runs a)) ea ra can.0 vs)
-          (leads_then h m {a = xb} (subst (λ o. IfSome o (Runs b)) eb rb can.1 (i64_of va ∷ vs))
-            (leads_then h m {a = xc} (subst (λ o. IfSome o (Runs c)) ec rc can.2 (i64_of vb ∷ i64_of va ∷ vs))
-              (leads_then h m {a = xd} (subst (λ o. IfSome o (Runs d)) ed rd can.3 (i64_of vc ∷ i64_of vb ∷ i64_of va ∷ vs))
+        leads_then h m {a = xa} (subst (λ o. IfSome o (Runs a)) ea ra can.0 placed.0 vs)
+          (leads_then h m {a = xb} (subst (λ o. IfSome o (Runs b)) eb rb can.1 placed.1 (i64_of va ∷ vs))
+            (leads_then h m {a = xc} (subst (λ o. IfSome o (Runs c)) ec rc can.2 placed.2 (i64_of vb ∷ i64_of va ∷ vs))
+              (leads_then h m {a = xd} (subst (λ o. IfSome o (Runs d)) ed rd can.3 placed.3 (i64_of vc ∷ i64_of vb ∷ i64_of va ∷ vs))
                 (helps.quotients s half va vb vc vd vs (word a can.0) (word b can.1) (word c can.2) (word d can.3)))))
       wide none _ _ _ _ _ _ _ _ _ _ _ = tt
       wide (some _) none _ _ _ _ _ _ _ _ _ _ = tt
       wide (some _) (some _) none _ _ _ _ _ _ _ _ _ = tt
       wide (some _) (some _) (some _) none _ _ _ _ _ _ _ _ = tt
-  word_runs_with small (long_remainder half a b c d) =
+  word_runs_with (long_remainder half a b c d) =
       wide (word_code frame a) (word_code frame b) (word_code frame c) (word_code frame d) refl refl refl refl
-        (word_runs_with small a) (word_runs_with small b) (word_runs_with small c) (word_runs_with small d)
+        (word_runs_with a) (word_runs_with b) (word_runs_with c) (word_runs_with d)
     where
       wide : (oa ob oc od : Option Code)
           → word_code frame a ≡ oa → word_code frame b ≡ ob → word_code frame c ≡ oc → word_code frame d ≡ od
@@ -1346,33 +808,32 @@ mod _ (h : Host) (m : Module) (promoted : List Promoted) (scene : Scene) (s : St
           → IfSome (word_code frame c) (Runs c) → IfSome (word_code frame d) (Runs d)
           → IfSome (oa >> ob >> oc >> od >> some (number_code (2 + half_kind half) then one (W.call long_division_function)))
               (Runs (long_remainder half a b c d))
-      wide (some xa) (some xb) (some xc) (some xd) ea eb ec ed ra rb rc rd = λ can vs.
+      wide (some xa) (some xb) (some xc) (some xd) ea eb ec ed ra rb rc rd = λ can placed vs.
         let va : ℕ = value_in scene a in
         let vb : ℕ = value_in scene b in
         let vc : ℕ = value_in scene c in
         let vd : ℕ = value_in scene d in
         let word : (w : Word) → CanComputeIn scene w → value_in scene w < 2 ^ 64 =
           λ w can_w. value_is_word {rights = scene.rights} {bytes = scene.bytes} scene.fits w can_w in
-        leads_then h m {a = xa} (subst (λ o. IfSome o (Runs a)) ea ra can.0 vs)
-          (leads_then h m {a = xb} (subst (λ o. IfSome o (Runs b)) eb rb can.1 (i64_of va ∷ vs))
-            (leads_then h m {a = xc} (subst (λ o. IfSome o (Runs c)) ec rc can.2 (i64_of vb ∷ i64_of va ∷ vs))
-              (leads_then h m {a = xd} (subst (λ o. IfSome o (Runs d)) ed rd can.3 (i64_of vc ∷ i64_of vb ∷ i64_of va ∷ vs))
+        leads_then h m {a = xa} (subst (λ o. IfSome o (Runs a)) ea ra can.0 placed.0 vs)
+          (leads_then h m {a = xb} (subst (λ o. IfSome o (Runs b)) eb rb can.1 placed.1 (i64_of va ∷ vs))
+            (leads_then h m {a = xc} (subst (λ o. IfSome o (Runs c)) ec rc can.2 placed.2 (i64_of vb ∷ i64_of va ∷ vs))
+              (leads_then h m {a = xd} (subst (λ o. IfSome o (Runs d)) ed rd can.3 placed.3 (i64_of vc ∷ i64_of vb ∷ i64_of va ∷ vs))
                 (helps.remainders s half va vb vc vd vs (word a can.0) (word b can.1) (word c can.2) (word d can.3)))))
       wide none _ _ _ _ _ _ _ _ _ _ _ = tt
       wide (some _) none _ _ _ _ _ _ _ _ _ _ = tt
       wide (some _) (some _) none _ _ _ _ _ _ _ _ _ = tt
       wide (some _) (some _) (some _) none _ _ _ _ _ _ _ _ = tt
-  word_runs_with small (compare_bytes left right count) =
-      guarded_some promoted _ λ empty.
-        compares empty (word_code frame left) (word_code frame right) (word_code frame count) refl refl refl
-          (word_runs_with small left) (word_runs_with small right) (word_runs_with small count)
+  word_runs_with (compare_bytes left right count) =
+      compares (word_code frame left) (word_code frame right) (word_code frame count) refl refl refl
+        (word_runs_with left) (word_runs_with right) (word_runs_with count)
     where
-      compares : promoted ≡ [] → (ol or_ oc : Option Code)
+      compares : (ol or_ oc : Option Code)
           → word_code frame left ≡ ol → word_code frame right ≡ or_ → word_code frame count ≡ oc
           → IfSome (word_code frame left) (Runs left) → IfSome (word_code frame right) (Runs right)
           → IfSome (word_code frame count) (Runs count)
           → IfSome (ol >> or_ >> oc >> some (one (W.call compare_bytes_function))) (Runs (compare_bytes left right count))
-      compares empty (some xl) (some xr) (some xc) el er ec rl rr rc = λ can vs.
+      compares (some xl) (some xr) (some xc) el er ec rl rr rc = λ can placed vs.
         let vl : ℕ = value_in scene left in
         let vr : ℕ = value_in scene right in
         let vc : ℕ = value_in scene count in
@@ -1381,27 +842,25 @@ mod _ (h : Host) (m : Module) (promoted : List Promoted) (scene : Scene) (s : St
         let same : compared vc vl vr s.store.memory.bytes ≡ compared vc vl vr scene.bytes =
           same_compared vc vl vr s.store.memory.bytes scene.bytes
             (λ i below. shows.has_bytes (vl + i)
-              (rw (outside_none empty scene.frame.pointer (vl + i), can.3 (vl + i) (omega only) (omega only below)) refl))
+              (rw (placed.3 (vl + i) (omega only) (omega only below), can.3 (vl + i) (omega only) (omega only below)) refl))
             (λ i below. shows.has_bytes (vr + i)
-              (rw (outside_none empty scene.frame.pointer (vr + i), can.4 (vr + i) (omega only) (omega only below)) refl)) in
-        leads_then h m {a = xl} (subst (λ o. IfSome o (Runs left)) el rl can.0 vs)
-          (leads_then h m {a = xr} (subst (λ o. IfSome o (Runs right)) er rr can.1 (i64_of vl ∷ vs))
-            (leads_then h m {a = xc} (subst (λ o. IfSome o (Runs count)) ec rc can.2 (i64_of vr ∷ i64_of vl ∷ vs))
+              (rw (placed.4 (vr + i) (omega only) (omega only below), can.4 (vr + i) (omega only) (omega only below)) refl)) in
+        leads_then h m {a = xl} (subst (λ o. IfSome o (Runs left)) el rl can.0 placed.0 vs)
+          (leads_then h m {a = xr} (subst (λ o. IfSome o (Runs right)) er rr can.1 placed.1 (i64_of vl ∷ vs))
+            (leads_then h m {a = xc} (subst (λ o. IfSome o (Runs count)) ec rc can.2 placed.2 (i64_of vr ∷ i64_of vl ∷ vs))
               (leads_as h m refl (ap (λ n. i64_of n ∷ vs) same)
                 (helps.compares s vl vr vc vs (word left can.0) (word right can.1) (word count can.2) shows.small
                   (λ i below. shows.readable (vl + i) (can.3 (vl + i) (omega only) (omega only below)))
                   (λ i below. shows.readable (vr + i) (can.4 (vr + i) (omega only) (omega only below)))))))
-      compares _ none _ _ _ _ _ _ _ _ = tt
-      compares _ (some _) none _ _ _ _ _ _ _ = tt
-      compares _ (some _) (some _) none _ _ _ _ _ _ = tt
+      compares none _ _ _ _ _ _ _ _ = tt
+      compares (some _) none _ _ _ _ _ _ _ = tt
+      compares (some _) (some _) none _ _ _ _ _ _ = tt
 
 -- The code for a word pushes its value.
 pub word_runs : (h : Host) (m : Module) (promoted : List Promoted) (scene : Scene) (s : State)
-    (shows : View promoted scene s) (held : Held promoted scene s) (helps : Helps h m)
-    (small : Small promoted scene s) (w : Word)
+    (shows : View promoted scene s) (held : Held promoted scene s) (helps : Helps h m) (w : Word)
     → IfSome (word_code (code_frame_in promoted scene.frame) w) (Runs h m promoted scene s shows held helps w)
-word_runs h m promoted scene s shows held helps small w =
-    word_runs_with h m promoted scene s shows held helps small w
+word_runs h m promoted scene s shows held helps w = word_runs_with h m promoted scene s shows held helps w
 
 -- With no promoted home, every access goes to memory.
 pub memory_when_empty : (frame : Frame) → frame.promoted ≡ [] → (a : Word) (w : Width)

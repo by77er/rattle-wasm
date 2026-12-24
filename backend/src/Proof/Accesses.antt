@@ -17,9 +17,9 @@ from RattleFunction.Processor use Setting
 from RattleFunction.Proofs.Blocks use PointsInto, any_at, by_equality, by_test, set_changes, when_done
 from RattleFunction.Proofs.Frame use Grows, change_grows, grows_reflexive
 from RattleFunction.Proofs.Moves use frame_after_store, has_reached_bytes, loaded_from, public_is_shared, store_keeps_bytes, store_keeps_private
-from RattleLanguage.Bytes use Bytes, in_range, overwrite, range
+from RattleLanguage.Bytes use Bytes, end_of, in_range, overwrite, range
 use RattleLanguage.MemoryOp as Mir
-from RattleLanguage.Options use any
+from RattleLanguage.Options use any, is_some
 from RattleLanguage.Target use Target
 from RattleLanguage.Value use BlockId, Byte, Pointer
 from RattleMemory.Memory use Block, Memory, access, block_id, load_bytes, store_bytes, write_block
@@ -38,7 +38,10 @@ from WasmBackend.Proof.Assigning use SameRights, stays_well_formed
 from WasmBackend.Proof.Homes use IsOwn, IsScratch, is_ordered, is_unreachable, with_others_changes, with_scratch
 from WasmBackend.Proof.Moves use At, Computation, faulting, remembering
 from WasmBackend.Proof.Moves use misuses
-from native.Bool use eqb
+from native.Bool use eqb, leb, leb-eq-true_iff, ltb
+from Rattle.assembler.specs.Machine use byte_count
+from WasmBackend.Proof.WordCode use Clear, outside
+from WasmBackend.Words use Promoted, inside_frame
 from native.List use get_elem?, set
 from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -236,6 +239,35 @@ mod _ {this : Activation} where
       → IsWellFormed this.setting memory some_bytes
       → IsHidden scope memory
   is_hidden frame well_formed = record { ours = is_unreachable frame well_formed }
+
+-- A byte of a promoted home is in the frame.
+in_frame : (homes_end pointer : ℕ) (promoted : List Promoted) → inside_frame homes_end promoted ≡ true
+    → (x : ℕ) → outside promoted pointer x ≡ false → (pointer ≤ x + homes_end) × (x < pointer)
+unfolding inside_frame
+in_frame _ _ [] _ _ never = absurd (cc only never)
+in_frame homes_end pointer (p ∷ rest) ok x out =
+    by_test (ltb (x + p.depth) pointer || leb (pointer + byte_count p.width) (x + p.depth))
+      (λ away. in_frame homes_end pointer rest (grind_qf only ok) x (grind_qf only (out, away)))
+      λ inside.
+        let deep : 8 + byte_count p.width ≤ p.depth = (leb-eq-true_iff _ _).0 (grind_qf only ok) in
+        let in_homes : p.depth ≤ homes_end = (leb-eq-true_iff _ _).0 (grind_qf only ok) in
+        let ge : pointer ≤ x + p.depth = grind_qf only inside in
+        let lt : x + p.depth < pointer + byte_count p.width = grind_qf only inside in
+        (omega only (in_homes, ge), omega only (deep, lt))
+
+-- The image's bytes are none of the promoted homes: they are off the stack.
+pub image_clear : {this : Activation} {memory : Memory} {bytes : ℕ → ℕ} → IsWellFormed this.setting memory bytes
+    → (start count : ℕ)
+    → ((x : ℕ) → start ≤ x → x < start + count → is_some (this.setting.image.bytes x) ≡ true)
+    → Clear this.promoted (frame_pointer this) start count
+image_clear {this} well_formed start count is_image x low high =
+    by_test (outside this.promoted (frame_pointer this) x) (λ out. out)
+      λ home.
+        let order = is_ordered this in
+        let is_in = in_frame this.plan.homes_end (frame_pointer this) this.promoted this.promoted_inside x home in
+        let inside : (this.setting.stack.start ≤ x) × (x < end_of this.setting.stack) =
+          omega only (is_in, order.has_reserve, order.has_frame, order.has_return, order.is_inside, order.has_plan) in
+        absurd (grind_qf only (well_formed.image_is_apart x (grind_qf only (is_image x low high)), inside))
 
 -- These bytes are in MIR's blocks.
 pub record AreMirs (memory : Memory) (address size : ℕ) : Type 0 where

@@ -5,59 +5,51 @@
 
 from RattleLanguage.Target use Target
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌^◌
-from Rattle.assembler.specs.Lemmas.Running use Goal, use_memory
-from RattleDenotation.Context use Action, Context, performs, with_layout
-from RattleDenotation.Denotation use or_fault, run_action
+from RattleDenotation.Context use Action, Context, with_layout
+from RattleDenotation.Denotation use run_action
 from RattleDenotation.Expressions use Locals
 from RattleDenotation.Operations use on_memory
 from RattleFunction.Agreement use block_is, is_own, is_real
-use RattleFunction.Frames as Stack
 from RattleFunction.Proofs.Blocks use by_test, set_changes
 from RattleFunction.Proofs.Frame use Grows, after_change, block_found, change_agrees, change_grows, own_view
 from RattleFunction.Proofs.Moves use from_done
 from RattleIntegers.Integer use ℤ
 from RattleLanguage.Layout use Layout, layout_of
-from RattleLanguage.MemoryOp use find_static, load
+from RattleLanguage.MemoryOp use find_static
 from RattleLanguage.Options use only_if
 from RattleLanguage.Syntax use StaticId
 from RattleLanguage.Target use x86_64
 from RattleLanguage.Types use Concrete
 from RattleLanguage.Value use BlockId, Pointer, Value, uninit
-use RattleMachine.History
 from RattleMemory.Memory use Block, Memory, find_block, holds_static, mark_exposed, perform_memory, pointer_into
 use RattleMemory.Result as Results
 from RattleMemory.Result use Result, done, impossible, required
 from RattleMini.Frames use Home
 from RattleMini.Numbers use Number, of_word
-from RattleMini.Objects use Object, move, set as set_object
+from RattleMini.Objects use set as set_object
 from RattleMini.Words use Command, Word
 from WasmBackend.Proof.Exposed use set_keeps_real
 from WasmBackend.Proof.Areas use ready_set
-from WasmBackend.Proof.Accesses use IsHidden, after_loading, is_hidden, mirs_are_apart, mirs_are_readable
+from WasmBackend.Proof.Accesses use IsHidden
 from WasmBackend.Proof.Assigning use Poised, View, WritesHome, can_write_home, home_is, object_of, scene_at
-from WasmBackend.Proof.Homes use IsHome, home_address, is_ordered, still_has_value, with_others_changes
-from WasmBackend.Proof.Moves use along, faulting, remembering, unless_fault
-from RattleMiniProof.Encodings.Laws use holds_of_decode
-from RattleMiniProof.Host use runner_of
+from WasmBackend.Proof.Homes use IsHome, home_address, still_has_value, with_others_changes
+from WasmBackend.Proof.Moves use along, faulting, remembering
 from RattleMiniProof.Invariant use Heap
 from WasmBackend.Proof.Moves use misuses
-from WasmBackend.Proof.Assigning use SameRights, same_rights
 from WasmBackend.Proof.Frame use Activation, Described, IsFrame, PublicIn, Scope, encoding_in
 from WasmBackend.Proof.Moves use At, Computation
 from RattleMiniProof.Machine.Meaning use CanCompute, value as value_of
 from RattleMiniProof.Machine.Scene use CanComputeIn, Gives, Scene, value_in
-from RattleMiniProof.Objects.Building use move_writes
-from RattleMiniProof.Objects.Claims use Points, Writes
+from RattleMiniProof.Objects.Claims use Writes
 from RattleMiniProof.Objects.Scalars use HasPublicProvenance, number_of, scalar_has_size, set_writes
-from RattleMiniProof.Objects.Typing use size_of_value
 from WasmBackend.Proof.Tables use on_x86
 from RattleMiniProof.Scalars use bits_of, scalar_size
 from RattleTrees.Node use op
-from RattleTrees.Proofs.Tree use node-bind, root-node
+from RattleTrees.Proofs.Tree use root-node
 from RattleTrees.Tree use node, ◌>>=◌
 from native.List use get_elem?, set
 from std.Bool use Bool, cond, false, true, ◌&&◌
-from std.List use List, [], ◌∷◌
+from std.List use [], ◌∷◌
 from std.Logic use inl
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
@@ -238,46 +230,3 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap}
               (rest (pointer_into found.0 found.1.addresses.start) is_placed
                 (ap is_some_real has_block ∙ is_really))
         by_found none is_none = faulting (misuses {choice = tt} (root-node _) (rw is_none refl))
-
-    pub loads_into :
-        (home : Home) (from : Object) (command : Command) (pointer : Pointer) (ty : Concrete)
-        (layout : Layout) (align : ℕ) (next : Value → Computation)
-        → IsHome this home
-        → move this.context.declarations (object_of home) from ≡ some command
-        → layout_of this.context.declarations ty ≡ some layout
-        → PublicIn this h.memory pointer.provenance
-        → Points (scene_at now) from.address pointer.address
-        → ((value : Value) (later : Heap) → SameRights this h later
-            → (still : Poised this scope locals later bytes)
-            → WritesHome still command home value
-            → At tg goal later.memory (next value))
-        → At tg goal h.memory
-            (run_action (performs (on_memory (load pointer layout.size align)) layout.decode)
-              >>= next)
-    loads_into home from command pointer ty layout align next facts moves has_layout is_public
-          points rest =
-        along tg (node-bind _ next) (
-          after_loading h bytes now.frame now.well_formed pointer is_public layout.size align tg
-            (λ loaded. or_fault (layout.decode loaded) >>= next)
-            λ loaded it. unless_fault tg (layout.decode loaded) λ value decodes.
-              let source = pointer.address % 2 ^ 64 in
-              let hidden = is_hidden now.frame.is_laid_out now.well_formed in
-              let (holds, sized) =
-                holds_of_decode this.context.declarations (on_x86 {this = this}) (Described this)
-                  h.memory ty layout loaded value (λ i. bytes (source + i)) has_layout decodes
-                  λ i inside. (it.stands i inside, now.well_formed.has_bytes _) in
-              rest value h (same_rights this h) now λ is_of.
-                let same : layout.size ≡ home.size =
-                  sym sized
-                  ∙ size_of_value this.context.declarations value home.type home.size is_of
-                      facts.has_size in
-                move_writes this.context.declarations (encoding_in this h.memory)
-                  (scene_at now) (object_of home) from command
-                  (home_address this home) source home.size value moves facts.has_size is_of
-                  (home_is this h bytes now.well_formed.has_bytes home facts)
-                  points (can_write_home now home facts)
-                  (rw (← same) (mirs_are_readable hidden it.are_mirs h.touched))
-                  (omega only (same,
-                    mirs_are_apart hidden it.are_mirs (home_address this home) home.size
-                      λ a low high. inl (inl (omega only (facts.is_inside, low, high)))))
-                  holds)

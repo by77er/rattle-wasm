@@ -22,8 +22,8 @@ output is right is **not** proved: it is checked by running (`tools/compare.sh`:
 workerd and Chrome agree on all six).
 
 **What is measured.** Wall time of the whole process, against **Rust release**, whose arithmetic is
-unchecked too. Bounds checks remain on both sides (the proof shows Rattle's never fail, but the code keeps
-them). `Rust checked` (release with `overflow-checks = true`) is context only: it is what the legacy
+unchecked too. The proofs also show that no index is out of bounds, so the hot loops have no bounds checks;
+Rust's keep theirs where LLVM can't remove them. `Rust checked` (release with `overflow-checks = true`) is context only: it is what the legacy
 Rust-dialect set, which checks every operator, was compared with.
 
 How each was built:
@@ -33,10 +33,42 @@ How each was built:
   `overflow-checks = true`.
 - **Ours**: `heavy mid 3 tools/verified.sh`: the stock Rattle verifier (at `3237c1496`) accepts each
   program, then `rattle verdict --mir` writes the MIR it verified, and `OPTIMIZE=1 tools/wasm.sh` compiles
-  it as `vNAME` (Rattle's MIR optimizer, then the proved sinking and check passes, promoted homes kept across calls).
+  it as `vNAME` (Rattle's MIR optimizer, which leaves functions with loops out of line; then our two proved passes,
+  `Sinking` and `Checks`; then the backend, which keeps values in WebAssembly locals).
 - **Native**: the same Rust for x86-64, and Rattle's own x86-64 build of the same MIR (`tools/reference.sh`).
 
 ## Wall time
+
+v0.1.5, 23 Dec 2026: `bench/run.sh 7` for each benchmark, the best of 7 runs that took turns (seconds), whole
+process. Wasmtime 52.0.0 (Cranelift), Node 24.16 (V8). The PC was in use (load average 8 to 17 on 20
+threads), and a run may then land on one of its slower cores, so the best run says more than the median;
+differences of a few percent are noise. Raw, with the medians: `bench/times/v0.1.5.tsv`.
+
+| | Rust release, Wasmtime | **ours, Wasmtime** | ours / Rust release | Rust checked, Wasmtime (context) | Rust release, Node | **ours, Node** | ours / Rust (Node) | Rust native | Rattle native |
+|---|---|---|---|---|---|---|---|---|---|
+| collatz | 0.699 | **0.793** | 1.13× | 1.213 | 1.285 | **1.077** | 0.84× | 0.529 | 0.894 |
+| fib | 0.578 | **0.602** | 1.04× | 0.966 | 0.352 | **0.663** | 1.88× | 0.397 | 0.770 |
+| sieve | 0.440 | **0.584** | 1.33× | 0.471 | 1.037 | **0.606** | 0.58× | 0.406 | 0.435 |
+| sort | 0.599 | **0.725** | 1.21× | 0.634 | 0.637 | **0.916** | 1.44× | 0.544 | 0.627 |
+| mandel | 0.510 | **0.577** | 1.13× | 0.513 | 0.696 | **0.995** | 1.43× | 0.490 | 0.614 |
+| trees | 0.455 | **0.508** | 1.12× | 0.466 | 0.468 | **0.560** | 1.20× | 0.360 | 0.230 |
+
+Against v0.1.4, in the same session (`min` of 7 rounds, taking turns): trees took 0.40 times as long in Wasmtime and 0.37 in
+Node, collatz 0.89 and 0.29, sieve 0.89 and 0.44, sort 0.90 and 0.91, fib 0.67 and 0.75, mandel 1.01 and 0.97.
+
+- Values live in WebAssembly locals from a function's start to its end: arguments arrive in them, results of up to 16 bytes come
+  back in two words, and no call, copy or pointer access needs them back in the frame first. That is most of `trees` and `fib`,
+  whose small functions stored and loaded their homes on every call.
+- Functions with loops aren't inlined into others. V8 starts in its quick compiler and can't replace a function that is
+  running, so a hot loop inlined into `main` stayed slow: that is most of `collatz` and `sieve` in Node.
+- An `if` whose arms only compute is a `select`, which saves `collatz` a branch that the processor can't foresee.
+- No bounds check is left in the hot loops of `sieve`, `sort` or `mandel`: their indexing is proved, and the optimizer drops the
+  comparisons. Rust's keep theirs where LLVM can't tell.
+- `sort`: the programs differ in one way. Ours fills its vector with a million `push`es; Rust's collects an iterator of a known
+  length, which allocates once. Rust with a `push` loop takes about 45 ms longer (0.64 against 0.59 s).
+- `mandel`: LLVM computes `2.0 * x` as `x + x`, and we don't yet; that is the whole difference in Wasmtime.
+
+### At v0.1.0
 
 22 Dec 2026, one run of `heavy mid 2 bench/run.sh 5` (all six, all places), median of 5 runs (seconds),
 whole process. Wasmtime 52.0.0 (Cranelift), Node 24.16 (V8). Load average 5.96, 6.79 before and after (20

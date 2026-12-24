@@ -2,12 +2,13 @@
 --
 -- `Control` proves control flow over any frame invariant; here the invariant is `Frame.Stands`, and
 -- a statement that compiles to a command is done by the command's code: MIR moves (`Simple`), the
--- command is owed, and `Commands.command_runs` runs it.
+-- command is owed, and `Promoting.commands_run_placed` runs it, given that its accesses are placed: they
+-- miss the promoted homes (`Promoting.Placed`).
 
 from Prim.Native.Nat use suc, ℕ, ◌≤◌
 from Rattle.assembler.specs.Machine use bit
 from RattleDenotation.Context use as_bool
-from RattleDenotation.Denotation use or_fault, run_body, run_statement
+from RattleDenotation.Denotation use Flow, or_fault, run_body, run_statement
 use RattleDenotation.Expressions as Mir
 from RattleLanguage.Options use bind
 from RattleLanguage.Proofs.Options use bind_found
@@ -41,7 +42,8 @@ from WasmBackend.Proof.Assigning use IsDoneBy, IsOwed, Poised, view_of
 from WasmBackend.Proof.Control use After, Follows, Here, choose_here, goes_on, may_fault, prefixed, ran_out_seen, returns, spent
 from WasmBackend.Proof.Frame use Activation, Scope, StandsP, rights_in, scene_of, the_frame
 from WasmBackend.Proof.WordCode use View, code_frame_in, held_in, shows_in, small_in, view_in
-from WasmBackend.Proof.Promoting use held_kept_in, DoesIn, PushesIn, commands_run_in, words_run_in
+from WasmBackend.Proof.Framed use word_framed
+from WasmBackend.Proof.Promoting use held_kept_in, DoesPlaced, Placed, PushesIn, commands_run_placed, words_run_in
 from WasmBackend.Words use Promoted, valid
 from Prim.Native.Nat use ◌<◌
 from WasmBackend.Proof.Moves use At, Computation, arrives, reached
@@ -61,6 +63,35 @@ pub from_some : {A : Type 0} {P : A → Type 0} (o : Option A) {a : A} → o ≡
 from_some {A = A} {P = P} (some b) {a} same it =
     subst P (ap (λ (x : Option A). elim x [ | some y ↦ y | _ ↦ b ]) same) it
 from_some std.Option.none same _ = absurd (cc only same)
+
+-- The claim about a statement that compiles to a command, with some homes promoted: as `IsDoneBy`, and
+-- the command's accesses are placed.
+abbrev pub IsDonePlaced : List Promoted → Target → (this : Activation) → Scope this → (Locals → Computation) → Command
+    → Type 1
+IsDonePlaced promoted target this scope tree command =
+    (Goal : Memory → Computation → Type 0) (locals : Locals) (h : RattleMiniProof.Invariant.Heap) (bytes : ℕ → ℕ)
+    (rest : Flow → Computation)
+    → Poised this scope locals h bytes
+    → ((changed : Locals) (later : RattleMiniProof.Invariant.Heap) → SameRights this h later
+        → IsOwed this scope command changed later bytes
+        → Placed promoted (the_frame this) bytes command
+        → At target Goal later.memory (rest (normally changed)))
+    → At target Goal h.memory (tree locals >>= rest)
+
+-- From `IsDoneBy`, for a command that is placed whatever the bytes.
+pub done_when_placed : {promoted : List Promoted} {target : Target} {this : Activation} {scope : Scope this}
+    {tree : Locals → Computation} {command : Command}
+    → ((bytes : ℕ → ℕ) → Placed promoted (the_frame this) bytes command)
+    → IsDoneBy target this scope tree command → IsDonePlaced promoted target this scope tree command
+done_when_placed placed is_done Goal locals h bytes rest now next =
+    is_done Goal locals h bytes rest now λ changed later same owed. next changed later same owed (placed bytes)
+
+-- And back, forgetting that it is placed.
+pub done_unplaced : {promoted : List Promoted} {target : Target} {this : Activation} {scope : Scope this}
+    {tree : Locals → Computation} {command : Command}
+    → IsDonePlaced promoted target this scope tree command → IsDoneBy target this scope tree command
+done_unplaced is_done Goal locals h bytes rest now next =
+    is_done Goal locals h bytes rest now λ changed later same owed _. next changed later same owed
 
 mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation) (scope : Scope this)
     (touched : List History.Access) (t : ℕ) (helps : Helps h wasm)
@@ -98,17 +129,19 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       → (changed : Locals) (later : RattleMiniProof.Invariant.Heap)
       → SameRights this (record { memory = before; touched = st.seen }) later
       → IsOwed this scope c changed later st.bytes
+      → Placed promoted (the_frame this) st.bytes c
       → (trace : List Event)
       → Seen platform s.store.history (calls_in trace)
       → Then labels (now_of later.memory trace) (pure (normally changed)) vs rest (run h wasm fuel s vs (code then rest))
-  owed_runs {labels} {c} {code} found rest fuel before locals s vs st within changed later same owed trace heard =
+  owed_runs {labels} {c} {code} found rest fuel before locals s vs st within changed later same owed placed trace
+        heard =
       let rights = rights_in this later in
       let does =
-        from_some {P = DoesIn h wasm (the_frame this) this.fits rights helps promoted c t}
+        from_some {P = DoesPlaced h wasm (the_frame this) this.fits rights helps promoted c t}
           (command_code (code_frame_in promoted (the_frame this)) t c) found
-          (commands_run_in h wasm (the_frame this) this.fits rights helps promoted promoted_valid t c) in
+          (commands_run_placed h wasm (the_frame this) this.fits rights helps promoted promoted_valid t c) in
       let did =
-        does st.bytes st.well_formed.has_bytes owed.can_run s
+        does st.bytes st.well_formed.has_bytes owed.can_run placed s
           (shows_later {hp = record { memory = before; touched = st.seen }} {later = later} same
             (view_in promoted st.shows))
           (held_kept_in promoted refl refl (held_in promoted st.shows))
@@ -141,7 +174,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
 
   -- A statement that its command does: the command's code follows the statement's tree.
   pub done_by : {labels : ℕ → ℕ} {tree : Locals → Computation} {c : Command} {code : Code}
-      → IsDoneBy platform.target this scope tree c
+      → IsDonePlaced promoted platform.target this scope tree c
       → command_code (code_frame_in promoted (the_frame this)) t c ≡ some code
       → Follows h wasm platform answers Fits Gives limit labels tree code
   done_by {labels} {tree} {c} {code} is_done found rest fuel before locals s vs st heard within =
@@ -151,18 +184,18 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       let Goal : Memory → Computation → Type 0 = λ m' t'.
         (later : RattleMiniProof.Invariant.Heap) × (m' ≡ later.memory) × SameRights this hp later
         × (changed : Locals) × (t' ≡ pure (normally changed))
-        × IsOwed this scope c changed later st.bytes in
+        × IsOwed this scope c changed later st.bytes × Placed promoted (the_frame this) st.bytes c in
       let at : At platform.target Goal before.memory (tree locals >>= λ flow. pure flow) =
         is_done Goal locals hp st.bytes (λ flow. pure flow) now
-          λ changed later same owed. arrives (later, refl, same, changed, refl, owed) in
+          λ changed later same owed placed. arrives (later, refl, same, changed, refl, owed, placed) in
       subst (λ tr. Then labels before tr vs rest (run h wasm fuel s vs (code then rest)))
         (bind-pure (tree locals))
         (reached h wasm platform answers Fits Gives limit at λ m' t' goal trace' same_calls.
-          let (later, is_m, same, changed, is_tree, owed) = goal in
+          let (later, is_m, same, changed, is_tree, owed, placed) = goal in
           subst (λ m. Then labels (now_of m trace') t' vs rest (run h wasm fuel s vs (code then rest))) (sym is_m)
             (subst (λ tr. Then labels (now_of later.memory trace') tr vs rest (run h wasm fuel s vs (code then rest)))
               (sym is_tree)
-              (owed_runs found rest fuel before.memory locals s vs st within changed later same owed trace'
+              (owed_runs found rest fuel before.memory locals s vs st within changed later same owed placed trace'
                 (heard_after {trace = before.trace} {trace' = trace'} {s = s} {s' = s} refl same_calls heard))))
 
   -- ---- Tests
@@ -222,19 +255,26 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   is_bool (bool own) b same = ap bool (some-injective own b same)
   is_bool _ _ never = absurd (cc only never)
 
-  pub cond_ok : {labels : ℕ → ℕ} (condition : Operand) (on_true on_false : Body) {test : Number}
-      {test' yes no : Code}
+  -- The code of an `if` follows it, when from a state where the test's code pushes MIR's bit it follows
+  -- the arm that the bit picks.
+  pub cond_by : {labels : ℕ → ℕ} (condition : Operand) (on_true on_false : Body) {test : Number}
+      {test' code : Code}
       → read this.context this.plan this.places condition ≡ some test
       → word_code (code_frame_in promoted (the_frame this)) test.low ≡ some test'
-      → Follows h wasm platform answers Fits Gives limit (λ depth. suc (labels depth))
-          (run_body this.context (local_types this.f) on_true) yes
-      → Follows h wasm platform answers Fits Gives limit (λ depth. suc (labels depth))
-          (run_body this.context (local_types this.f) on_false) no
+      → ((rest : Code) (fuel : ℕ) (before : Now) (locals : Locals) (s : State) (vs : Stack) (b : Bool)
+          → Fits before.memory locals s
+          → Heard platform before s
+          → fuel ≤ limit
+          → ((vs : Stack) → Leads h wasm s vs test' s (i64_of (bit b) ∷ vs))
+          → Then labels before
+              (cond b (run_body this.context (local_types this.f) on_true locals)
+                (run_body this.context (local_types this.f) on_false locals))
+              vs rest (run h wasm fuel s vs (code then rest)))
       → Follows h wasm platform answers Fits Gives limit labels
           (λ locals. run_statement this.context (local_types this.f) (Statement.cond condition on_true on_false) locals)
-          (test' then W.eqz W.i64 ⨾ W.if W.plain no yes ⨾ done)
+          code
   unfolding read_word
-  cond_ok {labels} condition on_true on_false {test} {test'} {yes} {no} is_test is_code yes_ok no_ok
+  cond_by {labels} condition on_true on_false {test} {test'} {code} is_test is_code picks
         rest fuel before locals s vs st heard within =
       by_read (bind (Mir.read this.context locals condition) as_bool) refl
     where
@@ -245,8 +285,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
 
       by_read : (o : Option Bool)
           → bind (Mir.read this.context locals condition) as_bool ≡ o
-          → Then labels before (or_fault o >>= next) vs rest
-              (run h wasm fuel s vs ((test' then W.eqz W.i64 ⨾ W.if W.plain no yes ⨾ done) then rest))
+          → Then labels before (or_fault o >>= next) vs rest (run h wasm fuel s vs (code then rest))
       by_read none _ = may_fault {after = before} (faults-bind next (faults (root-node _)))
       by_read (some b) found =
           let (it, is_read, as_b) = bind_found (Mir.read this.context locals condition) as_bool found in
@@ -264,10 +303,27 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           let pushes =
             from_some {P = PushesIn h wasm (the_frame this) this.fits rights helps promoted test.low}
               (word_code (code_frame_in promoted (the_frame this)) test.low) is_code
-              (words_run_in h wasm (the_frame this) this.fits rights helps promoted test.low) in
-          let leads : Leads h wasm s vs test' s (i64_of (bit b) ∷ vs) =
-            rw (← value_is) (pushes st.bytes st.well_formed.has_bytes s (view_in promoted st.shows)
+              (words_run_in h wasm (the_frame this) this.fits rights helps promoted test.low
+                (word_framed this.context this.plan this.places condition test.low word_found)) in
+          let leads : (vs : Stack) → Leads h wasm s vs test' s (i64_of (bit b) ∷ vs) =
+            λ vs. rw (← value_is) (pushes st.bytes st.well_formed.has_bytes s (view_in promoted st.shows)
               (held_kept_in promoted refl refl (held_in promoted st.shows)) (small_in promoted st.shows)
               is_word.can_compute vs) in
           prefixed h wasm platform answers Fits Gives limit (returns h wasm platform answers Fits Gives limit b)
-            (decides rest fuel b st heard within leads yes_ok no_ok)
+            (picks rest fuel before locals s vs b st heard within leads)
+
+  pub cond_ok : {labels : ℕ → ℕ} (condition : Operand) (on_true on_false : Body) {test : Number}
+      {test' yes no : Code}
+      → read this.context this.plan this.places condition ≡ some test
+      → word_code (code_frame_in promoted (the_frame this)) test.low ≡ some test'
+      → Follows h wasm platform answers Fits Gives limit (λ depth. suc (labels depth))
+          (run_body this.context (local_types this.f) on_true) yes
+      → Follows h wasm platform answers Fits Gives limit (λ depth. suc (labels depth))
+          (run_body this.context (local_types this.f) on_false) no
+      → Follows h wasm platform answers Fits Gives limit labels
+          (λ locals. run_statement this.context (local_types this.f) (Statement.cond condition on_true on_false) locals)
+          (test' then W.eqz W.i64 ⨾ W.if W.plain no yes ⨾ done)
+  cond_ok {labels} condition on_true on_false is_test is_code yes_ok no_ok =
+      cond_by {labels = labels} condition on_true on_false is_test is_code
+        λ rest fuel before locals s vs b st heard within leads.
+          decides {labels = labels} rest fuel b st heard within (leads vs) yes_ok no_ok

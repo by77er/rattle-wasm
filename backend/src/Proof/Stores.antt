@@ -7,55 +7,47 @@ from RattleLanguage.Target use Target
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.x64_refinement.specs.Convention use type_of
 from Rattle.x64_refinement.specs.Lemmas.Values use own_layout
-from RattleDenotation.Context use Action, concrete, has_type, performs, type_layout, with_layout
-from RattleDenotation.Denotation use Flow, normally, or_fault, run_action
+from RattleDenotation.Context use Action, concrete, has_type, type_layout
 use RattleDenotation.Expressions as Meaning
-from RattleDenotation.Expressions use Locals, holds_of, needed_align, store_action
-from RattleDenotation.Operations use Call, Op, on_memory
+from RattleDenotation.Expressions use Locals, needed_align
 from RattleFunction.Proofs.Blocks use by_test
 from RattleFunction.Proofs.Frame use stays_encoded
 from RattleIeee.Bits use nan_bits
 from RattleLanguage.Bytes use Bytes
 from RattleLanguage.Floats use forget_nan, is_pattern
 from RattleLanguage.Layout use Layout, layout_of
-from RattleLanguage.MemoryOp use store
 from RattleLanguage.Operators use constant_value
 from RattleLanguage.Options use bind, only_if, repeat
 from RattleLanguage.Proofs.Options use bind_found, only_if_found
-use RattleLanguage.Syntax as Mir
 from RattleLanguage.Syntax use Operand, Place, Ty, constant, copy
 from RattleLanguage.Types use Concrete, maybe_uninit_of, scalar
-from RattleLanguage.Value use Pointer, Value, any_bytes, has_nan, uninit, unit
+from RattleLanguage.Value use Pointer, Value, any_bytes, has_nan, uninit
 from RattleMemory.Memory use Memory
 from RattleMini.Objects use Object, size
 from RattleMini.Operands use local, place, read, write
-from RattleMini.Simple use simple, sized_place
 from RattleMini.Words use Command
-from WasmBackend.Proof.Accesses use HasStored, after_storing, mirs_are_apart, stored_rights
-from WasmBackend.Proof.Assigning use Poised, home_is, scene_in, view_of
+from WasmBackend.Proof.Accesses use HasStored, mirs_are_apart
+from WasmBackend.Proof.Assigning use Poised, home_is, scene_in
 from Rattle.assembler.specs.Machine use wrap
 from WasmBackend.Proof.Homes use IsScratch, home_address, home_facts, value_is_of
-from WasmBackend.Proof.Moves use Computation, along, chose, if_found, no_action, regrouped
+from WasmBackend.Proof.Moves use Computation, along, chose
 from RattleMiniProof.Invariant use Heap
 from RattleFunction.Agreement use IsWellFormed
 from WasmBackend.Proof.Frame use Activation, Described, IsFrame, PublicIn, Scope, encoding_in
 from WasmBackend.Proof.Moves use At
-from WasmBackend.Proof.Assigning use IsOwed, SameRights
+from WasmBackend.Proof.Assigning use IsOwed
 from RattleMiniProof.Machine.Scene use after_in
 from RattleMiniProof.Objects.Building use copy_copies, move_found
 from RattleMiniProof.Objects.Claims use Changes, SameOutside
-from RattleMiniProof.Objects.Layouts use size_found
 from RattleMiniProof.Objects.Typing use is_of_encoded, size_of_value, stands_for
-from WasmBackend.Proof.Located use by_option, located, on_x86, still_points
+from WasmBackend.Proof.Located use on_x86, still_points
 from WasmBackend.Proof.Reading use local_found, write_writes
-from WasmBackend.Proof.Claims use IsSimple
-from WasmBackend.Proof.Steps use as_action, layout_found, view_later
-from RattleTrees.Node use choose, ω, ◌⊕◌
+from WasmBackend.Proof.Steps use view_later
+from RattleTrees.Node use choose, ω
 from RattleTrees.Proofs.Tree use node-bind, pure-bind
-from RattleTrees.Tree use Tree, node, pure, ◌>>=◌
+from RattleTrees.Tree use node, pure, ◌>>=◌
 from native.Bool use eqb
 from std.Bool use Bool, cond, false, true
-from std.List use List
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -257,68 +249,3 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap}
             λ is_nan. absurd (cc only (sym plain ∙ is_nan)) in
         is_owed encoded memory stored done.changes
           λ i inside. stays_encoded (Described this) stored.grows.1 _ _ (stands i inside))
-
-pub stores :
-    (tg : Target) (this : Activation) (scope : Scope this) (to : Place) (a : Operand)
-    → IsSimple tg this scope (Mir.store to a)
-unfolding simple
-stores tg this scope name a command found goal locals h bytes rest now next =
-    let (it, is_sized, writes) =
-      bind_found (sized_place this.context this.plan this.places name) _ found in
-    let (to, is_place, more) =
-      bind_found (place this.context this.plan this.places name) _ is_sized in
-    let (room, has_room, same) = bind_found (size this.context.declarations to.type) _ more in
-    let (layout, has_layout, is_room) =
-      size_found this.context.declarations to.type room has_room in
-    let has_size = has_room ∙ ap some (sym is_room) in
-    let source = Meaning.read this.context locals a in
-    let ending : Value → Tree (Op ⊕ Call) Flow = λ _. pure (normally locals) in
-    let then = λ (nans : ℕ). run_action (store_action this.context locals name a nans) >>= ending in
-    let afterwards = λ (it : Value). ending it >>= rest in
-    let storing = λ (pointer : Pointer) (layout : Layout) (bytes : Bytes).
-      performs (on_memory (store pointer layout.size (needed_align name layout.align) bytes))
-        λ _. some unit in
-    let encoding = λ (nans : ℕ) (pointer : Pointer) (layout : Layout).
-      bind (bind source (layout.encode nans)) (storing pointer layout) in
-    let action = λ (nans : ℕ) (pointer : Pointer) (ty : Concrete).
-      with_layout this.context ty (encoding nans pointer) in
-    regrouped tg _ then rest (elim (located (view_of now) name to is_place) [
-      | inl faults ↦
-          picks_nans now tg (holds_of source has_nan) 0 (λ nans. then nans >>= rest)
-            (regrouped tg _ ending rest
-              (as_action now tg afterwards (faults (action _)) (no_action tg afterwards)))
-      | inr (pointer, finds, _, is_public) ↦
-          let laid = λ (nans : ℕ).
-            finds (action nans)
-            ∙ layout_found this.context to.type layout (encoding nans pointer) has_layout in
-          by_option source
-            (λ missing.
-              picks_nans now tg (holds_of source has_nan) 0 (λ nans. then nans >>= rest)
-                (regrouped tg _ ending rest (
-                  as_action now tg afterwards
-                    (laid _
-                      ∙ ap
-                          (λ it.
-                            bind (bind it (layout.encode (cond (holds_of source has_nan) 0 0)))
-                              (storing pointer layout))
-                          missing)
-                    (no_action tg afterwards))))
-            λ value is_value.
-              let (nans, does) =
-                stores_operand now name to is_place command pointer finds is_public layout
-                  has_layout has_size value a (rw (some-injective to it same) writes) is_value in
-              let chosen = cond (holds_of source has_nan) nans 0 in
-              picks_nans now tg (holds_of source has_nan) nans (λ nans. then nans >>= rest)
-                (regrouped tg _ ending rest (
-                  as_action now tg afterwards (laid chosen) (
-                    if_found tg afterwards (bind source (layout.encode chosen))
-                      (storing pointer layout)
-                      λ encoded encodes. along tg (node-bind _ afterwards) (
-                        after_storing h bytes now.frame now.well_formed pointer is_public
-                          layout.size _ tg encoded (λ _. or_fault (some unit) >>= afterwards)
-                          λ memory stored.
-                            along tg (pure-bind unit afterwards ∙ pure-bind (normally locals) rest) (
-                              next locals _ (stored_rights h bytes now.frame now.well_formed pointer
-                                  is_public layout.size _ stored h.touched)
-                                (does encoded memory (rw is_value at encodes) stored))))))
-    ])

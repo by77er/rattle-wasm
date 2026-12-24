@@ -45,7 +45,7 @@ shell that Playwright downloads, never a user's own browser.
 | `./check.sh LIBRARY [FILE]` | Checks `model`, `compiler`, `processor` or `backend` with AnTT. `LIMIT` is the time limit in seconds (100 by default; the backend needs more when the cache is cold). |
 | `./check-cold.sh` | Checks `model`, `compiler` and `processor` without the cache. |
 | `tools/reference.sh NAME FILE < INPUT` | Builds a one-file program with Rattle's own x86-64 backend, and runs it and Rattle's MIR interpreter on `INPUT`. |
-| `tools/wasm.sh NAME FILE` | Compiles the program to `out/wasm/NAME/NAME.wasm`. A build takes one to two minutes and needs up to 4 GiB a job (`JOBS`, `JOB_MEMORY`). It also checks the build's `AreIndices` by computing. |
+| `tools/wasm.sh NAME FILE` | Compiles the program to `out/wasm/NAME/NAME.wasm`. A build takes about half a minute and 1 GB (`JOBS` and `JOB_MEMORY` set the threads and the limit). It also checks the build's `AreIndices` by computing. |
 | `OPTIMIZE=1 tools/wasm.sh …` | Runs Rattle's MIR optimizer over the whole program first. |
 | `tools/compare.sh NAME` | Runs the module in Node, Wasmtime, `workerd` and Chrome (`RUNTIMES` picks), and checks that the output and the ending are those of the x86-64 executable. |
 | `tools/plant-*.sh` | Plants errors in the backend, one at a time, and checks that the proof refuses each. |
@@ -167,7 +167,8 @@ were all that the host saw of a name. A program that can't be written in plain R
 Rust-dialect form in `tests/wasm/legacy`; none needs to.
 
 Errors planted in the backend's code are refused by the proof: of 46 in the word, byte-loop, statement,
-call, storage and link code, the statement-level proofs refuse 45, and the full check the last. So are
+call, storage and link code of v0.1.0, the statement-level proofs refused 45, and the full check the last.
+(Much of the code for frames and calls is new since; its errors haven't all been planted again.) So are
 errors planted in each clause of the host's contract. Of 24 errors planted in the model, random programs
 catch 20 and the official test suite the other four.
 
@@ -175,26 +176,25 @@ catch 20 and the official test suite the other four.
 
 From `bench/RESULTS.md`: six compute-bound programs in plain Rattle, whose helpers Rattle's verifier
 proves never to panic and whose arithmetic it proves free of overflow, so it compiles to bare instructions.
-Each is built by `tools/verified.sh` from the MIR that the verdict verified, with `OPTIMIZE=1`, and timed
-against the same program in Rust release (`opt-level=3`, LTO, Binaryen's `wasm-opt -O3`). Wall time,
-median of 5, in seconds:
+Each is built from the MIR that the verdict verified, with `OPTIMIZE=1`, and timed against the same program
+in Rust release (`opt-level=3`, LTO, Binaryen's `wasm-opt -O3`). Wall time of the whole process at
+v0.1.5, the best of 7 runs that took turns, in seconds:
 
-| | Rust release, Wasmtime | **ours, Wasmtime** | ours / Rust | Rust checked, Wasmtime | Rust release, Node | **ours, Node** |
+| | Rust release, Wasmtime | **ours, Wasmtime** | ours / Rust | Rust release, Node | **ours, Node** | ours / Rust |
 |---|---|---|---|---|---|---|
-| collatz | 0.691 | **1.004** | 1.5× | 1.167 | 1.260 | **4.048** |
-| fib | 0.611 | **0.909** | 1.5× | 1.030 | 0.442 | **1.044** |
-| sieve | 0.436 | **1.383** | 3.2× | 0.465 | 0.959 | **2.378** |
-| sort | 0.605 | **1.329** | 2.2× | 0.617 | 0.642 | **1.724** |
-| mandel | 0.521 | **0.659** | 1.3× | 0.517 | 0.714 | **1.155** |
-| trees | 0.474 | **1.358** | 2.9× | 0.488 | 0.481 | **1.720** |
+| collatz | 0.699 | **0.793** | 1.13× | 1.285 | **1.077** | 0.84× |
+| fib | 0.578 | **0.602** | 1.04× | 0.352 | **0.663** | 1.88× |
+| sieve | 0.440 | **0.584** | 1.33× | 1.037 | **0.606** | 0.58× |
+| sort | 0.599 | **0.725** | 1.21× | 0.637 | **0.916** | 1.44× |
+| mandel | 0.510 | **0.577** | 1.13× | 0.696 | **0.995** | 1.43× |
+| trees | 0.455 | **0.508** | 1.12× | 0.468 | **0.560** | 1.20× |
 
-- In Wasmtime, ours is 1.3 to 3.2 times Rust release; in Node, 1.6 to 3.6 times. Rust with overflow
-  checks is shown for context only.
+- Ours takes 1.0 to 1.3 times as long as Rust release in Wasmtime, and 0.6 to 1.9 times in Node. The PC
+  was in use, so differences of a few percent are noise.
 - What is proved is that they don't panic or overflow, and that the module keeps the claim that Rattle
   verified; that the output is right is checked by running them in x86-64, Node, Wasmtime, workerd and
   Chrome, not proved.
-- The numbers for the retired Rust-dialect versions, which check every operator at run time, are in
-  `bench/RESULTS.md` under "Legacy".
+- `bench/RESULTS.md` says where the rest of the gap is, and has the earlier versions' numbers.
 
 ## Versioning
 

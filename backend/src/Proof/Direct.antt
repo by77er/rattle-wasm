@@ -7,7 +7,7 @@
 -- with the six words on the stack as its parameters. Calls through a pointer, a table or a method
 -- stay a stated assumption (`Calling`'s other cases).
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
 from RattleDenotation.Context use Context
 from RattleDenotation.Expressions use Locals, read_callee, read_known
 from RattleLanguage.Options use traverse
@@ -21,22 +21,23 @@ from RattleMini.Operands use callee_code
 from RattleMini.Words use Word, address_of
 use RattleMachine.History
 from RattleDenotation.Operations use Invocation
-from Wasm.Interpreter use Host, Outcome, after_call, perform, run
-from Wasm.Step use Stack, State, entered, split
+from Wasm.Interpreter use Host, after_call, perform, run
+from Wasm.Step use Stack, State, split
 use Wasm.Syntax as W
-from Wasm.Syntax use Code, Module, function_in, own, ◌then◌, ◌⨾◌
+from Wasm.Syntax use Code, Module, function_in, own, ◌then◌
 from WasmBackend.Bodies use call_target, first_own
 from WasmBackend.Proof.CallSite use append_nil, reverse_reverse_aux, split_pushed
 from WasmBackend.Proof.Calls use Calling, CallsBy, Through, enters, short
 from std.Bool use Bool, false, true
-from WasmBackend.Proof.Frame use Activation, Scope, Stands, the_frame
-from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers
-from WasmBackend.Proof.Runs use after_it, begins
+from WasmBackend.Proof.Frame use Activation, Scope, StandsP, the_frame
+from WasmBackend.Words use Promoted
+from WasmBackend.Proof.Reaches use Platform, Answers
+from WasmBackend.Proof.Runs use begins
 from WasmBackend.Proof.WordCode use Helps, code_frame
 from WasmBackend.Words use one
 from native.List use length
-from std.List use List, [], reverse, reverse_aux, ◌++◌, ◌∷◌
-from std.Option use Option, none, some, some-injective
+from std.List use List, [], reverse, reverse_aux, ◌∷◌
+from std.Option use none, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- A callee named with known generic arguments reads no local.
@@ -63,12 +64,12 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
   cf = code_frame (the_frame this)
 
   -- What the link step gives: at the place of each callee's item, a function that takes six words,
-  -- gives one, and is the code for that callee.
+  -- gives two, and is the code for that callee.
   abbrev pub Linked : Type 0
   Linked =
       (callee : Callee) (index : ℕ) → cf.places (function_item callee) ≡ some index
       → (f : W.Function) × (function_in wasm (first_own + index) ≡ some (own f))
-        × (length f.type.parameters ≡ 6) × (length f.type.results ≡ 1)
+        × (length f.type.parameters ≡ 6) × (length f.type.results ≡ 2)
         × ((values : List Value) (result' : Concrete)
             → IsFor (first_own + index) f (Invocation.call callee values result'))
 
@@ -84,7 +85,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
 
   pub by_fuel : (s : State) (memory : Memory) (i : Invocation) (x : ℕ) (f : W.Function)
       → function_in wasm x ≡ some (own f)
-      → length f.type.parameters ≡ 6 → length f.type.results ≡ 1
+      → length f.type.parameters ≡ 6 → length f.type.results ≡ 2
       → IsFor x f i
       → (params : Stack) → length params ≡ 6 → (vs : Stack) (rest : Code) (fuel : ℕ)
       → Through h wasm answers IsFor memory s i params vs rest fuel
@@ -98,8 +99,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
         (enters {g = g} {g' = suc g} x f is_for (omega only) (omega only))
 
   pub direct : Linked
-      → {scope : Scope this} {memory : Memory} {locals : Locals} {s : State}
-        (st : Stands this scope touched t memory locals s) (id : ℕ) (arguments : List GenericArg)
+      → {promoted : List Promoted} {scope : Scope this} {memory : Memory} {locals : Locals} {s : State}
+        (st : StandsP this promoted scope touched t memory locals s) (id : ℕ) (arguments : List GenericArg)
         (word : Word)
       → callee_code this.context this.plan this.places (function id arguments) ≡ some word
       → CallsBy h wasm platform answers this touched t helps Gives limit stack_limit result IsFor st
@@ -133,16 +134,16 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
   is_direct _ = false
 
   -- What is still assumed: the calls that are not direct.
-  abbrev pub Others : Type 0
-  Others =
+  abbrev pub Others : List Promoted → Type 0
+  Others promoted =
       (scope : Scope this) (memory : Memory) (locals : Locals) (s : State)
-      (st : Stands this scope touched t memory locals s) (name : FunctionRef) (word : Word)
+      (st : StandsP this promoted scope touched t memory locals s) (name : FunctionRef) (word : Word)
       → callee_code this.context this.plan this.places name ≡ some word
       → is_direct name ≡ false
       → CallsBy h wasm platform answers this touched t helps Gives limit stack_limit result IsFor st name word
 
-  pub calling_by : Linked → Others
-      → Calling h wasm platform answers this touched t helps Gives limit stack_limit result IsFor
+  pub calling_by : {promoted : List Promoted} → Linked → Others promoted
+      → Calling h wasm platform answers this touched t helps Gives limit stack_limit result IsFor promoted
   calling_by linked _ scope memory locals s st (function id arguments) word is_word =
       direct linked st id arguments word is_word
   calling_by _ others scope memory locals s st (method a b c d) word is_word =

@@ -27,8 +27,13 @@ from WasmBackend.Proof.Exposed use ExposedAreReal
 from WasmBackend.Proof.Areas use Ready, ready_private
 from WasmBackend.Proof.Frame use
     Activation, Described, HasValue, IsFrame, IsLaidOut, Scope, encoding_in, frame_pointer, rights_in
-from native.Bool use eqb
-from std.Bool use cond, false, true
+from WasmBackend.Proof.WordCode use outside
+from WasmBackend.Words use Promoted, inside_frame
+from Rattle.assembler.specs.Machine use byte_count
+from RattleFunction.Proofs.Blocks use by_test
+from native.Bool use eqb, leb, leb-eq-true_iff, ltb
+from std.Bool use cond, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use some, some-injective
 from std.Path use ap, sym, ◌∙◌, ◌≡◌
@@ -153,18 +158,36 @@ mod _ (this : Activation) where
               λ i inside. same _ omega (omega only (inside, sized));
       }
 
-mod _ {this : Activation} {scope : Scope this} {memory : Memory}
-    {bytes : ℕ → ℕ} (frame : IsLaidOut this scope memory bytes) where
+-- A byte of a promoted home is the frame's own or scratch.
+pub home_is_ours : (this : Activation) (scope : Scope this) (promoted : List Promoted)
+    → inside_frame this.plan.homes_end promoted ≡ true
+    → (x : ℕ) → outside promoted (frame_pointer this) x ≡ false → IsOwn this x ⊎ IsScratch this scope x
+unfolding inside_frame
+home_is_ours _ _ [] _ _ never = absurd (cc only never)
+home_is_ours this scope (p ∷ rest) ok x home =
+    by_test (ltb (x + p.depth) (frame_pointer this) || leb (frame_pointer this + byte_count p.width) (x + p.depth))
+      (λ away. home_is_ours this scope rest (grind_qf only ok) x (grind_qf only (home, away)))
+      λ inside.
+        let order = is_ordered this in
+        let deep : 8 + byte_count p.width ≤ p.depth = (leb-eq-true_iff _ _).0 (grind_qf only ok) in
+        let in_homes : p.depth ≤ this.plan.homes_end = (leb-eq-true_iff _ _).0 (grind_qf only ok) in
+        let ge : frame_pointer this ≤ x + p.depth = grind_qf only inside in
+        let lt : x + p.depth < frame_pointer this + byte_count p.width = grind_qf only inside in
+        omega only (deep, in_homes, ge, lt, order.has_frame, order.has_plan, order.has_return)
+
+mod _ (this : Activation) (scope : Scope this) {memory : Memory} {bytes : ℕ → ℕ}
+    (frame : InFrame this.start (Described this) scope.blocks memory bytes) where
   mod _ {some_bytes : ℕ → ℕ} (well_formed : IsWellFormed this.setting memory some_bytes) where
-    pub is_unreachable : (address : ℕ)
+    -- MIR can't reach a byte that is the frame's.
+    pub is_out_of_reach : (address : ℕ)
         → IsOwn this address ⊎ IsScratch this scope address
         → is_private this.setting memory address ≡ true
-    is_unreachable address is_ours =
+    is_out_of_reach address is_ours =
         let order = is_ordered this in
         let inside : (this.setting.stack.start ≤ address) × (address < arguments_top this) =
           omega only (is_ours, order.has_reserve, order.has_frame, order.has_return, order.has_plan,
             scope.has_top) in
-        is_spill frame.in_frame well_formed address inside.1
+        is_spill frame well_formed address inside.1
           (grind_qf only (inside, order.is_inside))
           λ id part is_block has.
             let within : (part.addresses.start ≤ address) × (address < end_of part.addresses) =
@@ -173,27 +196,41 @@ mod _ {this : Activation} {scope : Scope this} {memory : Memory}
               (within, scope.has_blocks id part is_block, is_ours, order.has_plan, scope.has_top)
 
     -- Only bytes below the caller's that MIR can't reach have changed.
+    pub in_frame_changed : (new : ℕ → ℕ)
+        → ((address : ℕ)
+            → (new address ≡ bytes address) ⊎ (IsOwn this address ⊎ IsScratch this scope address))
+        → InFrame this.start (Described this) scope.blocks memory new
+    in_frame_changed new changes =
+        let order = is_ordered this in
+        record {
+          agree = λ id block address found has. elim (changes address) [
+            | inl same ↦ rw same (frame.agree id block address found has)
+            | inr is_ours ↦ absurd (
+                grind_qf only (is_out_of_reach address is_ours,
+                  any_at (has_byte address) memory id block found has))
+          ];
+          grows = frame.grows;
+          blocks = frame.blocks;
+          are_new = frame.are_new;
+          keeps_callers = λ address above is_callers. elim (changes address) [
+            | inl same ↦ same ∙ frame.keeps_callers address above is_callers
+            | inr is_ours ↦ absurd (omega only (is_ours, above, order.has_return, order.has_plan))
+          ];
+        }
+
+mod _ {this : Activation} {scope : Scope this} {memory : Memory}
+    {bytes : ℕ → ℕ} (frame : IsLaidOut this scope memory bytes) where
+  mod _ {some_bytes : ℕ → ℕ} (well_formed : IsWellFormed this.setting memory some_bytes) where
+    pub is_unreachable : (address : ℕ)
+        → IsOwn this address ⊎ IsScratch this scope address
+        → is_private this.setting memory address ≡ true
+    is_unreachable = is_out_of_reach this scope frame.in_frame well_formed
+
     pub in_frame_after : (new : ℕ → ℕ)
         → ((address : ℕ)
             → (new address ≡ bytes address) ⊎ (IsOwn this address ⊎ IsScratch this scope address))
         → InFrame this.start (Described this) scope.blocks memory new
-    in_frame_after new changes =
-        let order = is_ordered this in
-        record {
-          agree = λ id block address found has. elim (changes address) [
-            | inl same ↦ rw same (frame.in_frame.agree id block address found has)
-            | inr is_ours ↦ absurd (
-                grind_qf only (is_unreachable address is_ours,
-                  any_at (has_byte address) memory id block found has))
-          ];
-          grows = frame.in_frame.grows;
-          blocks = frame.in_frame.blocks;
-          are_new = frame.in_frame.are_new;
-          keeps_callers = λ address above is_callers. elim (changes address) [
-            | inl same ↦ same ∙ frame.in_frame.keeps_callers address above is_callers
-            | inr is_ours ↦ absurd (omega only (is_ours, above, order.has_return, order.has_plan))
-          ];
-        }
+    in_frame_after = in_frame_changed this scope frame.in_frame well_formed
 
     mod _ (h : Heap) (same_memory : h.memory ≡ memory) (start count : ℕ) where
       -- In the frame, and not in a block.

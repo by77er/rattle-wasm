@@ -46,7 +46,7 @@ from std.List use List
 from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
-from WasmBackend.Proof.Claims use Evaluates, IsSimple, by_computing
+from WasmBackend.Proof.Claims use Evaluates, IsSimple, assign_placed, by_computing
 from WasmBackend.Proof.Scalars use
     evaluates_align_of, evaluates_black_box, evaluates_choose_bits, evaluates_const_value,
     evaluates_operand, evaluates_prefetch, evaluates_select, evaluates_size_of, evaluates_spin_loop,
@@ -56,20 +56,25 @@ from WasmBackend.Proof.Aggregates use
 from WasmBackend.Proof.Tables use
     evaluates_align_from, evaluates_function_pointer, evaluates_is_same, evaluates_size_from,
     evaluates_table_pointer
+from WasmBackend.Proof.Tables use
+    places_align_from, places_function_pointer, places_is_same, places_size_from, places_table_pointer
+from WasmBackend.Proof.Bulk use bulk_is_placed, simple_bulk
+from WasmBackend.Proof.Memory use places_variant_at, read_constant_is_placed
+use WasmBackend.Proof.Placing as Placing
+from WasmBackend.Proof.Placing use store_is_placed
+from WasmBackend.Proof.Statements use IsDonePlaced
+from WasmBackend.Bodies use is_access
 from WasmBackend.Proof.Provenance use evaluates_expose, evaluates_with_exposed
 from WasmBackend.Proof.Memory use
     evaluates_address_of, evaluates_load, evaluates_static_pointer, evaluates_variant_at,
     read_constant_is_simple, store_is_simple
 
 mod _ (target : Target) (this : Activation) (scope : Scope this) where
-  -- What is not proved yet: the rvalue that finds a thread local, and the vector and bulk
-  -- statements.
+  -- What is not proved here: the rvalue that finds a thread local, and the vector statements.
   pub record Apart : Type 1 where
     pub thread_local : (id : RattleLanguage.Syntax.StaticId)
         → Evaluates target this scope (Syn.thread_local_pointer id)
     pub vectors : (local : Local) (op : _) → IsSimple target this scope (Syn.Statement.vector local op)
-    pub bulk : (local : Local) (op : _) (operands : List Operand)
-        → IsSimple target this scope (Syn.bulk local op operands)
 
   evaluates_intrinsic : Apart → (name : Intrinsic) (operands : List Operand)
       → Evaluates target this scope (Syn.intrinsic name operands)
@@ -142,8 +147,40 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) where
               rest)
   simple_is_done _ (Syn.store to a) command found = store_is_simple target this scope to a command found
   simple_is_done apart (Syn.Statement.vector local op) command found = apart.vectors local op command found
-  simple_is_done apart (Syn.bulk local op operands) command found =
-      apart.bulk local op operands command found
+  simple_is_done _ (Syn.bulk local op operands) command found = simple_bulk target this scope local op operands command found
   simple_is_done _ (Syn.read_constant local witness trait index) command found =
       read_constant_is_simple target this scope local witness trait index command found
   simple_is_done _ _ command found = absurd (none-ne-some command found)
+
+  -- The statements that `Bodies.is_access` lists: their commands are placed, too (`Promoting.Placed`).
+  pub access_is_done : (statement : Statement) (command : Command)
+      → is_access statement ≡ true
+      → simple this.context this.plan this.places statement ≡ some command
+      → IsDonePlaced this.promoted target this scope
+          (λ locals. Den.run_statement this.context (local_types this.f) statement locals) command
+  access_is_done (Syn.assign local (Syn.load p)) command _ found =
+      assign_placed target this scope local (Syn.load p) command found (λ _. refl)
+        (Placing.evaluates_load target this scope p)
+  access_is_done (Syn.assign local (Syn.variant_at p)) command _ found =
+      assign_placed target this scope local (Syn.variant_at p) command found (λ _. refl)
+        (places_variant_at target this scope p)
+  access_is_done (Syn.assign local (Syn.size_from t)) command _ found =
+      assign_placed target this scope local (Syn.size_from t) command found (λ _. refl)
+        (places_size_from target this scope t)
+  access_is_done (Syn.assign local (Syn.align_from t)) command _ found =
+      assign_placed target this scope local (Syn.align_from t) command found (λ _. refl)
+        (places_align_from target this scope t)
+  access_is_done (Syn.assign local (Syn.is_same a b)) command _ found =
+      assign_placed target this scope local (Syn.is_same a b) command found (λ _. refl)
+        (places_is_same target this scope a b)
+  access_is_done (Syn.assign local (Syn.function_pointer n)) command _ found =
+      assign_placed target this scope local (Syn.function_pointer n) command found (λ _. refl)
+        (places_function_pointer target this scope n)
+  access_is_done (Syn.assign local (Syn.table_pointer t)) command _ found =
+      assign_placed target this scope local (Syn.table_pointer t) command found (λ _. refl)
+        (places_table_pointer target this scope t)
+  access_is_done (Syn.store to a) command _ found = store_is_placed target this scope to a command found
+  access_is_done (Syn.bulk local op operands) command _ found = bulk_is_placed target this scope local op operands command found
+  access_is_done (Syn.read_constant local witness trait index) command _ found =
+      read_constant_is_placed target this scope local witness trait index command found
+  access_is_done _ _ never _ = absurd (cc only never)

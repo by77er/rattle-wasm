@@ -160,9 +160,8 @@ pub record Layout : Type 0 where
   pub datums : List Item
   pub statics : List StaticId
 
--- Calls `main`, and exits with what it returns, as Rattle's runtime does. It is the module's last
--- function. `main`'s frame ends at the image, where a result that goes by address (one of no
--- bytes) would be.
+-- Calls `main`, and exits with what it returns, as Rattle's runtime does: a byte, in the first of its
+-- two words. It is the module's last function. `main`'s frame ends at the image.
 abbrev pub entry : W.Function
 entry = record {
   type = W.plain;
@@ -170,7 +169,8 @@ entry = record {
   body =
     number_code exit_number then number_code first_frame then number_code image
     then number_code 0 then number_code 0 then number_code 0
-    then number_code 0 then W.call first_own ⨾ number_code 0 then number_code 0 then number_code 0 then number_code 0
+    then number_code 0 then W.call first_own ⨾ W.drop ⨾ number_code 0 then number_code 0 then number_code 0
+    then number_code 0
     then number_code 0 then W.call (host_index calls_system) ⨾ W.drop ⨾ done
 }
 

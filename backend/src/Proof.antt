@@ -6,7 +6,7 @@ pub mod Arithmetic
 pub mod WordCode
 pub mod Commands
 pub mod Promoting
-pub mod Through
+pub mod Framed
 pub mod Alone
 pub mod Reaches
 pub mod Host
@@ -21,7 +21,7 @@ pub mod Assigning
 pub mod Reading
 pub mod Simple
 pub mod Statements
-pub mod Owing
+pub mod Selecting
 pub mod Placing
 pub mod Structure
 pub mod Tests
@@ -33,8 +33,12 @@ pub mod Helped
 pub mod Convention
 pub mod Answering
 pub mod Passing
-pub mod Returning
 pub mod Laying
+pub mod Halves
+pub mod Bare
+pub mod Returning
+pub mod Spills
+pub mod PutBack
 pub mod Spilling
 pub mod Returned
 pub mod HostCalls
@@ -42,6 +46,7 @@ pub mod Calls
 pub mod CallSite
 pub mod Entering
 pub mod Receiving
+pub mod Arriving
 pub mod Prologue
 pub mod Functions
 pub mod Direct

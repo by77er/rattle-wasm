@@ -37,7 +37,7 @@ from WasmBackend.Proof.Frame use
     Activation, Described, HasValue, IsFrame, Scope, Stands, StandsP, encoding_in, frame_pointer, rights_in, scene_of,
     the_frame
 from WasmBackend.Proof.Promoting use PushesIn, words_run_in
-from WasmBackend.Words use Promoted, access, home_access
+from WasmBackend.Words use Promoted, access, framed, home_access
 from WasmBackend.Proof.Commands use Pushes, words_run
 from WasmBackend.Proof.Homes use frame_is_readable, is_ordered
 from WasmBackend.Proof.Runs use Leads
@@ -282,6 +282,12 @@ mod _ (h : Host) (m : Module) (this : Activation) (helps : Helps h m) where
 
 -- ---- With promoted homes
 
+-- A passed word reads only the frame.
+pub passed_framed : (it : Passed) → framed (word_of it) ≡ true
+passed_framed (word_at _) = refl
+passed_framed (address_at _) = refl
+passed_framed (a_number _) = refl
+
 pub at_word : (promoted : List Promoted) (depth : ℕ) → access promoted (below depth) Bits64 ≡ home_access promoted depth Bits64
 unfolding home_access
 at_word [] _ = refl
@@ -290,7 +296,7 @@ at_word (_ ∷ _) _ = refl
 -- A passed word's code is a word's code, whatever the promoted homes.
 pub passed_word_is : (frame : Frame) (stack_limit : ℕ) (it : Passed) (c : Code)
     → passed_word frame stack_limit it ≡ some c → word_code frame (word_of it) ≡ some c
-unfolding word_code WasmBackend.Words.checks_in WasmBackend.Words.valid
+unfolding word_code
 passed_word_is frame _ (word_at depth) c found = rw (at_word frame.promoted depth) found
 passed_word_is frame _ (address_at depth) c found = by_list frame.promoted refl
   where
@@ -337,6 +343,6 @@ mod _ (h : Host) (m : Module) (this : Activation) (helps : Helps h m) where
         from_some {P = PushesIn h m (the_frame this) this.fits rights helps promoted (word_of it)}
           (word_code (code_frame_in promoted (the_frame this)) (word_of it))
           (passed_word_is _ stack_limit it c found)
-          (words_run_in h m (the_frame this) this.fits rights helps promoted (word_of it)) in
+          (words_run_in h m (the_frame this) this.fits rights helps promoted (word_of it) (passed_framed it)) in
       let computes = passed_computes st it inside in
       rw (← computes.1) (pushes st.bytes st.well_formed.has_bytes s' view held small computes.0 vs)

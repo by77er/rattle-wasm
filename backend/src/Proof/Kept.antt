@@ -190,7 +190,7 @@ pub goes_within : {h : Host} {m : Module} {fuel fuel' : ℕ} {o : Outcome} {s : 
 goes_within _ (inl ran_out) = inl ran_out
 goes_within less (inr (more, within, is)) = inr (more, omega only (less, within), is)
 
-performs : (h : Host) (m : Module) (fuel : ℕ) (s : State) (vs : Stack) (i : Instr)
+pub performs : (h : Host) (m : Module) (fuel : ℕ) (s : State) (vs : Stack) (i : Instr)
     → is_straight i ≡ true
     → perform h m (suc fuel) s vs i ≡ compute i s vs
 unfolding perform

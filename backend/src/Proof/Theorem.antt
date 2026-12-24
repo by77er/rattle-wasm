@@ -36,12 +36,11 @@ from WasmBackend.Proof.Linking use
     Listed, both_true, main_first, item_from, listing, one_tree, places_fit, segment_of, static_from
 from WasmBackend.Proof.Whole use Gives, Launch, Mir, ProgramEnds, program_ends, rest_here
 from WasmBackend.Proof.Functions use platform_of
-from Rattle.x64_refinement.specs.Convention use padded, type_size
-from RattleMini.Statements.Calls use is_word
+from Rattle.x64_refinement.specs.Convention use type_size
+from WasmBackend.Bodies use fits_two_words
 from native.List use get_elem?, length
 from std.Bool use false, true
 from std.List use List, [], ◌∷◌
-from std.Logic use inl, ◌⊎◌
 from std.Option use some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -72,8 +71,8 @@ mod _ (source : Source) (layout : Layout) (m : Module) (is_module : module_of so
   pub is_main : get_elem? layout.callees 0 ≡ some main
   is_main = first_is {source = source} layout.callees (main_first source layout m is_module)
 
-  pub result_ok : (is_word result ≡ true) ⊎ (padded (type_size source.declarations result) ≡ 0)
-  result_ok = inl refl
+  pub result_ok : fits_two_words (type_size source.declarations result) ≡ true
+  result_ok = refl
 
   -- ---- What the link step gives
 

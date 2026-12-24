@@ -57,7 +57,7 @@ from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers, fence_
 from WasmBackend.Proof.Reading use is_for_x86
 from WasmBackend.Proof.Returned use keeps_word, stored_has_bytes, stored_in, stored_same
 from WasmBackend.Proof.Runs use Leads, leads_straight, leads_then
-from WasmBackend.Proof.Statements use done_by
+from WasmBackend.Proof.Statements use done_by, done_when_placed
 from WasmBackend.Proof.WordCode use Helps, Shows, code_frame
 from native.List use get_elem?, set
 from std.Bool use Bool, false, true
@@ -135,7 +135,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           code)
         (sym empty)
         (done_by h wasm platform answers this scope touched t helps Gives limit [] valid_empty {labels = labels}
-          (fence_done target this scope to) compiled)
+          (done_when_placed {promoted = []} (λ _. tt) (fence_done target this scope to)) compiled)
 
   -- ---- Keeping a word that holds MIR's value: what `wait`, `wake` and `spawn` compile to
   --

@@ -9,7 +9,8 @@
 -- `is_plain`, `width_size`, `decodes_int` and `are_read` are copied from the bootstrap's
 -- `proof/src/Control/Atomics/Spelling.antt` and `proof/src/Control/Atomics.antt`.
 --
--- `atomic_done` is each atomic that `B.atomic` compiles; `Specials.atomics` turns it into `Assigns`.
+-- `atomic_done` is each atomic that `B.atomic` compiles. Its accesses at the pointer miss the promoted
+-- homes (`Promoting.Placed`), since MIR loads there, whichever atomic it is (`address_clear`).
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Operations use AtomicAnswer, AtomicOp, atomic, on_world
@@ -132,10 +133,21 @@ from native.List use get_elem?
 use RattleMini.Operands as Operands
 from RattleMiniProof.Control.Atomics.Spelling use Spells
 from WasmBackend.Proof.Accesses use has_loaded, is_hidden, mirs_are_low, mirs_are_readable
+from WasmBackend.Proof.Placing use mirs_clear
+from WasmBackend.Proof.Claims use set_placed
+from WasmBackend.Proof.Framed use operand_framed, word_framed
+from WasmBackend.Proof.Promoting use Placed
+from WasmBackend.Proof.Statements use IsDonePlaced, done_when_placed
+from WasmBackend.Proof.WordCode use Clear, PlacedWord, framed_placed
+from WasmBackend.Words use Promoted, framed
+from RattleMiniProof.Machine.Meaning use Frame as MeaningFrame
+from RattleLanguage.Value use is_signed
+from RattleMini.Objects use load_narrow
 from WasmBackend.Proof.Assigning use
-    IsDoneBy, IsOwed, Poised, SameRights, finishes, is_owed, object_of, same_rights, scene_at,
+    IsOwed, Poised, SameRights, finishes, is_owed, object_of, same_rights, scene_at,
     view_of
-from WasmBackend.Proof.Frame use Activation, Described, PublicIn, Scope, encoding_in, rights_in, the_frame
+from WasmBackend.Proof.Frame use
+    Activation, Described, PublicIn, Scope, encoding_in, frame_pointer, rights_in, the_frame
 from WasmBackend.Proof.Homes use home_facts
 from WasmBackend.Proof.Located use on_x86, pointer_is
 from WasmBackend.Proof.Moves use if_found, no_action, regrouped, unless_fault
@@ -645,6 +657,21 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap} {byt
               holds;
       }
 
+  -- What MIR loads at the pointer is clear of the promoted homes.
+  pub address_clear : (p : Operand) (address : Word) (pointer : Pointer) (size : ℕ) (old : Bytes)
+      → 0 < size
+      → read_word this.context this.plan this.places p ≡ some address
+      → Meaning.read this.context locals p ≡ some (ptr pointer)
+      → load_bytes h.memory pointer size size ≡ done old
+      → Clear this.promoted (frame_pointer this) (value_in (scene_at now) address) size
+  address_clear p address pointer size old is_positive is_word is_value loads x low high =
+      let (is_at, is_public, _) =
+        pointer_is (view_of now) p address (ptr pointer) is_word is_value pointer refl in
+      let has = has_loaded h bytes now.frame now.well_formed pointer is_public size size old loads in
+      let unwrapped : wrap pointer.address ≡ pointer.address = has.is_low is_positive in
+      mirs_clear (is_hidden now.frame.is_laid_out now.well_formed) has.are_mirs x
+        (omega only (low, is_at.has_value, unwrapped)) (omega only (high, is_at.has_value, unwrapped))
+
   -- The bytes MIR loads spell the word that the machine has there.
   pub record OldWord (layout : Layout) (old : Bytes) (v : Value) : Type 0 where
     pub word : ℕ
@@ -749,6 +776,37 @@ store_is : (own : IntTy) (w : Width) (address : Word) (it : Number)
     → store_integer own address it ≡ store w address it.low
 unfolding store_integer
 store_is _ _ _ _ is_width = rw is_width
+
+-- An integer's load and its store at an address that is clear of the promoted homes.
+mod _ (promoted : List Promoted) (frame : MeaningFrame) (bytes : ℕ → ℕ) (own : IntTy) (w : Width) (address : Word)
+    (is_width : width_for (width own / 8) ≡ some w) (is_framed : framed address ≡ true)
+    (clear : Clear promoted frame.pointer (value frame bytes address) (byte_count w)) where
+  pub loads_placed : (home : Home) (command : Command)
+      → set (object_of home) (load_integer own address) ≡ some command
+      → Placed promoted frame bytes command
+  unfolding load_integer
+  loads_placed home command sets =
+      let loaded : PlacedWord promoted frame bytes (Words.load w address) =
+        (framed_placed promoted frame bytes address is_framed, λ _. clear) in
+      let words : PlacedWord promoted frame bytes (load_integer own address).low
+            × PlacedWord promoted frame bytes (load_integer own address).high =
+        rw is_width (by_sign (is_signed own) w loaded) in
+      set_placed promoted frame bytes (object_of home) (load_integer own address) command sets refl words.0 words.1
+    where
+      by_sign : (has_sign : Bool) (v : Width) → PlacedWord promoted frame bytes (Words.load v address)
+          → PlacedWord promoted frame bytes (load_narrow has_sign v address).low
+            × PlacedWord promoted frame bytes (load_narrow has_sign v address).high
+      by_sign false _ loaded = (loaded, tt)
+      by_sign true Bits64 loaded = (loaded, (loaded, tt))
+      by_sign true Bits8 loaded = (loaded, (loaded, tt))
+      by_sign true Bits16 loaded = (loaded, (loaded, tt))
+      by_sign true Bits32 loaded = (loaded, (loaded, tt))
+
+  pub stores_placed : (number : Number) → PlacedWord promoted frame bytes number.low
+      → Placed promoted frame bytes (store_integer own address number)
+  stores_placed number placed =
+      subst⁻¹ (Placed promoted frame bytes) (store_is own w address number is_width)
+        (framed_placed promoted frame bytes address is_framed, placed, λ _. clear)
 
 -- What a command may do depends on MIR's blocks, which a store keeps.
 pub rights_path : (this : Activation) (h later : Heap)
@@ -930,18 +988,21 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap} {byt
       → set (object_of home) (load_integer own address) ≡ some first
       → Found now address own v
       → write this.context (local_types this.f) locals to v ≡ some changed
+      → Placed this.promoted (the_frame this) bytes first
       → ((after_first : Poised this scope changed h (after (the_frame this) first bytes))
           → SameRights this h later
-            × IsOwed this scope second changed later (after (the_frame this) first bytes))
+            × IsOwed this scope second changed later (after (the_frame this) first bytes)
+            × Placed this.promoted (the_frame this) (after (the_frame this) first bytes) second)
       → SameRights this h later × IsOwed this scope (first ⨾ second) changed later bytes
+        × Placed this.promoted (the_frame this) bytes (first ⨾ second)
   unfolding CanRun after
-  old_then to home own address first second v changed later is_home sets it written rest =
+  old_then to home own address first second v changed later is_home sets it written placed rest =
       let writes =
         sets_home now home (load_integer own address) first v it.n (home_facts this to home is_home)
           sets it.is_number (public_of v it.usable)
           (gives_of_denotes (scene_at now) _ v it.n it.is_number it.denotes) in
       let owed = is_owed now to home first v changed is_home written writes in
-      let (same, then) = rest (record { frame = owed.gives; well_formed = owed.well_formed }) in
+      let (same, then, placed_then) = rest (record { frame = owed.gives; well_formed = owed.well_formed }) in
       (same, record {
         can_run =
             (subst (λ r. CanRun (the_frame this) r bytes first) (sym (rights_path this h later same))
@@ -949,7 +1010,7 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap} {byt
               then.can_run);
         gives = then.gives;
         well_formed = then.well_formed;
-      })
+      }, (placed, placed_then))
 
 -- ## Adding and subtracting
 
@@ -1251,6 +1312,16 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap} {byt
 
 -- ## Each atomic
 
+-- An atomic's type has the size of its width, which is not 0.
+sized_positive : {context : Context} {ty : Ty} {own : IntTy} {layout : Layout} (plain : Plain context ty own layout)
+    → 0 < layout.size
+sized_positive plain = omega only (plain.facts.has_size, positive plain.w)
+
+at_width : {context : Context} {ty : Ty} {own : IntTy} {layout : Layout} (plain : Plain context ty own layout)
+    {promoted : List Promoted} {pointer start : ℕ}
+    → Clear promoted pointer start layout.size → Clear promoted pointer start (byte_count plain.w)
+at_width plain clear x low high = clear x low (omega only (high, plain.facts.has_size))
+
 mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t : ℕ) where
   abbrev cf : WasmBackend.Words.Frame
   cf = code_frame (the_frame this)
@@ -1268,6 +1339,7 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
   Then Goal h bytes command rest =
       (changed : Locals) (later : Heap) → SameRights this h later
       → IsOwed this scope command changed later bytes
+      → Placed this.promoted (the_frame this) bytes command
       → At target Goal later.memory (rest (Flow.normally changed))
 
   load_values : (to : Local) (order : Ordering) (ty : Ty) (p : Operand) (own : IntTy)
@@ -1302,13 +1374,18 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
                   (sets_home now home (load_integer own address) command v it.n
                     (home_facts this to home is_home) sets it.is_number (public_of v it.usable)
                     (gives_of_denotes (scene_at now) _ v it.n it.is_number it.denotes))
-                  λ changed owed. next changed h (same_rights this h) owed)
+                  λ changed owed. next changed h (same_rights this h) owed
+                    (loads_placed this.promoted (the_frame this) bytes own plain.w address plain.is_width
+                      (word_framed this.context this.plan this.places p address is_word)
+                      (at_width plain (address_clear now p address pointer layout.size alone.old (sized_positive plain)
+                        is_word are.0 alone.loads))
+                      home command sets))
   load_values to _ _ _ _ _ _ _ _ _ _ _ _ locals _ _ rest _ _ _ _ = no_action target (Next locals to rest)
 
   pub loads_done : (to : Local) (order : Ordering) (ty : Ty) (p : Operand) (command : Command)
       → B.atomic cf stack_limit this.context this.plan t (atomic_load order ty) [ p ] to
         ≡ some command
-      → IsDoneBy target this scope (Statement to (atomic_load order ty) [ p ]) command
+      → IsDonePlaced this.promoted target this scope (Statement to (atomic_load order ty) [ p ]) command
   unfolding WasmBackend.Bodies.atomic
   loads_done to order ty p command found Goal locals h bytes rest now next =
       let (own, is_own, more) = bind_found (bind (concrete this.context ty) as_integer) _ found in
@@ -1367,13 +1444,20 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
                           with_unit to listed_ty home changed owed.gives owed.well_formed listed
                             is_home kept;
                       well_formed = owed.well_formed;
-                    })))
+                    })
+                    (stores_placed this.promoted (the_frame this) bytes own plain.w address plain.is_width
+                      (word_framed this.context this.plan this.places p address is_word)
+                      (at_width plain (address_clear now p address pointer layout.size alone.old (sized_positive plain)
+                        is_word are.0 alone.loads))
+                      number
+                      (framed_placed this.promoted (the_frame this) bytes number.low
+                        (operand_framed this.context this.plan this.places n number is_number)))))
   store_values to _ _ _ _ _ _ _ _ _ _ _ locals _ _ rest _ _ _ _ = no_action target (Next locals to rest)
 
   pub stores_done : (to : Local) (order : Ordering) (ty : Ty) (p n : Operand) (command : Command)
       → B.atomic cf stack_limit this.context this.plan t (atomic_store order ty) [ p, n ] to
         ≡ some command
-      → IsDoneBy target this scope (Statement to (atomic_store order ty) [ p, n ]) command
+      → IsDonePlaced this.promoted target this scope (Statement to (atomic_store order ty) [ p, n ]) command
   unfolding WasmBackend.Bodies.atomic
   stores_done to order ty p n command found Goal locals h bytes rest now next =
       let (own, is_own, more) = bind_found (bind (concrete this.context ty) as_integer) _ found in
@@ -1432,27 +1516,41 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
                   let reads_n : Meaning.read this.context changed n ≡ some v =
                     subst (λ ls. Meaning.read this.context ls n ≡ some v) is_changed
                       (reads_updated this.context locals to old_v n apart_n ∙ are.1.0) in
-                  let (same, owed) =
+                  let address_framed = word_framed this.context this.plan this.places p address is_word in
+                  let (same, owed, placed) =
                     old_then now to home own address first (store_integer own address number) old_v
                       changed later is_home sets it written
+                      (loads_placed this.promoted (the_frame this) bytes own plain.w address plain.is_width address_framed
+                        (at_width plain (address_clear now p address pointer layout.size alone.old (sized_positive plain)
+                          is_word are.0 alone.loads))
+                        home first sets)
                       λ now1.
                         let given1 =
                           given now1 n number v is_number reads_n
                             (plain.encodes_small v encoded is_encoded) in
-                        stores_owed now1 ty own layout plain p address pointer number encoded m'
-                          is_word reads_p given1.can
-                          (spells_given now1 ty own layout plain number v encoded given1
-                            is_encoded)
-                          alone.writes in
+                        let did =
+                          stores_owed now1 ty own layout plain p address pointer number encoded m'
+                            is_word reads_p given1.can
+                            (spells_given now1 ty own layout plain number v encoded given1
+                              is_encoded)
+                            alone.writes in
+                        (did.0, did.1,
+                          stores_placed this.promoted (the_frame this) (after (the_frame this) first bytes) own plain.w
+                            address plain.is_width address_framed
+                            (at_width plain (address_clear now1 p address pointer layout.size alone.old
+                              (sized_positive plain) is_word reads_p alone.loads))
+                            number
+                            (framed_placed this.promoted (the_frame this) (after (the_frame this) first bytes) number.low
+                              (operand_framed this.context this.plan this.places n number is_number))) in
                   along target (ap rest (sym (some-injective _ _ same_flow)))
-                    (next changed later same owed)
+                    (next changed later same owed placed)
   swap_values to _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ locals _ _ rest _ _ _ _ =
       no_action target (Next locals to rest)
 
   pub swaps_done : (to : Local) (order : Ordering) (ty : Ty) (p n : Operand) (command : Command)
       → B.atomic cf stack_limit this.context this.plan t (swap order ty) [ p, n ] to
         ≡ some command
-      → IsDoneBy target this scope (Statement to (swap order ty) [ p, n ]) command
+      → IsDonePlaced this.promoted target this scope (Statement to (swap order ty) [ p, n ]) command
   unfolding WasmBackend.Bodies.atomic
   swaps_done to order ty p n command found Goal locals h bytes rest now next =
       let (apart, inner) = among_found to [ p, n ] _ found in
@@ -1544,10 +1642,15 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
                         (reads_updated this.context locals to old_v n apart_n ∙ are.1.0) in
                     let reads_to : Meaning.read this.context changed (Syn.copy to) ≡ some old_v =
                       subst (λ ls. ls to ≡ some old_v) is_changed grind_qf in
-                    let (same, owed) =
+                    let address_framed = word_framed this.context this.plan this.places p address is_word in
+                    let (same, owed, placed) =
                       old_then now to home own address first
                         (store_integer own address (Sum bop cur number)) old_v changed later is_home
                         sets it written
+                        (loads_placed this.promoted (the_frame this) bytes own plain.w address plain.is_width address_framed
+                          (at_width plain (address_clear now p address pointer layout.size alone.old (sized_positive plain)
+                            is_word are.0 alone.loads))
+                          home first sets)
                         λ now1.
                           let given1 = given now1 n number v is_number reads_n small_v in
                           let (denotes_cur, _) =
@@ -1568,17 +1671,28 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
                               (holds_of_represents this.context.declarations (on_x86 this)
                                 (Described this) h.memory (modulo it.n (2 ^ 64)) old_v
                                 (represents_number old_v it.n it.is_number it.usable it.small)) in
-                          stores_owed now1 ty own layout plain p address pointer (Sum bop cur number)
-                            (or_uninit (change_of this.context layout op v alone.old)) m' is_word
-                            reads_p
-                            (at_cur.can_compute, given1.can, fetch_applies op bop y fetches)
-                            (spells_change {this = this} {h = h} ty own layout plain op v old_v
-                              alone.old x y (apply bop x y) (fetch_totals op bop x y fetches y_low)
-                              x_low it.small decodes_old has_old given1.holds
-                              (change_of this.context layout op v alone.old) refl)
-                            alone.writes in
+                          let did =
+                            stores_owed now1 ty own layout plain p address pointer (Sum bop cur number)
+                              (or_uninit (change_of this.context layout op v alone.old)) m' is_word
+                              reads_p
+                              (at_cur.can_compute, given1.can, fetch_applies op bop y fetches)
+                              (spells_change {this = this} {h = h} ty own layout plain op v old_v
+                                alone.old x y (apply bop x y) (fetch_totals op bop x y fetches y_low)
+                                x_low it.small decodes_old has_old given1.holds
+                                (change_of this.context layout op v alone.old) refl)
+                              alone.writes in
+                          (did.0, did.1,
+                            stores_placed this.promoted (the_frame this) (after (the_frame this) first bytes) own plain.w
+                              address plain.is_width address_framed
+                              (at_width plain (address_clear now1 p address pointer layout.size alone.old
+                                (sized_positive plain) is_word reads_p alone.loads))
+                              (Sum bop cur number)
+                              (framed_placed this.promoted (the_frame this) (after (the_frame this) first bytes) cur.low
+                                  (operand_framed this.context this.plan this.places (Syn.copy to) cur is_cur),
+                                framed_placed this.promoted (the_frame this) (after (the_frame this) first bytes) number.low
+                                  (operand_framed this.context this.plan this.places n number is_number))) in
                     along target (ap rest (sym (some-injective _ _ same_flow)))
-                      (next changed later same owed)
+                      (next changed later same owed placed)
   fetch_values to _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ locals _ _ rest _ _ _ _ =
       no_action target (Next locals to rest)
 
@@ -1587,7 +1701,7 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
       → Fetches op bop
       → unless_among to [ p, n ]
           (B.fetch_with cf stack_limit this.context this.plan t bop ty p n to) ≡ some command
-      → IsDoneBy target this scope
+      → IsDonePlaced this.promoted target this scope
           (λ locals.
             run_action
               (Meaning.evaluate this.context locals (Syn.intrinsic (fetch op order ty) [ p, n ]))
@@ -1622,7 +1736,7 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
   pub adds_done : (to : Local) (order : Ordering) (ty : Ty) (p n : Operand) (command : Command)
       → B.atomic cf stack_limit this.context this.plan t (fetch (add wrapping) order ty) [ p, n ] to
         ≡ some command
-      → IsDoneBy target this scope (Statement to (fetch (add wrapping) order ty) [ p, n ]) command
+      → IsDonePlaced this.promoted target this scope (Statement to (fetch (add wrapping) order ty) [ p, n ]) command
   unfolding WasmBackend.Bodies.atomic
   adds_done to order ty p n command found =
       fetches_from to (add wrapping) Words.add order ty p n command tt found
@@ -1630,7 +1744,7 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
   pub subtracts_done : (to : Local) (order : Ordering) (ty : Ty) (p n : Operand) (command : Command)
       → B.atomic cf stack_limit this.context this.plan t (fetch (sub wrapping) order ty) [ p, n ] to
         ≡ some command
-      → IsDoneBy target this scope (Statement to (fetch (sub wrapping) order ty) [ p, n ]) command
+      → IsDonePlaced this.promoted target this scope (Statement to (fetch (sub wrapping) order ty) [ p, n ]) command
   unfolding WasmBackend.Bodies.atomic
   subtracts_done to order ty p n command found =
       fetches_from to (sub wrapping) Words.subtract order ty p n command tt found
@@ -1726,11 +1840,32 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
                           (reads_updated this.context locals to old_v n apart_n ∙ are.1.1.0) in
                       let reads_to : Meaning.read this.context changed (Syn.copy to) ≡ some old_v =
                         subst (λ ls. ls to ≡ some old_v) is_changed grind_qf in
-                      let (same, owed) =
+                      let address_framed = word_framed this.context this.plan this.places p address is_word in
+                      let (same, owed, placed) =
                         old_then now to home own address first
                           (Exchange cur wanted number own address) old_v changed later is_home
                           sets it written
+                          (loads_placed this.promoted (the_frame this) bytes own plain.w address plain.is_width
+                            address_framed
+                            (at_width plain (address_clear now p address pointer layout.size alone.old
+                              (sized_positive plain) is_word are.0 alone.loads))
+                            home first sets)
                           λ now1.
+                            let later_bytes = after (the_frame this) first bytes in
+                            let exchange_placed :
+                                Placed this.promoted (the_frame this) later_bytes (Exchange cur wanted number own address) =
+                              ((framed_placed this.promoted (the_frame this) later_bytes cur.low
+                                    (operand_framed this.context this.plan this.places (Syn.copy to) cur is_cur),
+                                  framed_placed this.promoted (the_frame this) later_bytes wanted.low
+                                    (operand_framed this.context this.plan this.places e wanted is_wanted)),
+                                stores_placed this.promoted (the_frame this) later_bytes own plain.w address plain.is_width
+                                  address_framed
+                                  (at_width plain (address_clear now1 p address pointer layout.size alone.old
+                                    (sized_positive plain) is_word reads_p alone.loads))
+                                  number
+                                  (framed_placed this.promoted (the_frame this) later_bytes number.low
+                                    (operand_framed this.context this.plan this.places n number is_number)),
+                                tt) in
                             let given_e =
                               given now1 e wanted e_val is_wanted reads_e
                                 (plain.encodes_small e_val e_bytes encodes_e) in
@@ -1817,7 +1952,8 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
                                   branch_taken now1 (Words.binary Words.is_equal cur.low wanted.low)
                                     (store_integer own address number) skip later can_test
                                     (λ at_zero. absurd (omega only (at_zero, one)))
-                                    same_rights_later store_owed))
+                                    same_rights_later store_owed,
+                                  exchange_placed))
                               (λ unequal.
                                 let kept =
                                   subst
@@ -1831,18 +1967,20 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
                                 let nothing : value_in (scene_at now1)
                                       (Words.binary Words.is_equal cur.low wanted.low) ≡ 0 =
                                   ap bit (sym compares ∙ unequal) in
-                                subst⁻¹
-                                  (λ m. SameRights this h (record { memory = m; touched = h.touched })
-                                    × IsOwed this scope (Exchange cur wanted number own address)
-                                        changed (record { memory = m; touched = h.touched })
-                                        (after (the_frame this) first bytes))
-                                  kept
-                                  (same_rights this h,
-                                    branch_skipped now1
-                                      (Words.binary Words.is_equal cur.low wanted.low)
-                                      (store_integer own address number) can_test nothing)) in
+                                let kept_all =
+                                  subst⁻¹
+                                    (λ m. SameRights this h (record { memory = m; touched = h.touched })
+                                      × IsOwed this scope (Exchange cur wanted number own address)
+                                          changed (record { memory = m; touched = h.touched })
+                                          (after (the_frame this) first bytes))
+                                    kept
+                                    (same_rights this h,
+                                      branch_skipped now1
+                                        (Words.binary Words.is_equal cur.low wanted.low)
+                                        (store_integer own address number) can_test nothing) in
+                                (kept_all.0, kept_all.1, exchange_placed)) in
                       along target (ap rest (sym (some-injective _ _ same_flow)))
-                        (next changed later same owed)
+                        (next changed later same owed placed)
   exchange_values _ to _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ locals _ _ rest _ _ _ _ =
       no_action target (Next locals to rest)
 
@@ -1850,7 +1988,7 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
       (p e n : Operand) (command : Command)
       → B.atomic cf stack_limit this.context this.plan t (compare_exchange order ty) [ p, e, n ] to
         ≡ some command
-      → IsDoneBy target this scope (Statement to (compare_exchange order ty) [ p, e, n ]) command
+      → IsDonePlaced this.promoted target this scope (Statement to (compare_exchange order ty) [ p, e, n ]) command
   unfolding WasmBackend.Bodies.atomic RattleMini.Operands.read
   exchanges_done target_is to order ty p e n command found Goal locals h bytes rest now next =
       let (apart, inner) = among_found to [ p, e, n ] _ found in
@@ -1883,7 +2021,7 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
   pub atomic_done : (target_is : target ≡ x86_64) (to : Local) (name : Intrinsic)
       (operands : List Operand) (command : Command)
       → B.atomic cf stack_limit this.context this.plan t name operands to ≡ some command
-      → IsDoneBy target this scope (Statement to name operands) command
+      → IsDonePlaced this.promoted target this scope (Statement to name operands) command
   unfolding WasmBackend.Bodies.atomic
   atomic_done _ to (atomic_load order ty) [ p ] command found =
       loads_done to order ty p command found
@@ -1898,6 +2036,6 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
   atomic_done _ to (fetch (sub wrapping) order ty) [ p, n ] command found =
       subtracts_done to order ty p n command found
   atomic_done _ to Intrinsic.fence [] command found =
-      subst (IsDoneBy target this scope (Statement to Intrinsic.fence []))
-        (some-injective _ _ found) (fence_done target this scope to)
+      subst (IsDonePlaced this.promoted target this scope (Statement to Intrinsic.fence []))
+        (some-injective _ _ found) (done_when_placed {promoted = this.promoted} (λ _. tt) (fence_done target this scope to))
   atomic_done _ _ _ _ _ found = absurd (cc only found)

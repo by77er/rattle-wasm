@@ -9,11 +9,10 @@
 
 from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌, ◌+◌, ◌^◌, ◌%◌
 from Rattle.assembler.specs.Machine use load
-from Rattle.x64_refinement.specs.Convention use Holds, bytes_from
+from Rattle.x64_refinement.specs.Convention use Holds, bytes_from, type_size
 from RattleDenotation.Context use Context, concrete, has_type
 from RattleLanguage.Types use Concrete
 from RattleMini.Objects use size
-from RattleMini.Statements.Calls use is_word
 from RattleDenotation.Denotation use can_start
 from RattleDenotation.Expressions use Locals
 from RattleFunction.Agreement use Encodes, IsPublic, IsWellFormed
@@ -39,7 +38,8 @@ from WasmBackend.Proof.Exposed use ExposedAreReal
 from WasmBackend.Proof.Areas use Ready
 from WasmBackend.Proof.Commands use Room
 from WasmBackend.Proof.WordCode use Shows, ShowsIn
-from WasmBackend.Words use Promoted, inside_homes, valid
+from WasmBackend.Words use Promoted, inside_frame, valid
+from WasmBackend.Bodies use fits_two_words
 from native.List use get_elem?
 from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, []
@@ -68,7 +68,7 @@ pub record Activation : Type 1 where
   pub start : Start setting
   pub pointer : ℕ  -- the frame pointer, WebAssembly's local 0
   pub thread : ℕ  -- the thread pointer
-  pub result : ℕ  -- where the result goes, if it is not a word
+  pub result : ℕ  -- where the result goes, if it does not come back in the function's two words
   pub same_declarations : context.declarations ≡ setting.program.declarations
   -- The backend keeps the bootstrap's layout, which is x86-64's.
   pub is_for_x86 : setting.program.declarations.target ≡ x86_64
@@ -93,11 +93,11 @@ pub record Activation : Type 1 where
       → RattleMiniProof.Host.IsAt image places (RattleMini.Item.static_item id) address
       → setting.image.static_address id ≡ address
   pub places_low : (item : Item) (offset : ℕ) → places item ≡ some offset → image + offset + 8 < 2 ^ 32
-  -- The function's result type, and the caller's place for a result that is not a word, which the
+  -- The function's result type, and the caller's place for a result of more than 16 bytes, which the
   -- caller lends it.
   pub result_type : Concrete
   pub has_result_type : concrete context f.result ≡ some result_type
-  pub result_is_lent : is_word result_type ≡ false
+  pub result_is_lent : fits_two_words (type_size setting.program.declarations result_type) ≡ false
       → (start.top ≤ result)
         × ((n a : ℕ) → size setting.program.declarations result_type ≡ some n
             → result ≤ a → a < result + n
@@ -111,7 +111,7 @@ pub record Activation : Type 1 where
   -- The homes that the body's code keeps in WebAssembly locals (`Words.Frame.promoted`).
   pub promoted : List Promoted
   pub promoted_valid : valid promoted ≡ true
-  pub promoted_inside : inside_homes plan.homes_end promoted ≡ true
+  pub promoted_inside : inside_frame plan.homes_end promoted ≡ true
 
 mod _ (this : Activation) where
   abbrev pub frame_pointer : ℕ
