@@ -1,6 +1,7 @@
 -- Pieces of a call, for `Across`: words on WebAssembly's stack in order, the place for the result and what it
 -- lends the callee, the callee's frame, and lists of words.
 
+from WasmBackend.Bodies use Link
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Expressions use Locals
 use RattleMachine.History
@@ -14,7 +15,7 @@ from RattleMini.Words use below
 from RattleMiniProof.Machine.Meaning use CanCompute, value
 from WasmBackend.Proof.Frame use StandsP, rights_in
 from WasmBackend.Proof.Promoting use PushesIn, words_run_in
-from WasmBackend.Proof.Runs use leads_straight
+from WasmBackend.Proof.Runs use Leads, leads_done
 from WasmBackend.Proof.Statements use from_some
 from WasmBackend.Proof.WordCode use code_frame_in, held_in, small_in, view_in
 from WasmBackend.Words use Promoted, word_code
@@ -68,23 +69,23 @@ pub append_nil : (l : Stack) → l ++ [] ≡ l
 append_nil [] = refl
 append_nil (x ∷ xs) = ap (x ∷◌) (append_nil xs)
 
--- What a call passes as the address for its result: the home's, if the result goes there, else 0.
+-- The address for a call's result: the home's, if the result goes there, else 0. Only the first is passed.
 abbrev pub place_at : Activation → Home → ℕ
 place_at this home = cond (fits_two_words home.size) 0 (home_address this home)
 
 mod _ (h : Host) (m : Module) (this : Activation) (helps : Helps h m) where
   pub pushes_place : {promoted : List Promoted} {scope : Scope this} {touched : List History.Access} {t : ℕ}
       {memory : Memory} {locals : Locals} {s : State}
-      (st : StandsP this promoted scope touched t memory locals s) (stack_limit : ℕ) (home : Home)
+      (st : StandsP this promoted scope touched t memory locals s) (link : Link) (home : Home)
       → IsHome this home
       → (vs : Stack)
-      → Leads h m s vs (place_code (code_frame_in promoted (the_frame this)) stack_limit home) s
-          (i64_of (place_at this home) ∷ vs)
+      → Leads h m s vs (place_code (code_frame_in promoted (the_frame this)) link home) s
+          (cond (fits_two_words home.size) vs (i64_of (home_address this home) ∷ vs))
   unfolding compute word_code CanCompute value
-  pushes_place {promoted} {memory = memory} {s = s} st stack_limit home facts vs =
+  pushes_place {promoted} {memory = memory} {s = s} st link home facts vs =
       let order = is_ordered this in
       by_test (fits_two_words home.size)
-        (λ fits. rw fits (leads_straight h m _ refl))
+        (λ fits. rw fits (leads_done h m))
         λ large. rw large
           (from_some
             {P = PushesIn h m (the_frame this) this.fits (rights_in this (record { memory = memory; touched = st.seen })) helps
@@ -160,6 +161,11 @@ pub map_at : {A B : Type 0} (f : A → B) (l : List A) (j : ℕ) (b : B)
 map_at f [] j b never = absurd (cc only never)
 map_at f (a ∷ _) zero b is = (a, refl, sym (some-injective _ _ is))
 map_at f (_ ∷ l) (suc j) b is = map_at f l j b is
+
+pub take_map : {A B : Type 0} (f : A → B) (n : ℕ) (l : List A) → take n (map f l) ≡ map f (take n l)
+take_map f zero l = refl
+take_map f (suc n) [] = refl
+take_map f (suc n) (a ∷ l) = ap (f a ∷◌) (take_map f n l)
 
 pub drop_map : {A B : Type 0} (f : A → B) (n : ℕ) (l : List A) → drop n (map f l) ≡ map f (drop n l)
 drop_map f zero l = refl

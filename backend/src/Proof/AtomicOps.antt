@@ -1322,7 +1322,7 @@ at_width : {context : Context} {ty : Ty} {own : IntTy} {layout : Layout} (plain 
     → Clear promoted pointer start layout.size → Clear promoted pointer start (byte_count plain.w)
 at_width plain clear x low high = clear x low (omega only (high, plain.facts.has_size))
 
-mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t : ℕ) where
+mod _ (target : Target) (this : Activation) (scope : Scope this) (link : B.Link) (t : ℕ) where
   abbrev cf : WasmBackend.Words.Frame
   cf = code_frame_in this.promoted (the_frame this)
 
@@ -1383,7 +1383,7 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
   load_values to _ _ _ _ _ _ _ _ _ _ _ _ locals _ _ rest _ _ _ _ = no_action target (Next locals to rest)
 
   pub loads_done : (to : Local) (order : Ordering) (ty : Ty) (p : Operand) (command : Command)
-      → B.atomic cf stack_limit this.context this.plan t (atomic_load order ty) [ p ] to
+      → B.atomic cf link this.context this.plan t (atomic_load order ty) [ p ] to
         ≡ some command
       → IsDonePlaced this.promoted target this scope (Statement to (atomic_load order ty) [ p ]) command
   unfolding WasmBackend.Bodies.atomic
@@ -1455,7 +1455,7 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
   store_values to _ _ _ _ _ _ _ _ _ _ _ locals _ _ rest _ _ _ _ = no_action target (Next locals to rest)
 
   pub stores_done : (to : Local) (order : Ordering) (ty : Ty) (p n : Operand) (command : Command)
-      → B.atomic cf stack_limit this.context this.plan t (atomic_store order ty) [ p, n ] to
+      → B.atomic cf link this.context this.plan t (atomic_store order ty) [ p, n ] to
         ≡ some command
       → IsDonePlaced this.promoted target this scope (Statement to (atomic_store order ty) [ p, n ]) command
   unfolding WasmBackend.Bodies.atomic
@@ -1548,7 +1548,7 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
       no_action target (Next locals to rest)
 
   pub swaps_done : (to : Local) (order : Ordering) (ty : Ty) (p n : Operand) (command : Command)
-      → B.atomic cf stack_limit this.context this.plan t (swap order ty) [ p, n ] to
+      → B.atomic cf link this.context this.plan t (swap order ty) [ p, n ] to
         ≡ some command
       → IsDonePlaced this.promoted target this scope (Statement to (swap order ty) [ p, n ]) command
   unfolding WasmBackend.Bodies.atomic
@@ -1700,7 +1700,7 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
       (p n : Operand) (command : Command)
       → Fetches op bop
       → unless_among to [ p, n ]
-          (B.fetch_with cf stack_limit this.context this.plan t bop ty p n to) ≡ some command
+          (B.fetch_with cf link this.context this.plan t bop ty p n to) ≡ some command
       → IsDonePlaced this.promoted target this scope
           (λ locals.
             run_action
@@ -1734,7 +1734,7 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
               values (are_read (Meaning.read this.context locals) [ p, n ] values found_values))
 
   pub adds_done : (to : Local) (order : Ordering) (ty : Ty) (p n : Operand) (command : Command)
-      → B.atomic cf stack_limit this.context this.plan t (fetch (add wrapping) order ty) [ p, n ] to
+      → B.atomic cf link this.context this.plan t (fetch (add wrapping) order ty) [ p, n ] to
         ≡ some command
       → IsDonePlaced this.promoted target this scope (Statement to (fetch (add wrapping) order ty) [ p, n ]) command
   unfolding WasmBackend.Bodies.atomic
@@ -1742,7 +1742,7 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
       fetches_from to (add wrapping) Words.add order ty p n command tt found
 
   pub subtracts_done : (to : Local) (order : Ordering) (ty : Ty) (p n : Operand) (command : Command)
-      → B.atomic cf stack_limit this.context this.plan t (fetch (sub wrapping) order ty) [ p, n ] to
+      → B.atomic cf link this.context this.plan t (fetch (sub wrapping) order ty) [ p, n ] to
         ≡ some command
       → IsDonePlaced this.promoted target this scope (Statement to (fetch (sub wrapping) order ty) [ p, n ]) command
   unfolding WasmBackend.Bodies.atomic
@@ -1986,7 +1986,7 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
 
   pub exchanges_done : (target_is : target ≡ x86_64) (to : Local) (order : Ordering) (ty : Ty)
       (p e n : Operand) (command : Command)
-      → B.atomic cf stack_limit this.context this.plan t (compare_exchange order ty) [ p, e, n ] to
+      → B.atomic cf link this.context this.plan t (compare_exchange order ty) [ p, e, n ] to
         ≡ some command
       → IsDonePlaced this.promoted target this scope (Statement to (compare_exchange order ty) [ p, e, n ]) command
   unfolding WasmBackend.Bodies.atomic RattleMini.Operands.read
@@ -2020,7 +2020,7 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t 
   -- Every atomic that `B.atomic` compiles, as one thread does it.
   pub atomic_done : (target_is : target ≡ x86_64) (to : Local) (name : Intrinsic)
       (operands : List Operand) (command : Command)
-      → B.atomic cf stack_limit this.context this.plan t name operands to ≡ some command
+      → B.atomic cf link this.context this.plan t name operands to ≡ some command
       → IsDonePlaced this.promoted target this scope (Statement to name operands) command
   unfolding WasmBackend.Bodies.atomic
   atomic_done _ to (atomic_load order ty) [ p ] command found =

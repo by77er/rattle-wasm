@@ -10,6 +10,7 @@
 -- promoted ones. After `Calls` (the call's tree and the callee's ends) and `Returned` (the frame back from
 -- the callee).
 
+from WasmBackend.Bodies use Link
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Expressions use Locals, read, update
 from RattleFunction.Agreement use IsWellFormed, is_private
@@ -28,7 +29,7 @@ from RattleMiniProof.Invariant use Heap
 from Wasm.Interpreter use Host
 from Wasm.Step use Stack, State, Store
 from Wasm.Syntax use Code, Module, done, i64_of, ◌then◌, ◌⨾◌
-from WasmBackend.Bodies use all_words, argument_word, fits_two_words, other_words, padded_words, spare_place, spill_place
+from WasmBackend.Bodies use all_words, argument_word, fits_two_words, other_words, spare_place, spill_place
 from WasmBackend.Proof.Arriving use outside_far
 from WasmBackend.Proof.Bare use bare_bytes, bare_in_frame, bare_outside, bare_ready, bare_shown, bare_well_formed
 from WasmBackend.Proof.Laying use SameAbove, StandsBy, StandsFor, still_stands
@@ -106,7 +107,14 @@ use Wasm.Syntax as W
 use WasmBackend.Bodies as B
 from WasmBackend.Proof.Answering use Ends
 use WasmBackend.Proof.Answering as A
-from WasmBackend.Proof.Calls use Callees, Calling, Through, called, enters, faults_anyway, short
+from WasmBackend.Proof.Calls use Callees, Calling, Through, called, enters, refused, short
+from WasmBackend.Proof.Signatures use
+    at_most_six, gives_two, pushed_last, six_length, six_words, taken, taken_all, taken_few
+from WasmBackend.Proof.Spills use steady_take
+from WasmBackend.Proof.CallSite use take_map
+from WasmBackend.Bodies use first_words, function_type
+from Wasm.Syntax use FunctionType
+from std.Bool use not
 from WasmBackend.Proof.Control use Follows, After, goes_on, halts, may_fault, prefixed, ran_out_seen, returns, spent, stops
 from WasmBackend.Proof.HostHistory use Heard, Seen, heard_after
 from WasmBackend.Proof.Reaches use
@@ -117,7 +125,6 @@ from RattleMini.Operands use callee_code
 from RattleMini.Words use Word, below, number
 from WasmBackend.Bodies use call_target, callee_frame
 from WasmBackend.Proof.CallSite use pad_map
-from WasmBackend.Proof.Calls use slots_length
 from WasmBackend.Proof.Homes use IsHome, home_facts
 from WasmBackend.Proof.Promoting use PushesIn, words_run_in
 from WasmBackend.Proof.Runs use leads_as
@@ -411,18 +418,18 @@ mod _ (h : Host) (m : Module) (this : Activation) (helps : Helps h m) where
   -- The words, each from its local or the memory, pushed in order.
   pub pushes_words : {promoted : List Promoted} {scope : Scope this} {touched : List History.Access} {t : ℕ}
       {memory : Memory} {locals : Locals} {s : State}
-      (st : StandsP this promoted scope touched t memory locals s) (stack_limit : ℕ) (given : List Word) (c : Code)
-      → all_words (code_frame_in promoted (the_frame this)) stack_limit given ≡ some c
+      (st : StandsP this promoted scope touched t memory locals s) (link : Link) (given : List Word) (c : Code)
+      → all_words (code_frame_in promoted (the_frame this)) link given ≡ some c
       → AllSteady this memory given
       → (vs : Stack)
       → Leads h m s vs c s (reverse_aux (map i64_of (values_of this st.bytes given)) vs)
   unfolding all_words
-  pushes_words {s = s} st stack_limit [] c found _ vs =
+  pushes_words {s = s} st link [] c found _ vs =
       let same : done ≡ c = some-injective _ _ found in
       subst (λ x. Leads h m s vs x s vs) same (leads_done h m)
-  pushes_words {promoted} {memory = memory} {s = s} st stack_limit (first ∷ rest) c found (steady, others) vs =
+  pushes_words {promoted} {memory = memory} {s = s} st link (first ∷ rest) c found (steady, others) vs =
       let (c1, is1, r) = bind_found (word_code (code_frame_in promoted (the_frame this)) first) _ found in
-      let (c2, is2, same) = bind_found (all_words (code_frame_in promoted (the_frame this)) stack_limit rest) _ r in
+      let (c2, is2, same) = bind_found (all_words (code_frame_in promoted (the_frame this)) link rest) _ r in
       let rights = rights_in this (record { memory = memory; touched = st.seen }) in
       let push : Leads h m s vs c1 s (i64_of (value (the_frame this) st.bytes first) ∷ vs) =
         from_some {P = PushesIn h m (the_frame this) this.fits rights helps promoted first}
@@ -432,7 +439,39 @@ mod _ (h : Host) (m : Module) (this : Activation) (helps : Helps h m) where
           (small_in promoted st.shows) (steady.can st.bytes) vs in
       rw (← some-injective _ _ same)
         (leads_then h m push
-          (pushes_words st stack_limit rest c2 is2 others (i64_of (value (the_frame this) st.bytes first) ∷ vs)))
+          (pushes_words st link rest c2 is2 others (i64_of (value (the_frame this) st.bytes first) ∷ vs)))
+
+mod _ (this : Activation) where
+  pub first_steady : {memory : Memory} (given : List Word) (by_address : Bool) → AllSteady this memory given
+      → AllSteady this memory (first_words given by_address)
+  first_steady {memory} given true steady = padded_steady this {memory = memory} 4 4 given steady
+  first_steady {memory} given false steady = steady_take this {memory = memory} 4 given steady
+
+  -- The frame pointer, the first words and the result's address, if it is passed, are the parameters that a function
+  -- of the call's type takes, pushed in order.
+  pub passes : (bytes : ℕ → ℕ) (home : Home) (given : List Word) (vs : Stack)
+      → let words : Stack =
+          reverse_aux (map i64_of (values_of this bytes (first_words given (not (fits_two_words home.size)))))
+            (i64_of (callee_pointer this) ∷ vs) in
+        cond (fits_two_words home.size) words (i64_of (home_address this home) ∷ words)
+        ≡ reverse_aux
+            (taken (function_type (length given) (not (fits_two_words home.size)))
+              (six_words (callee_pointer this) (place_at this home) (values_of this bytes given)))
+            vs
+  unfolding value replicate
+  passes bytes home given vs =
+      by_test (fits_two_words home.size)
+        (λ fits. rw (fits, ← counted, taken_few (callee_pointer this) 0 (values_of this bytes given),
+            take_map (value (the_frame this) bytes) 4 given)
+          refl)
+        λ large. rw (large, ← counted, taken_all (callee_pointer this) (home_address this home) (values_of this bytes given),
+            pushed_last (map i64_of (take 4 (values_of this bytes given ++ replicate 4 0))) (i64_of (home_address this home))
+              (i64_of (callee_pointer this) ∷ vs),
+            pad_map (number 0) (value (the_frame this) bytes) refl 4 given 4)
+          refl
+    where
+      counted : length (values_of this bytes given) ≡ length given
+      counted = length_map (value (the_frame this) bytes) given
 
 -- ---- The result's home
 
@@ -486,8 +525,7 @@ mod _ (this : Activation) (promoted : List Promoted) (inside : inside_frame this
       → this.plan.limit + 8 * (length given - 6) ≤ this.plan.size
       → IsHome this home
       → Entry this.setting this.image this.places (Invocation.call callee values home.type) memory s.store
-          (i64_of (callee_pointer this) ∷ i64_of (place_at this home)
-            ∷ map i64_of (take 4 (values_of this st.bytes given ++ replicate 4 0)))
+          (six_words (callee_pointer this) (place_at this home) (values_of this st.bytes given))
   kept_entry callee values given home words stored fits facts =
       let order = is_ordered this in
       let ws = values_of this st.bytes given in
@@ -553,6 +591,8 @@ mod _ (this : Activation) (promoted : List Promoted) (inside : inside_frame this
             let (w, is_w, same) = map_at (value (the_frame this) st.bytes) given index word found in
             rw same (argument_from st.frame.is_laid_out st.well_formed top is_low it (value (the_frame this) st.bytes w) _ refl
               (words_at this scope memory values given words index it w is_value is_w));
+        no_result_place = λ returned.
+            ap (λ b. cond b 0 (home_address this home)) (rw type_sized at returned);
         has_result_place = λ by_address.
             let here : raddr ≡ home_address this home =
               ap (λ b. cond b 0 (home_address this home)) (rw type_sized at by_address) in
@@ -731,7 +771,7 @@ call_root i f = simp (root-bind, root-node)
 
 mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation) (touched : List History.Access)
     (t : ℕ) (helps : Helps h wasm) (Gives : Scope this → Memory → Value → State → Stack → Type 0) (limit : ℕ)
-    (stack_limit : ℕ) (result : Concrete) (IsFor : ℕ → W.Function → Invocation → Type 0)
+    (link : Link) (result : Concrete) (IsFor : ℕ → W.Function → Invocation → Type 0)
     (promoted : List Promoted) (promoted_valid : valid promoted ≡ true)
     (inside : inside_frame this.plan.homes_end promoted ≡ true) where
   abbrev cfp : WasmBackend.Words.Frame
@@ -759,9 +799,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
 
   abbrev pub kept_params : {scope : Scope this} {memory : Memory} {locals : Locals} {s : State}
       → KeptAt scope memory locals s → List W.Value
-  kept_params c =
-      i64_of (callee_pointer this) ∷ i64_of (place_at this c.home)
-      ∷ map i64_of (take 4 (values_of this c.st.bytes c.given ++ replicate 4 0))
+  kept_params c = six_words (callee_pointer this) (place_at this c.home) (values_of this c.st.bytes c.given)
 
   abbrev pub entry_at : {scope : Scope this} {memory : Memory} {locals : Locals} {s : State}
       (c : KeptAt scope memory locals s)
@@ -781,7 +819,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
 
   -- The code after a call is there only if the callee writes over no promoted home.
   kept_clear : (home : Home) → IsHome this home → (kept : Code)
-      → B.keep_pair cfp stack_limit this.context this.plan t home ≡ some kept → IsClear this promoted home
+      → B.keep_pair cfp link this.context this.plan t home ≡ some kept → IsClear this promoted home
   unfolding B.keep_pair
   kept_clear home facts kept is_kept large =
       let order = is_ordered this in
@@ -793,7 +831,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   -- there, and the code drops them.
   pub keeps_result : {scope : Scope this} {before : Memory} {locals : Locals} {s : State}
       (c : KeptAt scope before locals s) (to : ℕ) → this.plan.home to ≡ some c.home
-      → (kept : Code) → B.keep_pair cfp stack_limit this.context this.plan t c.home ≡ some kept
+      → (kept : Code) → B.keep_pair cfp link this.context this.plan t c.home ≡ some kept
       → {later : Memory} {store' : Store} {first second : ℕ} {v : Value}
       → Exit this.setting this.image this.places (entry_at c) later store' first second v
       → (ty : Ty) → get_elem? (local_types this.f) to ≡ some ty → has_type this.context v ty ≡ true
@@ -820,7 +858,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
               × Leads h wasm (record s { store = store' }) (i64_of second ∷ i64_of first ∷ vs) k s' vs
               × StandsP this promoted scope touched t later (update locals to v) s')
             (some-injective _ _ same)
-            (keeps_halves h wasm this t helps stack_limit promoted promoted_valid stands to c.home is_home ty listed
+            (keeps_halves h wasm this t helps link promoted promoted_valid stands to c.home is_home ty listed
               v typed first second exit.are_words holds ((leb-eq-true_iff c.home.size 16).0 fits) keep_second keep_first
               is_second is_first vs))
         λ large.
@@ -863,7 +901,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   -- MIR writes the result in the target local, as the code keeps it.
   finishes : {scope : Scope this} {labels : ℕ → ℕ} {before : Memory} {locals : Locals} {s : State}
       (c : KeptAt scope before locals s) (to : ℕ) → this.plan.home to ≡ some c.home
-      → (kept : Code) → B.keep_pair cfp stack_limit this.context this.plan t c.home ≡ some kept
+      → (kept : Code) → B.keep_pair cfp link this.context this.plan t c.home ≡ some kept
       → {later : Now} {store' : Store} {first second : ℕ} {v : Value}
       → Exit this.setting this.image this.places (entry_at c) later.memory store' first second v
       → Seen platform store'.history (calls_in later.trace)
@@ -900,7 +938,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   -- How the callee ends, as MIR's call may.
   after_ends : {scope : Scope this} {labels : ℕ → ℕ} {before : Now} {locals : Locals} {s : State}
       (c : KeptAt scope before.memory locals s) (to : ℕ) → this.plan.home to ≡ some c.home
-      → (kept : Code) → B.keep_pair cfp stack_limit this.context this.plan t c.home ≡ some kept
+      → (kept : Code) → B.keep_pair cfp link this.context this.plan t c.home ≡ some kept
       → (vs : Stack) (rest : Code) (g : ℕ) → g ≤ limit
       → {o : Outcome}
       → Ends h platform this.setting this.image this.places (answers before (kept_invocation c)) (entry_at c) o
@@ -925,10 +963,10 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           (finishes c to is_home kept is_kept exit heard vs rest g within))
 
   -- What the call's code does, as MIR's call node says.
-  after_through : Callees h wasm platform answers this touched t helps Gives limit stack_limit result IsFor
+  after_through : Callees h wasm platform answers this touched t helps Gives limit link result IsFor
       → {scope : Scope this} {labels : ℕ → ℕ} {before : Now} {locals : Locals} {s : State}
       (c : KeptAt scope before.memory locals s) (to : ℕ) → this.plan.home to ≡ some c.home
-      → (kept : Code) → B.keep_pair cfp stack_limit this.context this.plan t c.home ≡ some kept
+      → (kept : Code) → B.keep_pair cfp link this.context this.plan t c.home ≡ some kept
       → Heard platform before s
       → (vs : Stack) (rest : Code) (fuel : ℕ) → fuel ≤ limit
       → {o : Outcome}
@@ -938,8 +976,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           vs rest o
   after_through _ {before = before} {s = s} c to is_home kept is_kept heard vs rest fuel within (short {t = t'} same) =
       spent pauses (ran_out_seen before s t' same heard) refl
-  after_through _ {before = before} c to is_home kept is_kept _ vs rest fuel within (faults_anyway answer) =
-      let it = answer before.trace in may_fault {after = it.0} (call_faults (call_root _ _) it.1)
+  after_through _ {before = before} {s = s} c to is_home kept is_kept heard vs rest fuel within (refused {t = t'} same declined aborts) =
+      stops (call_aborts (call_root _ _) (aborts before.trace)) (ran_out_seen before s t' same heard) declined refl
   after_through callees {scope = scope} {before = before} {s = s} c to is_home kept is_kept heard vs rest fuel within
         (enters {g = g} {g' = g'} x f is_for le le') =
       after_ends c to is_home kept is_kept vs rest g' (omega only (le', within))
@@ -947,8 +985,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           is_for (entry_at c) heard (omega only (le, within)))
 
   -- The call's code, from the state before it.
-  runs_kept : Calling h wasm platform answers this touched t helps Gives limit stack_limit result IsFor promoted
-      → Callees h wasm platform answers this touched t helps Gives limit stack_limit result IsFor
+  runs_kept : Calling h wasm platform answers this touched t helps Gives limit link result IsFor promoted
+      → Callees h wasm platform answers this touched t helps Gives limit link result IsFor
       → {scope : Scope this} {labels : ℕ → ℕ} (to : ℕ) (name : FunctionRef) (arguments : List Operand)
         (top : ℕ) → scope.top ≤ top
       → (home : Home) → this.plan.home to ≡ some home
@@ -957,9 +995,10 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       → (given : List Word) → words_to_pass this.context this.plan arguments laid.passed ≡ some given
       → this.plan.limit + 8 * (length given - 6) ≤ this.plan.size → IsClear this promoted home
       → (stores : Code) → command_code cfp t (laid.command ⨾ᶜ other_words this.plan given) ≡ some stores
-      → (how : Code) → call_target cfp stack_limit word (length given) ≡ some how
-      → (words : Code) → all_words cfp stack_limit (padded_words given) ≡ some words
-      → (kept : Code) → B.keep_pair cfp stack_limit this.context this.plan t home ≡ some kept
+      → (how : Code)
+      → call_target cfp link word (function_type (length given) (not (fits_two_words home.size))) ≡ some how
+      → (words : Code) → all_words cfp link (first_words given (not (fits_two_words home.size))) ≡ some words
+      → (kept : Code) → B.keep_pair cfp link this.context this.plan t home ≡ some kept
       → (rest : Code) (fuel : ℕ) (before : Now) (locals : Locals) (s : State) (vs : Stack)
       → StandsP this promoted scope touched t before.memory locals s → Heard platform before s → fuel ≤ limit
       → (callee : Callee) → read_callee this.context locals name ≡ some callee
@@ -969,8 +1008,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
             >>= finish_with this.context (local_types this.f) locals to)
           vs rest
           (run h wasm fuel s vs
-            ((stores then (flush_code (passed_homes this.plan arguments promoted) then (callee_frame cfp stack_limit this.plan
-              then (B.place_code cfp stack_limit home then (words then (how then kept))))))
+            ((stores then (flush_code (passed_homes this.plan arguments promoted) then (callee_frame cfp link this.plan
+              then (words then (B.place_code cfp link home then (how then kept))))))
               then rest))
   unfolding word_code RattleMiniProof.Machine.Meaning.CanCompute RattleMiniProof.Machine.Meaning.value CanRun after
   runs_kept calling callees {scope} {labels} to name arguments top at_top home is_home word is_word_code laid is_laid
@@ -1068,32 +1107,29 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           (words_run_in h wasm (the_frame this) this.fits rights helps promoted (below (this.plan.size + 16)) refl)
           st.bytes st.well_formed.has_bytes s view held small
           (omega only (low.0, order.has_reserve, order.has_frame, order.has_plan)) vs in
-      let push_result = pushes_place h wasm this helps st stack_limit home facts (i64_of (callee_pointer this) ∷ vs) in
+      let first : List Word = first_words given (not (fits_two_words home.size)) in
       let push_words =
-        pushes_words h wasm this helps st stack_limit (padded_words given) words is_words
-          (padded_steady this {memory = before.memory} 4 4 given steady)
-          (i64_of (place_at this home) ∷ i64_of (callee_pointer this) ∷ vs) in
-      let words_are : take 4 (values_of this st.bytes given ++ replicate 4 0) ≡ values_of this st.bytes (padded_words given) =
-        sym (pad_map (number 0) (value (the_frame this) st.bytes) refl 4 given 4) in
+        pushes_words h wasm this helps st link first words is_words
+          (first_steady this {memory = before.memory} given (not (fits_two_words home.size)) steady)
+          (i64_of (callee_pointer this) ∷ vs) in
+      let push_result =
+        pushes_place h wasm this helps st link home facts
+          (reverse_aux (map i64_of (values_of this st.bytes first)) (i64_of (callee_pointer this) ∷ vs)) in
+      let type : FunctionType = function_type (length given) (not (fits_two_words home.size)) in
       let prefix =
-        leads_as h wasm refl
-          (ap (λ l. reverse_aux (map i64_of l) (i64_of (place_at this home) ∷ i64_of (callee_pointer this) ∷ vs))
-            (sym words_are))
+        leads_as h wasm refl (passes this st.bytes home given vs)
           (leads_then h wasm wrote.leads
-            (leads_then h wasm put.leads (leads_then h wasm push_frame (leads_then h wasm push_result push_words)))) in
-      let how_ok : call_target cfp stack_limit word (length values) ≡ some how =
-        subst (λ n. call_target cfp stack_limit word n ≡ some how) count is_how in
-      let length_ok : length (kept_params c) ≡ 6 =
-        ap (λ n. suc (suc n))
-          (length_map i64_of (take 4 (values_of this st.bytes given ++ replicate 4 0))
-          ∙ slots_length 0 4 4 (values_of this st.bytes given) (omega only)) in
+            (leads_then h wasm put.leads (leads_then h wasm push_frame (leads_then h wasm push_words push_result)))) in
+      let enough : length type.parameters ≤ length (kept_params c) =
+        omega only (at_most_six (length given) (not (fits_two_words home.size)),
+          six_length (callee_pointer this) (place_at this home) (values_of this st.bytes given)) in
       let tree =
         trigger (inr (Invocation.call callee values home.type))
           >>= finish_with this.context (local_types this.f) locals to in
       let heard : Heard platform before s =
         heard_after {trace = before.trace} {trace' = before.trace} {s = s0} {s' = s} prefix.keeps refl heard0 in
       subst (λ code. ThenIn scope labels before tree vs rest (run h wasm fuel s0 vs code))
-        (sym (joined stores (flush_code back) (callee_frame cfp stack_limit this.plan) (B.place_code cfp stack_limit home) words
+        (sym (joined stores (flush_code back) (callee_frame cfp link this.plan) words (B.place_code cfp link home)
           how kept rest))
         (elim (prefix.goes (how then (kept then rest)) fuel) [
           | inl ran_out ↦ spent pauses (ran_out_seen before s0 ran_out.0 (ran_out.2 ∙ prefix.keeps) heard0) ran_out.1
@@ -1101,15 +1137,16 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
               subst (ThenIn scope labels before tree vs rest) (sym is2)
                 (after_through callees c to is_home kept is_kept heard vs rest fuel2 (omega only (le2, within))
                   ((calling scope before.memory locals s st name word is_word_code).through callee is_callee values
-                    home.type how (kept_params c) how_ok length_ok vs (kept then rest) fuel2))
+                    home.type how (kept_params c) type is_how enough
+                    (gives_two (length given) (not (fits_two_words home.size))) vs (kept then rest) fuel2))
         ])
 
   -- A call's code that keeps the promoted homes in their locals follows MIR's call.
-  pub any_call_ok : Calling h wasm platform answers this touched t helps Gives limit stack_limit result IsFor promoted
-      → Callees h wasm platform answers this touched t helps Gives limit stack_limit result IsFor
+  pub any_call_ok : Calling h wasm platform answers this touched t helps Gives limit link result IsFor promoted
+      → Callees h wasm platform answers this touched t helps Gives limit link result IsFor
       → (scope : Scope this) (labels : ℕ → ℕ) (to : ℕ) (name : FunctionRef) (arguments : List Operand)
         (top : ℕ) (code : Code) → scope.top ≤ top
-      → B.any_call cfp stack_limit this.context this.plan t to name arguments top ≡ some code
+      → B.any_call cfp link this.context this.plan t to name arguments top ≡ some code
       → Follows h wasm platform answers (StandsP this promoted scope touched t) (Gives scope) limit labels
           (λ locals. Den.run_statement this.context (local_types this.f) (call to name arguments) locals) code
   unfolding B.any_call B.keep_pair
@@ -1125,9 +1162,11 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         bind_found (only_if (leb (this.plan.limit + 8 * (length given - 6)) this.plan.size) tt) _ r4 in
       let (stores, is_stores, r6) =
         bind_found (command_code cfp t (laid.command ⨾ᶜ other_words this.plan given)) _ r5 in
-      let (how, is_how, r7) = bind_found (call_target cfp stack_limit word (length given)) _ r6 in
-      let (words, is_words, r8) = bind_found (all_words cfp stack_limit (padded_words given)) _ r7 in
-      let (kept, is_kept, is_code) = bind_found (B.keep_pair cfp stack_limit context this.plan t home) _ r8 in
+      let (how, is_how, r7) =
+        bind_found (call_target cfp link word (function_type (length given) (not (fits_two_words home.size)))) _ r6 in
+      let (words, is_words, r8) =
+        bind_found (all_words cfp link (first_words given (not (fits_two_words home.size)))) _ r7 in
+      let (kept, is_kept, is_code) = bind_found (B.keep_pair cfp link context this.plan t home) _ r8 in
       let (test, _) = only_if_found _ _ is_ok in
       let fits : this.plan.limit + 8 * (length given - 6) ≤ this.plan.size = (leb-eq-true_iff _ _).0 test in
       let clear : IsClear this promoted home = kept_clear home (home_facts this to home is_home) kept is_kept in

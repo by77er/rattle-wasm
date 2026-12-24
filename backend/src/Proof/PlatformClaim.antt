@@ -30,7 +30,7 @@ from RattleDenotation.Operations use Builtin, Invocation, abort
 from RattleDenotation.Platform use Event, SystemCall, calls_in, requested
 from RattleDenotation.Program use Program
 from RattleGuarantees.Crates use CrateCode
-from RattleGuarantees.Guarantee use Claim, IsCorrect, MayEndAs
+from RattleGuarantees.Guarantee use Claim
 from RattleGuarantees.Limit use RequestsOnly
 from RattleGuarantees.Verified use IsVerified
 from RattleLinux.SystemCalls use linux_calls
@@ -49,7 +49,7 @@ from RattleMachine.Machine use
     MayEnd, MayHaveTrace, Starts, State, Steps, aborted, first_step, halted, no_steps, returned, stopped
 from RattleMini.Source use Source
 from Rattle.linux.specs.Lemmas.Traces use HeldBeforeExit, before_exit, no_exit_at_start
-from Wasm.Interpreter use Host, out_of_fuel
+from Wasm.Interpreter use Host
 use Wasm.Interpreter as I
 from Wasm.Syntax use Module
 from WasmBackend.Program use Layout, module_of
@@ -63,7 +63,7 @@ from std.HLevel use ⊥_prop
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ∥∥₁_elim, ∥∥₁_map, ∥∥₁_prop, ◌⊎◌
 from std.Option use Option, none, some
-from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use refl, subst, ◌∙◌, ◌≡◌
 
 -- ---- What a run keeps
 

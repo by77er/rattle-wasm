@@ -4,12 +4,11 @@ from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, �
 from RattleLanguage.Bytes use
     Bytes, Range, byte_number, digits, end_of, from_offset, in_range, is_inside, number_bytes, overlap, overwrite,
     range, read_digits
-from RattleLanguage.MemoryOp use MemoryOp, load, store
+from RattleLanguage.MemoryOp use load, store
 from RattleLanguage.Options use any, bind
 from RattleLanguage.Target use little_endian
 from RattleLanguage.Value use Byte, Pointer, Provenance, byte, no_provenance, uninit
-from RattleMemory.Memory use
-    Block, Memory, access, block_id, has_address, load_bytes, perform_memory, store_bytes, write_block
+from RattleMemory.Memory use Block, Memory, access, block_id, has_address, perform_memory, write_block
 from RattleMemory.Result use Result, done, require, required, undefined, ◌>>=◌, ◌>>◌
 from Wasm.Memory use page_size, read_number, write_number
 use Wasm.Memory as WM
@@ -364,12 +363,12 @@ mod _ (blocks : Memory) (memory : WM.Memory) (pointer : Pointer) (n : ℕ) (smal
           → elim inside [ true ↦ bytes (at - pointer.address) | false ↦ it.block.contents at ]
             ≡ byte k provenance
           → (cond inside (n / 256 ^ (at - pointer.address) % 256) (memory.bytes at) ≡ k) × k < 256
-      by_range true k provenance is =
+      by_range true k source is =
           let same =
             ap (λ v. v / 256 ^ (at - pointer.address) % 256) omega
             ∙ ap number_of (sym (digits_are (at - pointer.address) (n % 2 ^ 64) no_provenance) ∙ is) in
           (same, subst (λ v. v < 256) same omega)
-      by_range false k provenance is = holds.same it.id it.block at k provenance it.found has is
+      by_range false k source is = holds.same it.id it.block at k source it.found has is
 
   in_other : (k : ℕ) (block : Block) (at : ℕ)
       → ¬ (k ≡ it.id)

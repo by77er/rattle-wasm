@@ -1,7 +1,7 @@
 -- The compare helper computes what `Helps` says that it does: its loop goes through the bytes until
 -- two differ or none are left, and the answer comes from the last two.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
 from Wasm.Interpreter use Host, compute
 from Wasm.Memory use is_inside, page_size
 from Wasm.Step use Stack, State, Store, entered

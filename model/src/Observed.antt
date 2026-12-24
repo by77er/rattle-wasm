@@ -1,13 +1,11 @@
 -- What a test sees of a run, as numbers that it can print.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌
 from Wasm.Encoder use encoded
-from Wasm.Interpreter use Host, Outcome, finished, out_of_fuel, perform, stuck, trapping
-from Wasm.Memory use Memory, read_number, write_number
-from Wasm.Numbers use width
-from Wasm.Step use Event, Stack, State, Store
-from Wasm.Syntax use
-    FunctionType, Module, Segment, Value, ValueTy, call, f32, f64, float, float_of, i32, i32_of, i64, i64_of, int
+from Wasm.Interpreter use Host, Outcome, finished, out_of_fuel, perform, trapping
+from Wasm.Memory use read_number, write_number
+from Wasm.Step use Event, Stack, Store
+from Wasm.Syntax use Module, Segment, Value, ValueTy, call, float, float_of, i32, i32_of, i64, i64_of, int
 from Wasm.Valid use is_valid
 from native.List use get_elem?, get_or, length
 from native.Bool use leb, ltb

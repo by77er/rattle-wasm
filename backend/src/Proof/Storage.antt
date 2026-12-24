@@ -9,6 +9,7 @@
 -- this backend's own: one thread, no history of accesses, the free in every way out of the body,
 -- and `IsWellFormed` carried through (`Stack`).
 
+from WasmBackend.Bodies use Link
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.x64_refinement.specs.Convention use bytes_from, type_size, word_bytes
 from Rattle.x64_refinement.specs.Lemmas.Values use holds_weaken
@@ -339,7 +340,7 @@ moved_result {this} grows false it = holds_later {this = this} grows it
 -- ## The proof
 
 mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation)
-    (touched : List History.Access) (t : ℕ) (helps : Helps h wasm) (limit stack_limit : ℕ)
+    (touched : List History.Access) (t : ℕ) (helps : Helps h wasm) (limit : ℕ) (link : Link)
     (result : Concrete) (is_x86 : platform.target ≡ x86_64) where
   abbrev target : Target
   target = platform.target
@@ -529,18 +530,18 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   -- in a scope that has the block; MIR allocates it there, writes the local, runs the body and frees
   -- it.
   pub storage_ok : (pointer : ℕ) (ty : Ty) (body : Body)
-      → ProvesBody h wasm platform answers this touched t (Gives this result) limit stack_limit result
+      → ProvesBody h wasm platform answers this touched t (Gives this result) limit link result
           body
-      → Proves h wasm platform answers this touched t (Gives this result) limit stack_limit result
+      → Proves h wasm platform answers this touched t (Gives this result) limit link result
           (with_storage pointer ty body)
   unfolding run_statement B.begin_storage
   storage_ok pointer ty body body_ok scope top depth exits labels code matches at_top found =
-      let c = cframe h wasm platform answers this touched t (Gives this result) limit stack_limit result in
+      let c = cframe h wasm platform answers this touched t (Gives this result) limit link result in
       let declarations = this.context.declarations in
       let (begun, is_begun, r1) =
-        bind_found (B.begin_storage c stack_limit this.context this.plan t pointer ty top) _ found in
+        bind_found (B.begin_storage c link this.context this.plan t pointer ty top) _ found in
       let (inner_code, is_body, is_code) =
-        bind_found (run_body c stack_limit this.context this.plan t result body begun.1 depth exits) _
+        bind_found (run_body c link this.context this.plan t result body begun.1 depth exits) _
           r1 in
       let (home, is_home, f1) = bind_found (this.plan.home pointer) _ is_begun in
       let (own, is_own, f2) = bind_found (concrete this.context ty) _ f1 in
@@ -554,10 +555,10 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         bind_found (set (object (below home.depth) home.type) (of_word at.1)) _ f5 in
       let (code0, is_command, f7) = bind_found (command_code c t command) _ f6 in
       let is_begun' : begun ≡ (code0, at.0) = some-injective _ _ (sym f7) in
-      let is_inner : run_body c stack_limit this.context this.plan t result body at.0 depth exits
+      let is_inner : run_body c link this.context this.plan t result body at.0 depth exits
           ≡ some inner_code =
         subst (λ (b : Code × ℕ).
-            run_body c stack_limit this.context this.plan t result body b.1 depth exits
+            run_body c link this.context this.plan t result body b.1 depth exits
             ≡ some inner_code)
           is_begun' is_body in
       let (layout, has_layout, is_size) = size_found declarations own bytes has_bytes in

@@ -2,7 +2,7 @@
 -- has them as its functions 6, 7 and 8.
 
 from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Wasm.Interpreter use Spent, Trapped, Host, after_call, compute, out_of_fuel, run
+from Wasm.Interpreter use Host, after_call, compute, run
 from Wasm.Step use Stack, State, entered
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, done, function_in, i64_of, own, ◌⨾◌
@@ -13,10 +13,10 @@ from WasmCompiler.Straight use execute
 from WasmBackend.Proof.Kept use Spends
 from native.Bits use bit_and-two-pow-sub-one
 from native.Nat use mul-le-mul
-from std.List use [], ◌++◌, ◌∷◌
+from std.List use [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use some
-from std.Path use refl, subst, ◌≡◌
+from std.Path use refl, ◌≡◌
 
 -- ---- The high half of a product
 

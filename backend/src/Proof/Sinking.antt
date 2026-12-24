@@ -10,7 +10,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ
 from RattleDenotation.Context use Context, concrete, gives
-from RattleDenotation.Denotation use normally, run_body
+from RattleDenotation.Denotation use normally
 from RattleDenotation.Expressions use Locals, evaluate, holds_of, read, update
 from RattleLanguage.Options use bind, find, is_some, traverse
 from RattleLanguage.Syntax use
@@ -37,9 +37,8 @@ from RattleMirOptimizer.Proofs.Locals.Alike use
 from RattleMirOptimizer.Proofs.Locals.Operands use place_at_most
 from RattleMirOptimizer.Proofs.Locals.Partial use AtMost, at_most_equal
 from RattleMirOptimizer.Proofs.Locals.Simulation use
-    Fits, Gives, GivesAtMost, Reads, Relation, Sides, Simulates, by_abort, by_append, by_block, by_skip,
-    by_exit, by_exits, by_fault, by_loop, by_new_assign, by_old_assign, by_statement, by_weakening,
-    push
+    Fits, Gives, Relation, Sides, Simulates, by_abort, by_append, by_block, by_skip, by_exit, by_exits, by_fault,
+    by_loop, by_new_assign, by_old_assign, by_statement, by_weakening, push
 from RattleMirOptimizer.Proofs.Refinement use refines_pure
 from RattleMirOptimizer.Proofs.Refinement.Relation use Setting
 from WasmBackend.Sinking use

@@ -11,20 +11,18 @@ from RattleFunction.Proofs.Blocks use by_equality, by_test
 from RattleFunction.Proofs.Frame use grows_reflexive
 from RattleIeee.Float use Format
 from RattleIntegers.Integer use modulo, ℤ
-from RattleLanguage.Options use any, bind
-from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Options use bind_found
 from RattleLanguage.Syntax use IntTy, Local, Operand, Ty, constant, copy
 from RattleLanguage.Target use x86_64
 from RattleLanguage.Types use Concrete, Declarations
-from RattleLanguage.Value use Provenance, Value, maybe_nan, ptr
+from RattleLanguage.Value use Value, maybe_nan, ptr
 from RattleMemory.Memory use Memory
 from RattleMini.Frames use Home
 from RattleMini.Item use Item
 from RattleMini.Numbers use Number
 from RattleMini.Objects use Object, as_integer, get, move, set, size
-from RattleMini.Operands use
-    Reader, is_local, item_address, local, read, read_word, reader, source, type_of, unless_among,
-    write
+from RattleMini.Operands use is_local, item_address, local, read, read_word, reader, source, type_of, write
 from RattleMini.Words use Command, Word, address_of, skip
 from RattleMiniProof.Host use IsAt
 from RattleMiniProof.Invariant use Heap
@@ -39,7 +37,7 @@ from RattleMiniProof.Objects.Scalars use
 from RattleMiniProof.Operands.Constants use
     constant_is_blank, constant_is_of, constant_is_read, is_numeric
 from RattleMiniProof.Objects.Typing use size_of_value
-from RattleMiniProof.Operands.Reading use Reads, among_found
+from RattleMiniProof.Operands.Reading use Reads
 from RattleMiniProof.Scalars use scalar_size
 from WasmBackend.Proof.Assigning use
     Poised, View, can_write_home, home_is, object_of, scene_at, scene_in, view_of, without
@@ -47,8 +45,7 @@ from WasmBackend.Proof.Frame use
     Activation, Described, HasValue, PublicIn, Scope, encoding_in, rights_in, scene_of, the_frame
 from WasmBackend.Proof.Homes use home_address, home_facts, homes_are_apart, still_has_value, value_is_of
 from native.Bool use eqb
-from std.Bool use cond, false, not
-from std.List use List
+from std.Bool use cond, false
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌

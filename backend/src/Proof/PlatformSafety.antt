@@ -28,7 +28,7 @@ from RattleDenotation.Operations use Invocation
 from RattleDenotation.Platform use Event, SystemRequest, calls_in, requested
 from RattleDenotation.Program use Program, enter
 from RattleFunction.Processor use Setting
-from RattleGuarantees.Guarantee use Claim, IsCorrect, main_call
+from RattleGuarantees.Guarantee use Claim, main_call
 from RattleIntegers.Integer use pos
 from RattleLanguage.Syntax use AbortKind, heap_overflow, stack_overflow, table_overflow, type_overflow, u8, user_abort
 from RattleLanguage.Target use x86_64

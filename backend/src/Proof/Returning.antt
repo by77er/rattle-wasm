@@ -7,6 +7,7 @@
 -- the storage that the `return` is inside: so what is handed back is told with the scope's blocks
 -- (`Returned`), which `with_storage` takes off.
 
+from WasmBackend.Bodies use Link
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Lemmas.Bytes use load-lt
 from Rattle.x64_refinement.specs.Convention use Holds, bytes_from, type_size, word_bytes
@@ -252,7 +253,7 @@ mod _ (this : Activation) (result : Concrete) (bytes : ℕ → ℕ)
             (integer_above k it (number_framed this.context this.plan this.places ty bits it is_it))
 
 mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation)
-    (touched : List History.Access) (t : ℕ) (helps : Helps h wasm) (limit stack_limit : ℕ)
+    (touched : List History.Access) (t : ℕ) (helps : Helps h wasm) (limit : ℕ) (link : Link)
     (result : Concrete) where
   abbrev G : Scope this → Memory → Value → State → Stack → Type 0
   G = Gives this result
@@ -298,8 +299,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       → fits_two_words (type_size this.setting.program.declarations result) ≡ true
       → value_size this.context.declarations value ≤ 16
       → bind (halves_of this.plan a) (λ halves.
-          bind (word_code (cframe h wasm platform answers this touched t G limit stack_limit result) halves.0) λ first.
-          bind (word_code (cframe h wasm platform answers this touched t G limit stack_limit result) halves.1) λ second.
+          bind (word_code (cframe h wasm platform answers this touched t G limit link result) halves.0) λ first.
+          bind (word_code (cframe h wasm platform answers this touched t G limit link result) halves.1) λ second.
           some (first then second then one W.return))
         ≡ some code
       → Mir.read this.context locals a ≡ some value
@@ -311,9 +312,9 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   by_words labels a scope code rest fuel before locals s vs value returned short found is_read st heard =
       let (halves, are_halves, found1) = bind_found (halves_of this.plan a) _ found in
       let (c1, is_c1, found2) =
-        bind_found (word_code (cframe h wasm platform answers this touched t G limit stack_limit result) halves.0) _ found1 in
+        bind_found (word_code (cframe h wasm platform answers this touched t G limit link result) halves.0) _ found1 in
       let (c2, is_c2, same) =
-        bind_found (word_code (cframe h wasm platform answers this touched t G limit stack_limit result) halves.1) _ found2 in
+        bind_found (word_code (cframe h wasm platform answers this touched t G limit link result) halves.1) _ found2 in
       let hp : Heap = record { memory = before.memory; touched = st.seen } in
       let rights = rights_in this hp in
       let are_framed = halves_framed this.plan a halves are_halves in
@@ -325,12 +326,12 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       let small = small_in this.promoted st.shows in
       let pushes_first : Leads h wasm s vs c1 s (i64_of first ∷ vs) =
         from_some {P = PushesIn h wasm (the_frame this) this.fits rights helps this.promoted halves.0}
-          (word_code (cframe h wasm platform answers this touched t G limit stack_limit result) halves.0) is_c1
+          (word_code (cframe h wasm platform answers this touched t G limit link result) halves.0) is_c1
           (words_run_in h wasm (the_frame this) this.fits rights helps this.promoted halves.0 are_framed.0)
           st.bytes st.well_formed.has_bytes s view held small can1 vs in
       let pushes_second : Leads h wasm s (i64_of first ∷ vs) c2 s (i64_of second ∷ i64_of first ∷ vs) =
         from_some {P = PushesIn h wasm (the_frame this) this.fits rights helps this.promoted halves.1}
-          (word_code (cframe h wasm platform answers this touched t G limit stack_limit result) halves.1) is_c2
+          (word_code (cframe h wasm platform answers this touched t G limit link result) halves.1) is_c2
           (words_run_in h wasm (the_frame this) this.fits rights helps this.promoted halves.1 are_framed.1)
           st.bytes st.well_formed.has_bytes s view held small can2 (i64_of first ∷ vs) in
       let pushes : Leads h wasm s vs (c1 then c2) s (i64_of second ∷ i64_of first ∷ vs) =
@@ -367,7 +368,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           (Operands.write this.context this.plan this.places a
             (object (load_word Bits64 (below result_depth)) result))
           (λ writes. bind
-            (command_code (cframe h wasm platform answers this touched t G limit stack_limit result) t writes)
+            (command_code (cframe h wasm platform answers this touched t G limit link result) t writes)
             λ c. some (c then number_code 0 then number_code 0 then one W.return))
         ≡ some code
       → Mir.read this.context locals a ≡ some value
@@ -382,7 +383,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       let (writes, is_writes, after_writes) =
         bind_found (Operands.write this.context this.plan this.places a to) _ found in
       let (c, is_c, same) =
-        bind_found (command_code (cframe h wasm platform answers this touched t G limit stack_limit result) t writes) _
+        bind_found (command_code (cframe h wasm platform answers this touched t G limit link result) t writes) _
           after_writes in
       let hp : Heap = record { memory = before.memory; touched = st.seen } in
       let now : Poised this scope locals hp st.bytes = record { frame = st.frame; well_formed = st.well_formed } in
@@ -439,7 +440,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       let rights = rights_in this hp in
       let does =
         from_some {P = DoesPlaced h wasm (the_frame this) this.fits rights helps this.promoted writes t}
-          (command_code (cframe h wasm platform answers this touched t G limit stack_limit result) t writes) is_c
+          (command_code (cframe h wasm platform answers this touched t G limit link result) t writes) is_c
           (commands_run_placed h wasm (the_frame this) this.fits rights helps this.promoted this.promoted_valid t writes) in
       let did =
         does st.bytes st.well_formed.has_bytes written.changes.can_run placed s (view_in this.promoted st.shows)
@@ -493,7 +494,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   -- Either way, MIR's value goes back unless MIR faults.
   by_value : (labels : ℕ → ℕ) (a : Operand) (scope : Scope this) (code rest : Code) (fuel : ℕ)
       (before : Now) (locals : Locals) (s : State) (vs : Stack) (value : Value)
-      → return_code (cframe h wasm platform answers this touched t G limit stack_limit result) stack_limit
+      → return_code (cframe h wasm platform answers this touched t G limit link result) link
           this.context this.plan t result a ≡ some code
       → result ≡ this.result_type
       → Mir.read this.context locals a ≡ some value
@@ -525,7 +526,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
 
   -- `return` hands back MIR's value.
   pub returns_ok : result ≡ this.result_type → (a : Operand)
-      → Proves h wasm platform answers this touched t G limit stack_limit result (return a)
+      → Proves h wasm platform answers this touched t G limit link result (return a)
   unfolding run_statement
   returns_ok same_result a scope top depth exits labels code matches _ found rest fuel before locals s vs st heard within =
       by_read (Mir.read this.context locals a) refl

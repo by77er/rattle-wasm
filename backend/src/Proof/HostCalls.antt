@@ -6,6 +6,7 @@
 -- frame has what it had (`stands_back`), and the code keeps the word in the target's home (`Returned.keeps_word`): so
 -- it does what MIR does once it has its answer (`keeps_answer`, `answering`).
 
+from WasmBackend.Bodies use Link
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.x64_refinement.specs.Convention use Holds, word_bytes
 from Rattle.x64_refinement.specs.Internal.Frame use an_int
@@ -289,7 +290,7 @@ mod _ {A B : Type 0} (f : A → Option B) where
       let (y, z, is_rest, is_y, is_z) = traverse_two b c rest more in
       (x, y, z, is ∙ ap (λ l. x ∷ l) is_rest, is_x, is_y, is_z)
 
-mod _ (this : Activation) (t stack_limit : ℕ) where
+mod _ (this : Activation) (t : ℕ) (link : Link) where
   -- The code of a call to `x` with these operands (`Bodies.host_call`).
   pub record HostCall (to : ℕ) (x : B.Host) (operands : List Operand) (code : Code) : Type 0 where
     pub home : Home
@@ -298,21 +299,21 @@ mod _ (this : Activation) (t stack_limit : ℕ) where
     pub kept : Code
     pub is_home : this.plan.home to ≡ some home
     pub are_given : traverse (argument_word this.context this.plan) operands ≡ some given
-    pub are_words : all_words (code_frame_in this.promoted (the_frame this)) stack_limit given ≡ some words
-    pub is_kept : B.keep_in (code_frame_in this.promoted (the_frame this)) stack_limit this.context this.plan t home ≡ some kept
+    pub are_words : all_words (code_frame_in this.promoted (the_frame this)) link given ≡ some words
+    pub is_kept : B.keep_in (code_frame_in this.promoted (the_frame this)) link this.context this.plan t home ≡ some kept
     pub is_code : (words then (W.call (B.host_index x) ⨾ kept)) ≡ code
 
   pub host_call_found : (to : ℕ) (x : B.Host) (operands : List Operand) (code : Code)
-      → B.host_call (code_frame_in this.promoted (the_frame this)) stack_limit this.context this.plan t to x operands ≡ some code
+      → B.host_call (code_frame_in this.promoted (the_frame this)) link this.context this.plan t to x operands ≡ some code
       → HostCall to x operands code
   unfolding B.host_call
   host_call_found to x operands code found =
       let (home, is_home, r1) = bind_found (this.plan.home to) _ found in
       let (given, are_given, r2) = bind_found (traverse (argument_word this.context this.plan) operands) _ r1 in
       let (words, are_words, r3) =
-        bind_found (all_words (code_frame_in this.promoted (the_frame this)) stack_limit given) _ r2 in
+        bind_found (all_words (code_frame_in this.promoted (the_frame this)) link given) _ r2 in
       let (kept, is_kept, same) =
-        bind_found (B.keep_in (code_frame_in this.promoted (the_frame this)) stack_limit this.context this.plan t home) _ r3 in
+        bind_found (B.keep_in (code_frame_in this.promoted (the_frame this)) link this.context this.plan t home) _ r3 in
       record {
         home = home;
         given = given;
@@ -342,7 +343,7 @@ operand_small this {memory = memory} st a word is_word =
     value_is_word {rights = rights_in this (record { memory = memory; touched = [] })} {bytes = st.bytes} this.fits word
       ((argument_steady this st.frame.is_laid_out st.well_formed a word is_word).can st.bytes)
 
-mod _ (h : Host) (wasm : Module) (this : Activation) (t : ℕ) (helps : Helps h wasm) (stack_limit : ℕ) where
+mod _ (h : Host) (wasm : Module) (this : Activation) (t : ℕ) (helps : Helps h wasm) (link : Link) where
   abbrev cf : WasmBackend.Words.Frame
   cf = code_frame_in this.promoted (the_frame this)
 
@@ -364,7 +365,7 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (t : ℕ) (helps : Helps h 
 
     pub pushes_operands : (operands : List Operand) (given : List Word) (words : Code)
         → traverse (argument_word this.context this.plan) operands ≡ some given
-        → all_words cf stack_limit given ≡ some words
+        → all_words cf link given ≡ some words
         → (vs : Stack)
         → Leads h wasm s vs words s (reverse_aux (map i64_of (map (value (the_frame this) st.bytes) given)) vs)
     unfolding all_words
@@ -378,7 +379,7 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (t : ℕ) (helps : Helps h 
           bind_found (traverse (argument_word this.context this.plan) operands) (λ (l : List Word). some (word ∷ l)) r in
         let same_given : word ∷ rest ≡ given = some-injective _ _ same in
         let (code, is_code, r2) = bind_found (word_code cf word) _ (rw (← same_given) at are_words) in
-        let (codes, are_codes, same_code) = bind_found (all_words cf stack_limit rest) _ r2 in
+        let (codes, are_codes, same_code) = bind_found (all_words cf link rest) _ r2 in
         rw (← same_given, ← some-injective _ _ same_code)
           (leads_then h wasm (pushes_operand a word code is_word is_code vs)
             (pushes_operands operands rest codes are_rest are_codes
@@ -393,7 +394,7 @@ gives_to this locals to it = finish_with this.context (local_types this.f) local
 mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation)
     (scope : Scope this)
     (touched : List History.Access) (t : ℕ) (helps : Helps h wasm)
-    (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) (stack_limit : ℕ) where
+    (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) (link : Link) where
   abbrev target : Target
   target = platform.target
 
@@ -421,7 +422,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       (st : StandsIn this scope touched t before locals s)
       (to : Local) (home : Home) → this.plan.home to ≡ some home
       → (kept : Code)
-      → B.keep_in (code_frame_in this.promoted (the_frame this)) stack_limit this.context this.plan t home ≡ some kept
+      → B.keep_in (code_frame_in this.promoted (the_frame this)) link this.context this.plan t home ≡ some kept
       → {store' : Store} {word : ℕ} {it : Value}
       → HostExit this before (host_bytes this st) later store' word it
       → value_size this.context.declarations it ≤ 8
@@ -437,7 +438,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           let holds : Holds this.context.declarations (encoding_in this later) it (word_bytes word) =
             subst (λ d. Holds d (encoding_in this later) it (word_bytes word)) (sym this.same_declarations) exit.holds in
           let (s', leads, st') =
-            keeps_word h wasm this t helps stack_limit this.promoted this.promoted_valid (stands_back this st exit) to home is_home
+            keeps_word h wasm this t helps link this.promoted this.promoted_valid (stands_back this st exit) to home is_home
               ty listed it typed word exit.small holds short (λ _. false) (λ _ never. absurd (cc only never)) kept is_kept vs in
           subst (λ m. Then labels (now_of m trace') t' vs rest
               (run h wasm fuel (record s { store = store' }) (i64_of word ∷ vs) (kept then rest))) (sym same_m)
@@ -465,7 +466,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       (st : StandsIn this scope touched t before locals s)
       (to : Local) (home : Home) → this.plan.home to ≡ some home
       → (kept : Code)
-      → B.keep_in (code_frame_in this.promoted (the_frame this)) stack_limit this.context this.plan t home ≡ some kept
+      → B.keep_in (code_frame_in this.promoted (the_frame this)) link this.context this.plan t home ≡ some kept
       → (x : ℕ) (words : Code) {store' : Store} {word : ℕ} {it : Value}
       → HostExit this before (host_bytes this st) later store' word it
       → value_size this.context.declarations it ≤ 8

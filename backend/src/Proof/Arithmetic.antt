@@ -7,7 +7,6 @@ from Rattle.assembler.specs.Machine use load as read, signed_shr
 from RattleFunction.Proofs.Blocks use by_test
 from RattleLemmas.Bits use count_leading_zeros, count_low_ones, count_trailing_zeros
 from RattleLemmas.Proofs.Bits.Counting use count_leading_zeros_unique
-use RattleIeee.Round
 from Wasm.Memory use read_number
 from Wasm.Numbers use bit, extend, ones, run_length, shifted_right
 from Wasm.Syntax use signed

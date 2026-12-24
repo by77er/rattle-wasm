@@ -41,7 +41,7 @@ from WasmBackend.Program use Layout, module_of
 use WasmBackend.Proof.Theorem as T
 from native.Bool use eqb
 from std.Bool use Bool, false, true
-from std.List use List, [], ◌++◌, ◌∷◌
+from std.List use List, [], ◌∷◌
 from std.Option use Option, some
 from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
 

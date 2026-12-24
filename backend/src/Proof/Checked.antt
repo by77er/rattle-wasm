@@ -22,7 +22,7 @@ from RattleDenotation.Tables use builds_tables
 from RattleGuarantees.Crates use CrateCode, all_code, any_trait_id, link, with_id
 from RattleLanguage.Limits use CompilationConfig
 from RattleLanguage.Options use bind, only_if
-from RattleLanguage.Syntax use Body, Function, FunctionId, StaticId, Ty, local_types, type_overflow
+from RattleLanguage.Syntax use Function, FunctionId, StaticId, Ty, local_types, type_overflow
 from RattleLanguage.Target use Target
 from RattleLanguage.Types use Concrete, Environment, instantiate
 from RattleLanguage.Value use Value

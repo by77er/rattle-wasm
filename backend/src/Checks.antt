@@ -2,14 +2,19 @@
 --
 -- Going forward through a body, the pass keeps facts about locals (`Fact`): a local holds a word
 -- that fits (`small`), one local's integer is less than another's (`ordered`) or than nothing
--- below one (`positive`), a local holds a known boolean (`holds`), or, if a local holds a given
--- boolean, some fact (`given`). A comparison `c = x < y` (or `x >= y`) on words gives `given`
--- facts about `c`, and in each branch of `if c` they hold. An assignment forgets what it changes.
+-- below one (`positive`), a local holds a known boolean (`holds`) or a constant (`fixed`), or, if a
+-- local holds a given boolean, some fact (`given`). A comparison `c = x < y` (or `x >= y`) on words
+-- gives `given` facts about `c`, and in each branch of `if c` they hold. An assignment forgets what
+-- it changes.
 --
 -- A comparison that the facts decide (`decide`) gives a fact that its result is known, and an
 -- `if` on a known result is replaced by the branch it takes. So, for `while i < n { … }` with
 -- `i + 1` checked in the loop, the check `i > usize::MAX - 1` goes, since `i < n` and `n` fits a
 -- word; after a bounds check `i >= len` fails, the same; and `j < 1` goes once `i < j` is known.
+--
+-- `x = MaybeNan::new(2.0)` gives a constant, and an operation on such floats that reads `x` gets it as
+-- its operand, so that the backend sees it (`Bodies.as_sum`). Rattle's optimizer, which runs before, puts
+-- every other constant in the operands itself, but leaves this cast as it is.
 --
 -- Facts go no further than the code they were learned in can be left: where control joins (after
 -- a block, a loop, or an `if` both of whose branches go on) the facts are those from before it that
@@ -22,10 +27,14 @@
 from Prim.Native.Nat use ℕ
 from RattleDenotation.Coroutine use append
 from RattleGuarantees.Crates use CrateCode
+from RattleIeee.Bits use nan_bits
+from RattleIeee.Float use Format, binary32, binary64
+from RattleLanguage.Floats use is_pattern
+from RattleLanguage.Options use only_if
 from RattleLanguage.Syntax use
     Arms, Body, Function, Local, Operand, Rvalue, Statement, Ty, abort, arm, assign, binary, block,
-    bulk, call, constant, copy, exit, ge, gt, local_types, loop, lt, otherwise, read_constant,
-    return, skip, switch, unreachable, usize, vector, with_storage, with_witness, ◌⨾◌
+    bulk, call, constant, copy, exit, float, ge, gt, local_types, loop, lt, maybe_nan, otherwise, read_constant,
+    return, rounding_cast, skip, strict, switch, unreachable, usize, vector, with_storage, with_witness, ◌⨾◌
 from RattleMini.Index use Index, Indices, empty, node
 from native.Bool use eqb
 from native.List use get_elem?
@@ -40,6 +49,8 @@ pub data Fact : Type 0 where
   ordered : Local → Local → Fact
   positive : Local → Fact
   holds : Local → Bool → Fact
+  -- It holds what the constant of these bits reads as.
+  fixed : Local → Ty → (bits : ℕ) → Fact
   given : Local → Bool → Fact → Fact
 
 abbrev pub Facts : Type 0
@@ -54,6 +65,7 @@ ignores x (small z) = off x z
 ignores x (ordered a b) = off x a && off x b
 ignores x (positive z) = off x z
 ignores x (holds c _) = off x c
+ignores x (fixed z _ _) = off x z
 ignores x (given c _ f) = off x c && ignores x f
 
 abbrev pub only : (Fact → Bool) → Facts → Facts
@@ -216,6 +228,39 @@ abbrev pub learned_from : Local → Option Compare → Facts
 learned_from c (some k) = learned_on c k
 learned_from _ none = []
 
+-- ---- Constants
+
+-- The constant that a local is known to hold.
+abbrev pub constant_in : Facts → Local → Option (Ty × ℕ)
+constant_in [] _ = none
+constant_in (fixed z ty bits ∷ rest) x = cond (eqb z x) (some (ty, bits)) (constant_in rest x)
+constant_in (_ ∷ rest) x = constant_in rest x
+
+-- The operand, or the constant that it is known to read.
+abbrev pub settle : Facts → Operand → Operand
+settle facts (copy x) = elim (constant_in facts x) [ some (ty, bits) ↦ constant ty bits | none ↦ copy x ]
+settle _ a = a
+
+abbrev pub settled : Facts → Rvalue → Rvalue
+settled facts (binary op (maybe_nan f) a b) = binary op (maybe_nan f) (settle facts a) (settle facts b)
+settled _ e = e
+
+-- The bits are a number's, not a NaN's.
+abbrev pub is_number : Format → (bits : ℕ) → Bool
+is_number f bits = is_pattern f bits && not (nan_bits f bits)
+
+-- The format and bits of the constant that the expression makes a `maybe_nan`, as `MaybeNan::new(2.0)` does.
+abbrev pub wrapped : Rvalue → Option (Format × ℕ)
+wrapped (rounding_cast strict (float binary32) (maybe_nan binary32) (constant (float binary32) bits)) =
+    only_if (is_number binary32 bits) (binary32, bits)
+wrapped (rounding_cast strict (float binary64) (maybe_nan binary64) (constant (float binary64) bits)) =
+    only_if (is_number binary64 bits) (binary64, bits)
+wrapped _ = none
+
+abbrev pub fixed_by : Local → Option (Format × ℕ) → Facts
+fixed_by x (some (f, bits)) = [ fixed x (maybe_nan f) bits ]
+fixed_by _ none = []
+
 -- ---- The pass
 
 mod _ (types : List Ty) where
@@ -263,7 +308,8 @@ mod _ (types : List Ty) where
         ]
 
     pub check_statement : Facts → Statement → Checked
-    check_statement facts (assign x e) = (assign x e ⨾ skip, some (assigned facts x e))
+    check_statement facts (assign x e) =
+        (assign x (settled facts e) ⨾ skip, some (fixed_by x (wrapped e) ++ assigned facts x e))
     check_statement facts (bulk x operation sources) =
         (bulk x operation sources ⨾ skip, some (written x facts))
     check_statement facts (call x f arguments) = (call x f arguments ⨾ skip, some (written x facts))

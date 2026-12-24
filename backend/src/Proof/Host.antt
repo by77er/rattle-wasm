@@ -23,9 +23,11 @@ from RattleLanguage.Options use all, traverse
 from RattleLanguage.Syntax use AbortKind, heap_overflow, stack_overflow, table_overflow, type_overflow, user_abort
 from RattleLanguage.Target use signed_word, x86_64
 from RattleLanguage.Value use Value, bool, byte, fits, int, ptr, to_bits
+from RattleCallTable.Abi.Sysno use number
+from RattleLinux.Calls use Entry, allowed
 from RattleMemory.Memory use Memory, has_address
 from RattleMemory.Result use done
-from Wasm.Interpreter use Host, Reply
+from Wasm.Interpreter use Host
 from Wasm.Memory use page_size
 use Wasm.Memory as WM
 use Wasm.Step as WS
@@ -60,6 +62,26 @@ call_arguments number words =
 -- (`Bodies.trap_host`), with no arguments, gave no reply: so the call trapped there.
 abbrev pub Declined : Host → AbortKind → WS.Store → Type 0
 Declined h kind t = h t.history (host_index (trap_host kind)) [] t.memory ≡ none
+
+-- ---- The numbers that the host goes by
+
+-- The contract speaks of them by the names that the code has for them, so the proof would follow a wrong one
+-- there. These are the numbers in `portable/host.mjs` and `portable/host.wat`. (Those of the two hooks that end
+-- the program are pinned by `PlatformSafety.reported`.)
+numbers_are :
+    (host_index calls_system ≡ 2) × (host_index maps ≡ 3) × (host_index unmaps ≡ 4) × (host_index remaps ≡ 5)
+    × (exit_number ≡ 231) × (call_number "report" ≡ some 4294967296)
+unfolding RattleCallTable.Abi.Sysno.number RattleCallTable.Abi.Sysno.numbers
+numbers_are = (refl, refl, refl, refl, refl, refl)
+
+abbrev is_number : Option ℕ → ℕ → Bool
+is_number (some m) n = eqb m n
+is_number none _ = false
+
+-- Each call that Rattle's table lets a program make goes by its own number there: Linux's, on x86-64.
+calls_are_numbered : all (λ (it : Entry). is_number (call_number it.0) (number it.1)) allowed ≡ true
+unfolding RattleCallTable.Abi.Sysno.number RattleCallTable.Abi.Sysno.numbers
+calls_are_numbered = refl
 
 -- ---- Memory
 

@@ -161,3 +161,10 @@ python3 "$here/tools/bytes.py" Bytes "$name.wasm"
   awk '/^  \(func \(;/ { f = $2; next } /^  \(/ { f = ""; next } f != "" { gsub(/ /, ""); body[f] = body[f] $0 } END { for (f in body) if (body[f] == "call0unreachable)") print f }' |
   tr -d '(;)' | sort -n | while read -r f; do sed -n "$((f - 8))p" callees_all; done > own_stubs
 step "$(wc -c < "$name.wasm") bytes in $out/$name.wasm; $(wc -l < own_stubs) functions are stubs, listed in $out/own_stubs"
+# Such a function stops the program as a stack overflow does, which every claim allows but nobody expects.
+if [ -s own_stubs ]; then
+  "$here/ext/tools/listing" names < whole.mir > names || :
+  echo "$name: WARNING: this backend has no code for these functions; a program that calls one stops with \"overflowed\":" >&2
+  sed -E 's/.*callee ([0-9]+) .*/\1/' own_stubs | sort -u | while read -r id; do
+    echo "$name:   $(awk -v id="$id" '$1 == id { print $2; exit }' names)" >&2; done
+fi

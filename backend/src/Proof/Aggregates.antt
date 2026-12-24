@@ -28,7 +28,7 @@ from RattleMini.Simple use evaluate, run_intrinsic
 from RattleMini.Words use Command
 from WasmBackend.Proof.Assigning use same_rights
 from WasmBackend.Proof.Assigning use Poised, View, WritesHome, can_write_home, home_is, object_of, scene_at, scene_in, view_of
-from WasmBackend.Proof.Homes use home_address, home_facts, homes_are_apart, is_ordered, value_is_of
+from WasmBackend.Proof.Homes use home_address, home_facts, homes_are_apart, value_is_of
 from WasmBackend.Proof.Moves use giving, if_found, if_passes, no_action, picking
 from RattleMiniProof.Arithmetic.Terms use gives_of_long, word_is_long
 from RattleMiniProof.Encodings.Laws use holds_field

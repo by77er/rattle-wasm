@@ -10,7 +10,7 @@
 -- area is one of MIR's runs, and the one the code follows. The area is always the code's to reach
 -- (`Frame.rights_in`), so making the copy changes no rights.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.x64_refinement.specs.Lemmas.Values use cond_found
 from RattleBehavior.Locals use layout_of_local
 from RattleDenotation.Context use performs, type_layout
@@ -38,7 +38,6 @@ from RattleMemory.Memory use
     Block, Memory, allocate, find_block, has_address, is_clear_of, new_block, pointer_into,
     thread_local
 from RattleMemory.ThreadLocals use is_copy_of, own_copy
-from RattleMini.Words use Word
 from RattleFunction.Processor use Setting
 from RattleMini.Item use Places, local_item
 from RattleMini.Operands use item_address
@@ -65,7 +64,7 @@ from native.List use get_elem?, length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Option use none, none-ne-some, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ## Lists

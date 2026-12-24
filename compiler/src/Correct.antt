@@ -3,7 +3,8 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Context use Action, Context, as_bool, as_pointer, gives, has_type, performs
 from RattleDenotation.Denotation use
-    Flow, aborting, after_block, choose_nans, after_iteration, and_then, exiting, finish_with, normally, or_fault, reserving, returning, run_action, run_body, run_rvalue, run_statement
+    Flow, aborting, after_block, choose_nans, after_iteration, and_then, exiting, finish_with, normally, or_fault,
+    reserving, run_action, run_body, run_rvalue, run_statement
 from RattleDenotation.Expressions use Locals, evaluate, gives_in, read, update
 from RattleDenotation.Operations use Call, Op, for_tables, on_memory
 from RattleDenotation.Tables use late_method
@@ -22,9 +23,9 @@ from RattleMemory.Memory use Memory, perform_memory
 use RattleMemory.Result as R
 from RattleTrees.Node use fault, fin, ret, ◌⊕◌
 from RattleTrees.Proofs.Tree use again, iterate_unfold, root-node
-from RattleTrees.Tree use Tree, iterate, node, pure, root, step, ◌>>=◌
+from RattleTrees.Tree use Tree, iterate, node, pure, step, ◌>>=◌
 from Wasm.Interpreter use
-    Host, Outcome, Spent, Trapped, after_label, branching, compute, finished, out_of_fuel, perform, returning, run, trapping
+    Host, Outcome, Spent, Trapped, after_label, branching, compute, finished, out_of_fuel, perform, run, trapping
 from Wasm.Memory use page_size, read_number
 from Wasm.Step use Stack, State, split
 use Wasm.Syntax as W
@@ -33,10 +34,10 @@ from WasmCompiler.Blocks use Holds, in_list, loads, set_other, set_same, stored,
 from WasmCompiler.Compile use body_code, operand_code, operator_code, rvalue_code, statement_code, under, wasm
 from WasmCompiler.Reaches use
     End, Reaches, aborted, aborts, aborts-bind, chooses, ends, faulted, faults, faults-bind, misuses, reaches-bind, remembers, returned
-from WasmCompiler.Straight use Goes, execute, goes, is_straight, straight
+from WasmCompiler.Straight use execute, goes, is_straight, straight
 from WasmCompiler.Values use difference_bits, only_if-some, product_bits, sum_bits, word_bits
 from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
-from native.List use get_elem?, get_elem?-eq-none, length, length-set, set
+from native.List use get_elem?, length, length-set, set
 from std.Bool use Bool, cond, false, true, true≢false
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌

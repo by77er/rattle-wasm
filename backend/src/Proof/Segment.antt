@@ -4,13 +4,13 @@
 -- before the end of the one before. A pointer's bytes are its item's address, as the bootstrap's
 -- `byte_at` says (`bootstrap/proof/src/Data/Chunks.antt` in Rattle, Apache-2.0, Anthropic PBC).
 
-from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from native.Nat use mod-lt
 from Rattle.x64_refinement.specs.Convention use word_bytes
 from RattleLanguage.Options use is_some, only_if
 from RattleLanguage.Proofs.Options use bind_found, only_if_found
 from RattleLanguage.Syntax use StaticId
-from RattleMini.Chunks use Chunk, Datum, literal, pointer, size_of, total, zeros
+from RattleMini.Chunks use Chunk, Datum, literal, pointer, total, zeros
 from RattleMini.Data use digits
 from RattleMini.Item use Item, Places
 from RattleMini.Source use Source
@@ -23,7 +23,7 @@ from native.List use get_elem?, get_or, length, replicate
 from std.Bool use Bool, false, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Option use none-ne-some, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ---- Lists

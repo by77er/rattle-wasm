@@ -1,0 +1,121 @@
+-- The parameters that a function takes (`Bodies.parameter_count`): of six values, its first locals', the first ones.
+-- The others are 0, as its first own locals are.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Wasm.Syntax as W
+from Wasm.Numbers use zero_of
+from Wasm.Step use same_type, same_types
+from Wasm.Syntax use FunctionType, i64_of
+use WasmBackend.Bodies as B
+from WasmBackend.Bodies use function_type, parameter_count
+from native.List use get_elem?, length, length-replicate, replicate, take
+from std.Bool use Bool, false, true
+from std.List use List, [], map, reverse_aux, ◌++◌, ◌∷◌
+from std.Option use some, some-injective
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- The frame pointer, the first four words, with zeros for those that there aren't, and the result's address.
+abbrev pub six_words : (pointer result : ℕ) → List ℕ → List W.Value
+six_words pointer result words =
+    i64_of pointer ∷ (map i64_of (take 4 (words ++ replicate 4 0)) ++ (i64_of result ∷ []))
+
+abbrev pub taken : FunctionType → List W.Value → List W.Value
+taken type params = take (length type.parameters) params
+
+pub six_length : (pointer result : ℕ) (words : List ℕ) → length (six_words pointer result words) ≡ 6
+unfolding replicate
+six_length _ _ [] = refl
+six_length _ _ (_ ∷ []) = refl
+six_length _ _ (_ ∷ _ ∷ []) = refl
+six_length _ _ (_ ∷ _ ∷ _ ∷ []) = refl
+six_length _ _ (_ ∷ _ ∷ _ ∷ _ ∷ _) = refl
+
+pub at_most_six : (count : ℕ) (by_address : Bool) → length (function_type count by_address).parameters ≤ 6
+unfolding replicate
+at_most_six _ true = omega only
+at_most_six count false = omega only (length-replicate (1 + min count 4) (W.int W.i64))
+
+pub gives_two : (count : ℕ) (by_address : Bool) → length (function_type count by_address).results ≡ 2
+unfolding replicate
+gives_two _ _ = refl
+
+-- What a call of each kind passes.
+pub taken_few : (pointer result : ℕ) (words : List ℕ)
+    → taken (function_type (length words) false) (six_words pointer result words)
+      ≡ i64_of pointer ∷ map i64_of (take 4 words)
+unfolding replicate
+taken_few _ _ [] = refl
+taken_few _ _ (_ ∷ []) = refl
+taken_few _ _ (_ ∷ _ ∷ []) = refl
+taken_few _ _ (_ ∷ _ ∷ _ ∷ []) = refl
+taken_few _ _ (a ∷ b ∷ c ∷ d ∷ rest) =
+    let four : min (length (a ∷ b ∷ c ∷ d ∷ rest)) 4 ≡ 4 = omega only in rw four refl
+
+pub taken_all : (pointer result : ℕ) (words : List ℕ)
+    → taken (function_type (length words) true) (six_words pointer result words) ≡ six_words pointer result words
+unfolding replicate
+taken_all _ _ [] = refl
+taken_all _ _ (_ ∷ []) = refl
+taken_all _ _ (_ ∷ _ ∷ []) = refl
+taken_all _ _ (_ ∷ _ ∷ _ ∷ []) = refl
+taken_all _ _ (_ ∷ _ ∷ _ ∷ _ ∷ _) = refl
+
+-- So a function's first six locals are the six values, by argument or by default: it is run with the parameters
+-- that its type has, and the rest are its first own locals.
+pub first_locals : (by_address : Bool) (pointer result : ℕ) (words : List ℕ) (own : List W.ValueTy)
+    → (by_address ≡ false → result ≡ 0)
+    → taken (function_type (length words) by_address) (six_words pointer result words)
+        ++ map zero_of (B.words (6 - parameter_count (length words) by_address) ++ own)
+      ≡ six_words pointer result words ++ map zero_of own
+unfolding replicate
+first_locals true _ _ [] _ _ = refl
+first_locals true _ _ (_ ∷ []) _ _ = refl
+first_locals true _ _ (_ ∷ _ ∷ []) _ _ = refl
+first_locals true _ _ (_ ∷ _ ∷ _ ∷ []) _ _ = refl
+first_locals true _ _ (_ ∷ _ ∷ _ ∷ _ ∷ _) _ _ = refl
+first_locals false _ _ [] _ none = rw (none refl) refl
+first_locals false _ _ (_ ∷ []) _ none = rw (none refl) refl
+first_locals false _ _ (_ ∷ _ ∷ []) _ none = rw (none refl) refl
+first_locals false _ _ (_ ∷ _ ∷ _ ∷ []) _ none = rw (none refl) refl
+first_locals false _ _ (a ∷ b ∷ c ∷ d ∷ rest) _ none =
+    let four : min (length (a ∷ b ∷ c ∷ d ∷ rest)) 4 ≡ 4 = omega only in rw (four, none refl) refl
+
+same_count : (a b : List W.ValueTy) → same_types a b ≡ true → length a ≡ length b
+same_count [] [] _ = refl
+same_count (_ ∷ a) (_ ∷ b) same = ap suc (same_count a b (grind_qf only same))
+same_count [] (_ ∷ _) never = absurd (cc only never)
+same_count (_ ∷ _) [] never = absurd (cc only never)
+
+pub same_lengths : (a b : FunctionType) → same_type a b ≡ true
+    → (length a.parameters ≡ length b.parameters) × (length a.results ≡ length b.results)
+same_lengths a b same =
+    (same_count a.parameters b.parameters (grind_qf only same), same_count a.results b.results (grind_qf only same))
+
+-- A value pushed after others is above them.
+pub pushed_last : {A : Type 0} (l : List A) (x : A) (vs : List A) → reverse_aux (l ++ (x ∷ [])) vs ≡ x ∷ reverse_aux l vs
+pushed_last [] _ _ = refl
+pushed_last (a ∷ l) x vs = pushed_last l x (a ∷ vs)
+
+-- A word among the first four, and the result's address.
+pub six_word : (pointer result : ℕ) (words : List ℕ) (more : List W.Value) (index w : ℕ)
+    → index < 4 → get_elem? words index ≡ some w
+    → get_elem? (six_words pointer result words ++ more) (1 + index) ≡ some (i64_of w)
+six_word pointer result words more index w few found =
+    let at : 1 + index ≡ suc index = omega only in
+    ap (get_elem? (six_words pointer result words ++ more)) at ∙ in_taken 4 words index few found
+  where
+    in_taken : (n : ℕ) (l : List ℕ) (j : ℕ) → j < n → get_elem? l j ≡ some w
+        → get_elem? ((map i64_of (take n (l ++ replicate 4 0)) ++ (i64_of result ∷ [])) ++ more) j ≡ some (i64_of w)
+    in_taken zero _ _ never _ = absurd (omega only never)
+    in_taken (suc _) [] _ _ never = absurd (cc only never)
+    in_taken (suc _) (x ∷ _) zero _ is = ap (λ y. some (i64_of y)) (some-injective _ _ is)
+    in_taken (suc n) (_ ∷ l) (suc j) below is = in_taken n l j (omega only below) is
+
+pub six_result : (pointer result : ℕ) (words : List ℕ) (more : List W.Value)
+    → get_elem? (six_words pointer result words ++ more) 5 ≡ some (i64_of result)
+unfolding replicate
+six_result _ _ [] _ = refl
+six_result _ _ (_ ∷ []) _ = refl
+six_result _ _ (_ ∷ _ ∷ []) _ = refl
+six_result _ _ (_ ∷ _ ∷ _ ∷ []) _ = refl
+six_result _ _ (_ ∷ _ ∷ _ ∷ _ ∷ _) _ = refl

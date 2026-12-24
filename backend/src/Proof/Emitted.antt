@@ -6,9 +6,9 @@
 -- `first_is_new`, `kept`, `unrolled`, `listed`, `differ`, `distinct`). Here an item's address is
 -- the image's start and its offset in the data segment, and a static needs no reserved id.
 
-from Prim.Native.Nat use Fin, min, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use Fin, min, suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.runtime_theory.specs.Lemmas.Memory.Statics use AreDistinct, Each
-from RattleDenotation.Context use Context, concrete, type_layout
+from RattleDenotation.Context use Context, concrete
 from RattleDenotation.Program use Program
 from RattleFunction.Agreement use Encodes, block_is, is_real
 from RattleFunction.Processor use Encoding
@@ -36,7 +36,7 @@ from RattleMiniProof.Host use Describes, IsAt
 from RattleMiniProof.Objects.Layouts use extent_agrees
 from WasmBackend.Program use Tree, data_bytes, datum_of, has_static, image, places_in
 from RattleMiniProof.Data.Chunks use byte_at
-from WasmBackend.Proof.Segment use Placed, in_data
+from WasmBackend.Proof.Segment use in_data
 from WasmBackend.Proof.Starting use IsEmitted
 from native.Bool use eqb, ltb
 from native.List use get_elem?, get_or, length

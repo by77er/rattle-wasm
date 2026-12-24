@@ -4,8 +4,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
 from Wasm.Interpreter use
-    Host, Outcome, Spent, after_label, branching, compute, finished, out_of_fuel, perform, returning, run, stuck,
-    trapping
+    Host, Outcome, after_label, branching, compute, finished, out_of_fuel, perform, returning, run, stuck, trapping
 from Wasm.Step use Stack, State, Store, split
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, FunctionType, Instr, Module, ValueTy, done, i32_of, ◌then◌, ◌⨾◌

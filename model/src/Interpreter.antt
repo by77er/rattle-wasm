@@ -12,11 +12,10 @@ from Wasm.Numbers use
 from Wasm.Step use
     Event, Stack, State, Store, answered, entered, entry_in, is_reply, same_type, split, with_memory
 from Wasm.Syntax use
-    Code, FunctionType, Instr, Module, binary, block, br, br_if, br_table, call, call_indirect, change, compare,
-    const, done, drop, eqz, float_binary, float_compare, float_of, float_unary, function_in,
-    global_get, global_set, host, i32_of, i64_of, if, load, load_float, local_get, local_set,
-    local_tee, loop, memory_copy, memory_fill, memory_grow, memory_size, nop, own, return, select,
-    store, store_float, type_of, unary, unreachable, ◌⨾◌
+    Code, FunctionType, Instr, Module, binary, block, br, br_if, br_table, call, call_indirect, change, compare, const,
+    done, drop, eqz, float_binary, float_compare, float_of, float_unary, function_in, global_get, global_set, host,
+    i32_of, if, load, load_float, local_get, local_set, local_tee, loop, memory_copy, memory_fill, memory_grow,
+    memory_size, nop, own, return, select, store, store_float, type_of, unary, unreachable, ◌⨾◌
 from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, get_or, length, set
 from std.Bool use cond, ◌&&◌

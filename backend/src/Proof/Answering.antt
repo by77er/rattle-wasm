@@ -6,16 +6,16 @@
 -- `answers_at (suc depth)` says (`Answered`): a call it makes runs with less fuel, so `Answered depth`
 -- gives the calls of `Answered (suc depth)`, and induction on the fuel gives every depth.
 
+from WasmBackend.Proof.Signatures use taken
 from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
 from RattleDenotation.Operations use Call, Invocation, Op
 from RattleLanguage.Syntax use AbortKind
-from RattleLanguage.Target use Target
 from RattleLanguage.Value use Value
 from RattleMemory.Memory use Memory
 from RattleMini.Item use Places
 from RattleFunction.Processor use Setting
 from RattleTrees.Tree use Tree
-from Wasm.Interpreter use Spent, Trapped, Host, Outcome, out_of_fuel, run, trapping
+from Wasm.Interpreter use Host, Outcome, out_of_fuel, run, trapping
 from Wasm.Step use Stack, State, Store
 use Wasm.Syntax as W
 from Wasm.Syntax use Module, i64_of
@@ -75,7 +75,7 @@ mod _ (h : Host) (m : Module) (platform : Platform) (enter : Invocation → Tree
       → Seen platform store.history (calls_in trace)
       → fuel ≤ depth
       → Ends h platform setting image places (answers_at platform enter (suc depth) (now_of memory trace) i) entry
-          (run h m fuel (record { store = store; locals = params ++ map zero_of f.locals }) [] f.body)
+          (run h m fuel (record { store = store; locals = taken f.type params ++ map zero_of f.locals }) [] f.body)
 
   -- With no fuel, nothing happens.
   pub answered_zero : Answered zero

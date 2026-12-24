@@ -1,37 +1,32 @@
 -- What the interpreter finds is what the steps of `Step` do.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌/◌
-from RattleIeee.Float use Float, fin, inf, is_nan, nan
+from RattleIeee.Float use Float, fin, inf, nan
 from Wasm.Floats use
-    Answer, Changed, allows, answers, are_canonical, bits, canonical_bits, changed, chosen,
-    float_binary_of, float_unary_of, float_width, ill_typed, is_arithmetic, is_canonical, is_float,
-    is_int, is_value, number, settled
+    Answer, Changed, allows, answers, are_canonical, bits, changed, chosen, float_binary_of, float_unary_of,
+    float_width, ill_typed, is_float, is_int, is_value, number, settled
 from Wasm.Interpreter use
     Host, Outcome, Reply, after_call, after_host, after_label, branching, compute, finish_change,
     finished, out_of_fuel, perform, returning, run, stuck, trapping
-from Wasm.Memory use Memory, is_inside, size_of
+from Wasm.Memory use is_inside, size_of
 from Wasm.Numbers use binary_bits, value, width
 from Wasm.Step use
-    Becomes, Next, Stack, State, Step, Steps, Store, a_float, a_value, an_int, answered, asks,
-    binaries, binary_traps, branches, calls, calls_entry, changes, compares, computes,
-    computes_trap, consts, copies, copy_traps, drops, ends_exhausted, ends_trapped, enters_block,
-    enters_if, enters_loop, entered, entry_in, exhausted, fill_traps, fills, float_binaries,
-    float_compares, float_unaries, frame_exhausts, frame_traps, further, gets_global, gets_local,
-    going, grows, here, host_ends, inside_frame, inside_label, is_reply, label_exhausts,
-    label_traps, leaves_frame, leaves_label, load_float_traps, load_traps, loads, loads_float,
-    no_entry, no_int, nops, passes_label, picks, reaches_label, refuses_growth, returns,
-    returns_through, same_type, selects, sets_global, sets_local, sizes, split, stops,
-    store_float_traps, store_traps, stores, stores_float, tees_local, tests, trapped, unaries,
-    wrong_entry
+    Becomes, Next, Stack, State, Step, Steps, Store, a_float, a_value, an_int, asks, binaries, binary_traps, branches,
+    calls, calls_entry, changes, compares, computes, computes_trap, consts, copies, copy_traps, drops, ends_trapped,
+    enters_block, enters_if, enters_loop, entered, entry_in, fill_traps, fills, float_binaries, float_compares,
+    float_unaries, frame_traps, further, gets_global, gets_local, going, grows, here, host_ends, inside_frame,
+    inside_label, is_reply, label_traps, leaves_frame, leaves_label, load_float_traps, load_traps, loads, loads_float,
+    no_entry, no_int, nops, passes_label, picks, reaches_label, refuses_growth, returns, returns_through, same_type,
+    selects, sets_global, sets_local, sizes, split, stops, store_float_traps, store_traps, stores, stores_float,
+    tees_local, tests, trapped, unaries, wrong_entry
 from Wasm.Syntax use
-    BinaryOp, Callee, Code, Conversion, FloatTy, Function, FunctionType, Instr, Module, Ty, Value,
-    Width, binary, block, br, br_if, br_table, call, call_indirect, change, compare, const, done,
-    drop, eqz, f32, f64, float_binary, float_compare, float_of, float_unary, frame, function_in,
-    global_get, global_set, host, i32, i32_of, i64, i64_of, if, label, load, load_float, local_get,
-    local_set, local_tee, loop, memory_copy, memory_fill, memory_grow, memory_size, nop, own,
+    BinaryOp, Callee, Code, Conversion, FloatTy, FunctionType, Instr, Module, Ty, Value, binary, block, br, br_if,
+    br_table, call, call_indirect, change, compare, const, done, drop, eqz, f32, f64, float_binary, float_compare,
+    float_of, float_unary, frame, function_in, global_get, global_set, host, i32, i32_of, i64, i64_of, if, label, load,
+    load_float, local_get, local_set, local_tee, loop, memory_copy, memory_fill, memory_grow, memory_size, nop, own,
     return, select, store, store_float, type_of, unary, unreachable, ◌then◌, ◌⨾◌
 from native.Bool use eqb, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb, ltb-eq-true_iff
-from native.List use get_elem?, get_or, length
+from native.List use get_elem?, length
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], append-nil, ◌++◌, ◌∷◌
 from std.Option use Option, none, some

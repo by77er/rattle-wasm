@@ -3,7 +3,6 @@
 
 -- Tables, and the functions that they and pointers lead to.
 
-from RattleLanguage.Target use Target
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Instructions use Bits64
 use Rattle.assembler.specs.Machine as Machine
@@ -12,8 +11,6 @@ from RattleDenotation.Context use Context
 use RattleDenotation.Expressions as Mir
 from RattleDenotation.Expressions use Locals, as_witness, callee_too_deep, declares_method, holds_of, impl_of, method_of, part_too_deep, read_callee, read_generic, read_known, read_pointee
 from RattleDenotation.Intrinsics use as_callee
-from RattleDenotation.Tables use if_late
-from RattleFunction.Processor use function
 from RattleFunction.Proofs.Blocks use by_test
 from RattleLanguage.Options use bind, is_some, traverse
 from RattleLanguage.Proofs.Options use bind_found, only_if_found
@@ -21,12 +18,11 @@ use RattleLanguage.Syntax as Syntax
 from RattleLanguage.Syntax use FunctionRef, GenericArg, Impl, Operand, TraitId, from_table, indirect, known, method, table_part
 from RattleLanguage.Types use Concrete, Declarations, from_args, instantiate, lookup, part_of, witness_of
 from RattleLanguage.Value use Callee, Value, ptr, to_function, to_table
-from RattleMini.Item use descriptor_item, function_item, table_item
+from RattleMini.Item use descriptor_item, table_item
 from RattleMini.Objects use plus
-from RattleMini.Operands use callee_code, callee_pointer, code_behind, item_address, pointer_to, read_word, table, word_at
+from RattleMini.Operands use callee_pointer, code_behind, item_address, pointer_to, read_word, table, word_at
 from RattleMini.Words use Word, load
 from WasmBackend.Proof.Assigning use Poised, scene_at, view_of
-from WasmBackend.Proof.Homes use is_ordered
 from RattleMiniProof.Host use HasWord, IsAt
 from WasmBackend.Proof.Image use HasTables
 from RattleMiniProof.Invariant use Heap

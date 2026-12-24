@@ -17,11 +17,12 @@ from Wasm.Syntax use
     store_float, sub, times, to_float, to_int, trunc, truncate, truncate_saturating, unary, unequal,
     unreachable, unsigned, wrap_i64, xor, ◌⨾◌
 from Wasm.Leb use s32, s33, s64, u32
-from native.Bool use ltb
-from native.List use length
-from std.Bool use Bool, cond, false
-from std.List use List, [], ◌++◌, ◌∷◌
+from native.Bool use eqb, eqb-eq-true_iff, ltb
+from native.List use length, replicate
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
 
 abbrev Bytes : Type 0
 Bytes = List ℕ
@@ -33,11 +34,51 @@ number = u32
 abbrev vector : (count : ℕ) → Bytes → Bytes
 vector count items = number count ++ items
 
-ty_code : ValueTy → ℕ
+pub ty_code : ValueTy → ℕ
 ty_code (int i32) = 0x7f
 ty_code (int i64) = 0x7e
 ty_code (float f32) = 0x7d
 ty_code (float f64) = 0x7c
+
+-- ---- Locals
+
+-- Locals of one type in a row are a group: how many they are, and their type.
+abbrev Groups : Type 0
+Groups = List (ℕ × ℕ)
+
+with_local : (code : ℕ) → Groups → Groups
+with_local code [] = [ (1, code) ]
+with_local code ((count, other) ∷ rest) =
+    cond (eqb code other) ((suc count, other) ∷ rest) ((1, code) ∷ (count, other) ∷ rest)
+
+pub local_groups : List ValueTy → Groups
+local_groups [] = []
+local_groups (ty ∷ rest) = with_local (ty_code ty) (local_groups rest)
+
+group_entries : Groups → Bytes
+group_entries [] = []
+group_entries ((count, code) ∷ rest) = number count ++ code ∷ group_entries rest
+
+-- The groups say the function's locals, in order.
+pub ungrouped : Groups → List ℕ
+ungrouped [] = []
+ungrouped ((count, code) ∷ rest) = replicate count code ++ ungrouped rest
+
+one_more : (code : ℕ) (groups : Groups) → ungrouped (with_local code groups) ≡ code ∷ ungrouped groups
+unfolding ungrouped with_local replicate
+one_more _ [] = refl
+one_more code ((count, other) ∷ rest) = by_test (eqb code other) refl
+  where
+    by_test : (b : Bool) → eqb code other ≡ b
+        → ungrouped (cond b ((suc count, other) ∷ rest) ((1, code) ∷ (count, other) ∷ rest))
+          ≡ code ∷ ungrouped ((count, other) ∷ rest)
+    by_test true same = let is : code ≡ other = (eqb-eq-true_iff code other).0 same in rw is refl
+    by_test false _ = refl
+
+pub same_locals : (locals : List ValueTy) → ungrouped (local_groups locals) ≡ map ty_code locals
+unfolding ungrouped local_groups
+same_locals [] = refl
+same_locals (ty ∷ rest) = one_more (ty_code ty) (local_groups rest) ∙ ap (ty_code ty ∷◌) (same_locals rest)
 
 tys : List ValueTy → Bytes
 tys [] = []
@@ -181,8 +222,10 @@ mod _ (types : FunctionType → ℕ) where
     instr nop = [ 0x01 ]
     instr (block type body) = 0x02 ∷ block_type type ++ code body ++ [ 0x0b ]
     instr (loop type body) = 0x03 ∷ block_type type ++ code body ++ [ 0x0b ]
-    instr (if type on_true on_false) =
-        0x04 ∷ block_type type ++ code on_true ++ 0x05 ∷ code on_false ++ [ 0x0b ]
+    -- An empty `else` is left out.
+    instr (if type on_true done) = 0x04 ∷ block_type type ++ code on_true ++ [ 0x0b ]
+    instr (if type on_true (first ⨾ rest)) =
+        0x04 ∷ block_type type ++ code on_true ++ 0x05 ∷ code (first ⨾ rest) ++ [ 0x0b ]
     instr (br depth) = 0x0c ∷ number depth
     instr (br_if depth) = 0x0d ∷ number depth
     instr (br_table depths last) =
@@ -221,13 +264,10 @@ mod _ (types : FunctionType → ℕ) where
     code done = []
     code (first ⨾ rest) = instr first ++ code rest
 
-  local_groups : List ValueTy → Bytes
-  local_groups [] = []
-  local_groups (ty ∷ rest) = 0x01 ∷ ty_code ty ∷ local_groups rest
-
   function_body : Function → Bytes
   function_body f =
-      let body = vector (length f.locals) (local_groups f.locals) ++ code f.body ++ [ 0x0b ] in
+      let groups = local_groups f.locals in
+      let body = vector (length groups) (group_entries groups) ++ code f.body ++ [ 0x0b ] in
       number (length body) ++ body
 
   bodies : List Function → Bytes

@@ -3,7 +3,18 @@
 -- Which function runs is given by the name's word (`Calling`, proved in `Direct` and `Indirect` from the link
 -- step's facts), and what it does by the compiled functions' own proof one level of calls down (`Callees`).
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
+from RattleLanguage.Syntax use stack_overflow
+from Wasm.Interpreter use trapping
+from Wasm.Syntax use FunctionType
+from WasmBackend.Bodies use overflows
+from WasmBackend.Bodies use stops as stopping_code
+from WasmBackend.Proof.Host use Declined
+from WasmBackend.Proof.Kept use Spends
+from WasmBackend.Proof.Reaches use aborted
+from WasmBackend.Proof.Signatures use taken
+from std.Logic use ◌⊎◌
+from WasmBackend.Bodies use Link
+from Prim.Native.Nat use suc, ℕ, ◌≤◌
 from RattleDenotation.Expressions use Locals
 from RattleDenotation.Operations use Call, Invocation, Op
 from RattleLanguage.Value use Value
@@ -29,9 +40,9 @@ from WasmBackend.Proof.Frame use Activation, Scope, StandsP, the_frame
 from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Trace, Answers, calls
 from WasmBackend.Proof.WordCode use Helps, code_frame, code_frame_in
 from RattleDenotation.Denotation use Flow
-from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, faulted, returned
+from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, returned
 from native.List use length
-from std.List use List, [], ◌∷◌
+from std.List use List, []
 from std.Logic use inr
 from std.Option use some
 from RattleDenotation.Expressions use callee_too_deep, read_callee
@@ -42,11 +53,10 @@ from RattleMini.Operands use callee_code
 from RattleMini.Words use Word
 from WasmBackend.Bodies use call_target
 from Wasm.Step use Store
-from native.List use replicate, take
 from WasmBackend.Proof.Convention use Entry
 from WasmBackend.Proof.Answering use Ends
 from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of
-from std.Path use ap, refl, ◌≡◌
+from std.Path use ◌≡◌
 
 -- ---- MIR's call node
 
@@ -71,43 +81,41 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (Fits
   called is answer (hands_back it gives heard e) = hands_back (calls is answer it) gives heard e
   called is answer (strays it gives) = strays (calls is answer it) gives
 
--- At most `n` elements are taken.
 -- ---- What the call does, from the state at the call
 
 mod _ (h : Host) (wasm : Module) (answers : Answers) (IsFor : ℕ → W.Function → Invocation → Type 0) where
-  -- From the state at the call `s`, with the parameters on the stack, the call's code then `rest`:
-  -- the fuel runs out, MIR's call faults, or a function compiled for the call runs, with less fuel,
-  -- and the caller goes on with what it gives back.
+  -- From the state at the call `s`, with the parameters on the stack, the call's code then `rest`: the fuel runs
+  -- out; the program stops, as MIR's call may when it reserves the callee's frame; or a function compiled for the
+  -- call runs, with less fuel, and the caller goes on with what it gives back. `params` are the callee's first six
+  -- locals.
   pub data Through (m : Memory) (s : State) (i : Invocation) (params : List W.Value) (vs : Stack)
       (rest : Code) (fuel : ℕ) : Outcome → Type 0 where
     short : {t : Store} → t.history ≡ s.store.history → Through m s i params vs rest fuel (out_of_fuel t)
-    faults_anyway : {o : Outcome}
-        → ((trace : Trace) → (m' : Now) × answers (now_of m trace) i m' faulted)
-        → Through m s i params vs rest fuel o
+    refused : {t : Store} → t.history ≡ s.store.history → Declined h stack_overflow t
+        → ((trace : Trace) → answers (now_of m trace) i (now_of m trace) (aborted stack_overflow))
+        → Through m s i params vs rest fuel (trapping t)
     enters : {g g' : ℕ} (x : ℕ) (f : W.Function) → IsFor x f i
         → suc g ≤ fuel → g' ≤ fuel
         → Through m s i params vs rest fuel
             (after_it h wasm g' rest
               (after_call 2 s vs
-                (run h wasm g (record { store = s.store; locals = params ++ map zero_of f.locals }) [] f.body)))
+                (run h wasm g (record { store = s.store; locals = taken f.type params ++ map zero_of f.locals }) [] f.body)))
 
--- ---- Lists of words
+-- What refusing a call takes: the code that stops the program does so, and MIR's call may abort as it starts.
+pub record Refusals (h : Host) (wasm : Module) (answers : Answers) : Type 0 where
+  pub stops : (rest : Code) (fuel : ℕ) (s : State) (vs : Stack)
+      → Spends s (run h wasm fuel s vs (stopping_code overflows then rest))
+        ⊎ ((run h wasm fuel s vs (stopping_code overflows then rest) ≡ trapping s.store)
+          × Declined h stack_overflow s.store)
+  pub declined : (t : Store) → Declined h stack_overflow t
+  pub aborts : (i : Invocation) (m : Memory) (trace : Trace)
+      → answers (now_of m trace) i (now_of m trace) (aborted stack_overflow)
 
--- Six slots, whatever the words: the first ones, then the padding.
-pub slots_length : {A : Type 0} (z : A) (n k : ℕ) (xs : List A) → n ≤ k
-    → length (take n (xs ++ replicate k z)) ≡ n
-unfolding replicate
-slots_length _ zero _ _ _ = refl
-slots_length z (suc n) k (_ ∷ xs) le = ap suc (slots_length z n k xs (omega only le))
-slots_length z (suc n) (suc k) [] le = ap suc (slots_length z n k [] (omega only le))
-slots_length _ (suc _) zero [] le = absurd (omega only le)
-
--- Code joined in six pieces, then the rest.
 -- ---- The call statement
 
 mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation) (touched : List History.Access)
     (t : ℕ) (helps : Helps h wasm) (Gives : Scope this → Memory → Value → State → Stack → Type 0) (limit : ℕ)
-    (stack_limit : ℕ) (result : Concrete) (IsFor : ℕ → W.Function → Invocation → Type 0) where
+    (link : Link) (result : Concrete) (IsFor : ℕ → W.Function → Invocation → Type 0) where
   abbrev cf : WasmBackend.Words.Frame
   cf = code_frame (the_frame this)
 
@@ -116,12 +124,12 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       (st : StandsP this promoted scope touched t memory locals s) (name : FunctionRef) (word : Word) : Type 0 where
     pub shallow : callee_too_deep this.context locals name ≡ false
     pub through : (callee : Callee) → read_callee this.context locals name ≡ some callee
-        → (values : List Value) (result' : Concrete) (how : Code) (params : List W.Value)
-        → call_target (code_frame_in promoted (the_frame this)) stack_limit word (length values) ≡ some how
-        → length params ≡ 6
+        → (values : List Value) (result' : Concrete) (how : Code) (params : List W.Value) (type : FunctionType)
+        → call_target (code_frame_in promoted (the_frame this)) link word type ≡ some how
+        → length type.parameters ≤ length params → length type.results ≡ 2
         → (vs : Stack) (rest : Code) (fuel : ℕ)
         → Through h wasm answers IsFor memory s (Invocation.call callee values result') params vs rest fuel
-            (run h wasm fuel s (reverse_aux params vs) (how then rest))
+            (run h wasm fuel s (reverse_aux (taken type params) vs) (how then rest))
 
   abbrev pub Calling : List Promoted → Type 0
   Calling promoted =
@@ -140,5 +148,5 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       → Seen platform store.history (calls_in trace)
       → suc g ≤ limit
       → Ends h platform this.setting this.image this.places (answers (now_of memory trace) i) entry
-          (run h wasm g (record { store = store; locals = params ++ map zero_of f.locals }) [] f.body)
+          (run h wasm g (record { store = store; locals = taken f.type params ++ map zero_of f.locals }) [] f.body)
 

@@ -5,7 +5,7 @@
 -- `initial_memory` gives, with each static where the data segment puts it (`starts`). What is
 -- assumed: that the host keeps its contract (`Host.HostContract`).
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌, ◌<◌, ◌^◌
 from RattleLanguage.Syntax use StaticId, Ty, u8
 from RattleLanguage.Target use x86_64
 from RattleLanguage.Types use Concrete, scalar
@@ -26,8 +26,7 @@ from WasmBackend.Program use
     main_is_first,
     Layout, Tree, data_bytes, entry, has_static, image, laid, leaf, module_of, numbered, page,
     places_in
-from WasmBackend.Proof.Emitted use is_at, placement, program
-from WasmBackend.Proof.Frame use Activation
+from WasmBackend.Proof.Emitted use is_at, placement
 from WasmBackend.Proof.Held use has_tables, locals_in_segment, locals_ready
 from WasmBackend.Proof.Image use HasTables
 from WasmBackend.Proof.Launching use

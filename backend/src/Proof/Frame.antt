@@ -37,7 +37,7 @@ from Wasm.Step use State
 from WasmBackend.Proof.Exposed use ExposedAreReal
 from WasmBackend.Proof.Areas use Ready
 from WasmBackend.Proof.Commands use Room
-from WasmBackend.Proof.WordCode use Shows, ShowsIn
+from WasmBackend.Proof.WordCode use ShowsIn
 from WasmBackend.Words use Promoted, inside_frame, valid
 from WasmBackend.Bodies use fits_two_words
 from native.List use get_elem?

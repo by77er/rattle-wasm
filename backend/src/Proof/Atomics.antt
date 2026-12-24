@@ -5,6 +5,7 @@
 -- requests are answered as `Reaches` has them for one thread (`Alone.antt`): an atomic is a load and
 -- maybe a store, which the backend's command makes too; a fence does nothing to memory.
 
+from WasmBackend.Bodies use Link
 from Prim.Native.Nat use ℕ, ◌≤◌
 from Rattle.x64_refinement.specs.Convention use word_bytes
 from Rattle.x64_refinement.specs.Lemmas.Values use holds_of_represents, holds_unit, value_size
@@ -92,7 +93,7 @@ mod _ (target : Target) (this : Activation) (scope : Scope this) where
 
 mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation)
     (scope : Scope this) (touched : List History.Access) (t : ℕ) (helps : Helps h wasm)
-    (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) (stack_limit : ℕ) where
+    (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) (link : Link) where
   abbrev target : Target
   target = platform.target
 
@@ -114,7 +115,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
 
   -- The code keeps 0 in `to`'s home, as MIR gives `to` a value that 0 holds, with its memory as it was.
   gives_zero : (labels : ℕ → ℕ) (tree : Locals → Computation) (to : Syn.Local) (value : Value) (code : Code)
-      → B.zero_code cf stack_limit this.context this.plan t to ≡ some code
+      → B.zero_code cf link this.context this.plan t to ≡ some code
       → ((memory : Memory) → HoldsIn this.setting this.image this.places memory value (word_bytes 0))
       → value_size this.context.declarations value ≤ 8
       → ((locals : Locals) (before : Memory)
@@ -124,7 +125,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   gives_zero labels tree to value code found holds short moves rest fuel here locals s vs st heard within =
       let before = here.memory in
       let (home, is_home, r) = bind_found (this.plan.home to) _ found in
-      let (kept, is_kept, same) = bind_found (B.keep_in cf stack_limit this.context this.plan t home) _ r in
+      let (kept, is_kept, same) = bind_found (B.keep_in cf link this.context this.plan t home) _ r in
       let zero_is : Leads h wasm s vs (number_code 0) s (i64_of 0 ∷ vs) = leads_straight h wasm (number_code 0) refl in
       let Runs : Computation → Now → Code → Type 0 = λ tr now c. Then labels now tr vs rest (run h wasm fuel s vs (c then rest)) in
       subst (Runs (tree locals) here) (some-injective _ _ same)
@@ -143,7 +144,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                     | inr (more, more_le, is) ↦
                         subst (Then labels (now_of before trace') (k_of locals to value) vs rest) (sym is)
                           (keeps_answer h wasm platform answers this scope touched t helps Gives limit
-                            stack_limit {trace = trace'} st to home is_home kept is_kept {store' = s.store}
+                            link {trace = trace'} st to home is_home kept is_kept {store' = s.store}
                             (unchanged (host_sees this st) refl omega (holds before)) short heard'
                             (omega only (more_le, within)))
                   ]))))
@@ -205,7 +206,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       Den.run_statement this.context (local_types this.f) (Syn.assign to rvalue) locals
 
   pub follows_wait : (labels : ℕ → ℕ) (to : ℕ) (operands : List Operand) (code : Code)
-      → B.special cf stack_limit this.context this.plan t to (Syn.intrinsic Syn.wait operands) ≡ some code
+      → B.special cf link this.context this.plan t to (Syn.intrinsic Syn.wait operands) ≡ some code
       → Follows h wasm platform answers Fits Gives limit labels (Statement_of to (Syn.intrinsic Syn.wait operands)) code
   follows_wait labels to operands code found =
       gives_zero labels (Statement_of to (Syn.intrinsic Syn.wait operands)) to unit code found
@@ -217,7 +218,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
             waits_at before locals to values)
 
   pub follows_wake : (labels : ℕ → ℕ) (to : ℕ) (operands : List Operand) (code : Code)
-      → B.special cf stack_limit this.context this.plan t to (Syn.intrinsic Syn.wake operands) ≡ some code
+      → B.special cf link this.context this.plan t to (Syn.intrinsic Syn.wake operands) ≡ some code
       → Follows h wasm platform answers Fits Gives limit labels (Statement_of to (Syn.intrinsic Syn.wake operands)) code
   follows_wake labels to operands code found =
       gives_zero labels (Statement_of to (Syn.intrinsic Syn.wake operands)) to unit code found
@@ -229,7 +230,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
             wakes_at before locals to values)
 
   pub follows_spawn : (labels : ℕ → ℕ) (to : ℕ) (operands : List Operand) (code : Code)
-      → B.special cf stack_limit this.context this.plan t to (Syn.intrinsic Syn.spawn operands) ≡ some code
+      → B.special cf link this.context this.plan t to (Syn.intrinsic Syn.spawn operands) ≡ some code
       → Follows h wasm platform answers Fits Gives limit labels (Statement_of to (Syn.intrinsic Syn.spawn operands)) code
   follows_spawn labels to operands code found =
       gives_zero labels (Statement_of to (Syn.intrinsic Syn.spawn operands)) to (bool false) code found

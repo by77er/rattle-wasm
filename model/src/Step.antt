@@ -9,8 +9,8 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Wasm.Memory use Memory, copied, filled, grown, is_inside, read_number, size_of, write_number
 from Wasm.Floats use
-    Answer, Changed, allows, answers, changed, float_binary_of, float_compare_of, float_unary_of,
-    float_width, is_float, is_int, is_value
+    Changed, allows, answers, changed, float_binary_of, float_compare_of, float_unary_of, float_width, is_float, is_int,
+    is_value
 from Wasm.Numbers use
     binary_bits, compare_bits, extend, flag, unary_bits, value, width, width_bits, zero_of
 from RattleIeee.Float use Float

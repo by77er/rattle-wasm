@@ -11,6 +11,7 @@
 -- caller's. The callee keeps the caller's private bytes as RattleFunction's frames say
 -- (`MayBecome`, `Start`).
 
+from WasmBackend.Proof.Signatures use six_words
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌, ◌%◌
 from Rattle.assembler.specs.Machine use load
 from Rattle.x64_refinement.specs.Convention use Holds, bytes_from, padded, type_of, type_size, word_bytes
@@ -30,15 +31,14 @@ from RattleMiniProof.Host use Describes
 from Wasm.Memory use page_size
 from Wasm.Step use Store
 use Wasm.Syntax as W
-from Wasm.Syntax use i64_of
 from WasmBackend.Proof.Frame use is_readable_in
 from WasmBackend.Proof.Exposed use ExposedAreReal
 from WasmBackend.Proof.Areas use InArea, Ready
 from WasmBackend.Bodies use fits_two_words
 from native.Bool use leb
-from native.List use drop, get_elem?, length, replicate, take
+from native.List use drop, get_elem?, length
 from std.Bool use Bool, false, not, true, ◌&&◌
-from std.List use List, map, ◌++◌, ◌∷◌
+from std.List use List
 from std.Option use some
 from std.Path use ◌≡◌
 
@@ -115,7 +115,8 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) where
     pub same_count : length words ≡ length (arguments_of i)
     pub are_words : (pointer < 2 ^ 47) × (result < 2 ^ 64)
     pub is_aligned : pointer % 16 ≡ 0
-    pub has_params : params ≡ i64_of pointer ∷ i64_of result ∷ map i64_of (take 4 (words ++ replicate 4 0))
+    -- What the callee's first six locals are: its parameters, and its first own locals (`Signatures.first_locals`).
+    pub has_params : params ≡ six_words pointer result words
     pub has_top : start.top ≡ pointer + 16 + 8 * (length words - 6)
     pub is_inside : start.top ≤ end_of setting.stack
     pub spilled : (index word : ℕ)
@@ -129,6 +130,7 @@ mod _ (setting : Setting) (image : ℕ) (places : Places) where
         → get_elem? (arguments_of i) index ≡ some value
         → get_elem? words index ≡ some word
         → HasArgument memory start.bytes start.top value word
+    pub no_result_place : is_returned (result_of i) ≡ true → result ≡ 0
     pub has_result_place : is_returned (result_of i) ≡ false
         → IsInCaller memory start.top (place_for (result_of i) result)
     pub lends : (address : ℕ) → start.is_lent address ≡ lent_by (result_of i) result address

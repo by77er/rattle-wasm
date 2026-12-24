@@ -1,7 +1,7 @@
 -- Calling one of the module's own functions: the call leads where its body ends.
 
 from Prim.Native.Nat use suc, zero, ℕ
-from Wasm.Interpreter use Spent, Trapped, Host, Outcome, after_call, finished, out_of_fuel, perform, run
+from Wasm.Interpreter use Host, Outcome, after_call, finished, perform, run
 from Wasm.Step use Stack, State, Store, entered, split
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, done, function_in, own, ◌then◌, ◌⨾◌

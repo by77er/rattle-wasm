@@ -23,8 +23,7 @@ from RattleDenotation.Operations use
     find_thread_local, for_frame, for_scope, for_tables, on_memory, on_world, remap_pages, reserve,
     spawn, wait, wake
 from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp
-from RattleDenotation.Platform use
-    Buffer, Event, Exchange, OpenCall, SystemCall, SystemRequest, replied, requested, spawn_refused
+from RattleDenotation.Platform use Event, OpenCall, SystemCall, replied, requested, spawn_refused
 from RattleMachine.World use refusals
 from RattleDenotation.Operations use system_call
 from RattleIntegers.Integer use ℤ

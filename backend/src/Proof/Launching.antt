@@ -4,7 +4,7 @@
 -- segment; the blocks are apart, and each byte is the segment's, as `gives` says the static's
 -- value encodes.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.runtime_theory.specs.Lemmas.Memory.Statics use AreDistinct, Each, each_at, each_weaken
 from RattleDenotation.Context use type_layout
 from RattleFunction.Proofs.Blocks use by_test

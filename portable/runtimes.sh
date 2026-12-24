@@ -5,6 +5,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$(realpath "$0")")" && pwd) root=$(cd "$(dirname "$(realpath "$0")")/.." && pwd)
 runtime=$1 program=$(realpath "$2") stdin=$(realpath "$3") out=$4
+free_port() { node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); });'; }
 from_json() {  # a report in JSON to the three files
   node -e '
     const r = JSON.parse(require("fs").readFileSync(0, "utf8"));
@@ -28,7 +29,7 @@ case $runtime in
   workerd)
     work=$(mktemp -d)
     cp "$here/program-worker.mjs" "$here/host.mjs" "$work/"; cp "$program" "$work/program.wasm"
-    port=$((18800 + RANDOM % 100))
+    port=$(free_port)
     cat > "$work/config.capnp" << END
 using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
@@ -46,7 +47,7 @@ END
     kill $server; rm -rf "$work" ;;
   chrome)
     C=$(find ~/.cache/ms-playwright -path "*chromium_headless_shell*" -name chrome-headless-shell -type f | sort | tail -1)
-    port=$((18900 + RANDOM % 100))
+    port=$(free_port)
     node "$here/serve-program.mjs" "$program" "$stdin" "$port" > "$out.report" & server=$!
     sleep 0.5
     # The browser stays open until the page has posted its report; the server ends then, or after

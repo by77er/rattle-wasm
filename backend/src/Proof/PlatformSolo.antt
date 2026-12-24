@@ -20,13 +20,11 @@
 from Prim.Native.Nat use suc, zero, ℕ
 from Prim.Native.String use String
 from RattleDenotation.Operations use
-    Call, Invocation, Op, Room, abort, atomic, await_reply, fence, find_thread_local, for_frame,
-    for_scope, for_tables, end_of_scope, on_world, plain, remap_pages, reserve, spawn, system_call,
-    wait, wake
-from RattleDenotation.Platform use Event, OpenCall, SystemCall, replied, requested, spawn_refused
+    Call, Invocation, Op, Room, abort, atomic, await_reply, fence, find_thread_local, for_frame, for_scope, for_tables,
+    end_of_scope, on_world, plain, remap_pages, reserve, system_call, wait, wake
+from RattleDenotation.Platform use Event, OpenCall, SystemCall, replied, requested
 from RattleDenotation.Program use Program, enter
 from RattleIntegers.Integer use pos, ℤ
-from RattleLanguage.Syntax use AbortKind, stack_overflow
 from RattleLanguage.Value use Value
 use RattleMachine.Machine as M
 from RattleMachine.Machine use Starts, State, Step, StepBy, Steps, first_step, no_steps
@@ -36,10 +34,10 @@ use RattleMachine.Thread as T
 from RattleMachine.Thread use Caller, Computation, Thread, at_node, new_thread
 from RattleMachine.World use World, perform, start_call
 from RattleMemory.Memory use Memory
-from RattleMemory.Proofs.Memory use IfDone, if_done-bind
-from RattleMemory.Result use Result, done, undefined
-from RattleTrees.Node use Node, choose, fault, op, ret, ◌⊕◌
-from RattleTrees.Tree use Tree, pure, root
+from RattleMemory.Proofs.Memory use IfDone
+from RattleMemory.Result use done, undefined
+from RattleTrees.Node use Node, fault, op, ret, ◌⊕◌
+from RattleTrees.Tree use pure, root
 from RattleTrees.Proofs.Tree use root-node
 from WasmBackend.Proof.Alone use exchange_of, start_call_alone
 from WasmBackend.Proof.Answering use answers_at
@@ -52,12 +50,11 @@ from WasmBackend.Proof.Reaches use
     call_misuses, fill_misuses
 from WasmBackend.Proof.PlatformWorld use Good, empty_good, plain_done, plain_undefined, viewed_good, world_of
 from WasmBackend.Proof.PlatformRequests use
-    Agrees, Filled, Fixed, Waits, atomic_agrees, fill_filled, local_agrees, remap_agrees, sleepers_after,
-    start_fixed, wait_agrees
+    Agrees, Filled, Fixed, Waits, atomic_agrees, fill_filled, local_agrees, remap_agrees, start_fixed, wait_agrees
 from native.Bool use eqb
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
-from std.Logic use inl, inr
+from std.Logic use inl
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 

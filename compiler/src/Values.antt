@@ -1,14 +1,14 @@
 -- What operands and expressions leave on the stack.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from RattleIntegers.Integer use modulo, negative, pos, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from RattleIntegers.Integer use modulo, pos, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
 from RattleLanguage.Options use only_if
 from RattleLanguage.Syntax use u64
 from RattleLanguage.Value use from_bits, to_bits
-from native.Bool use eqb, leb, leb-eq-false_iff, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.Bool use leb, leb-eq-false_iff, leb-eq-true_iff
 from std.Bool use Bool, cond, false, true, ◌&&◌
-from std.Option use Option, none, none-ne-some, some
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Option use none, none-ne-some, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
 
 pub only_if-some : {A : Type 0} (b : Bool) {a a' : A} → only_if b a ≡ some a' → a ≡ a'
 only_if-some true {a} is = ap (λ o. elim o [ some x ↦ x | none ↦ a ]) is

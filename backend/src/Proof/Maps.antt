@@ -6,6 +6,7 @@
 -- `unmap` follow the bootstrap's `RattleFunction.Proofs.Blocks` (`free_kills`) and
 -- `RattleMemory.Proofs.Memory` (`after_access`), Copyright 2026 Anthropic PBC, Apache-2.0.
 
+from WasmBackend.Bodies use Link
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.x64_refinement.specs.Convention use Holds, word_bytes
 from Rattle.x64_refinement.specs.Lemmas.Values use holds_int, holds_of_represents, holds_unit
@@ -202,7 +203,7 @@ mod _ (setting : RattleFunction.Processor.Setting) where
 
 mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation)
     (scope : Scope this) (touched : List History.Access) (t : ℕ) (helps : Helps h wasm)
-    (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) (stack_limit : ℕ)
+    (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) (link : Link)
     (is_x86 : platform.target ≡ x86_64)
     (contract : HostContract h this.setting)
     (imports : wasm.imports ≡ host_types)
@@ -388,14 +389,14 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         (heard_after {trace = before} {trace' = now} {s = s} {s' = s} refl same_calls heard)
 
   pub follows_unmap : (labels : ℕ → ℕ) (to : ℕ) (a b : Operand) (code : Code)
-      → B.special cf stack_limit this.context this.plan t to (Syn.intrinsic Syn.unmap_pages [ a, b ])
+      → B.special cf link this.context this.plan t to (Syn.intrinsic Syn.unmap_pages [ a, b ])
         ≡ some code
       → Follows h wasm platform answers Fits Gives limit labels
           (Statement_of to (Syn.intrinsic Syn.unmap_pages [ a, b ])) code
   unfolding native.List.replicate
   follows_unmap labels to a b code found rest fuel here locals s vs st heard within =
       let before = here.memory in
-      let c = host_call_found this t stack_limit to unmaps [ a, b ] code found in
+      let c = host_call_found this t link to unmaps [ a, b ] code found in
       let (wa, wb, same_given, is_a, is_b) = traverse_two (argument_word this.context this.plan) a b c.given c.are_given in
       let na = value_of (the_frame this) st.bytes wa in
       let nb = value_of (the_frame this) st.bytes wb in
@@ -417,7 +418,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
               let reply : Reply = record { results = [ i64_of 0 ]; received = s.store.memory } in
               let s1 = answered s 4 arguments [ i64_of 0 ] s.store.memory in
               let pushes : Leads h wasm s vs c.words s (arguments ++ vs) =
-                pushes_operands h wasm this t helps stack_limit st [ a, b ] [ wa, wb ] c.words
+                pushes_operands h wasm this t helps link st [ a, b ] [ wa, wb ] c.words
                   (c.are_given ∙ ap some same_given) (rw same_given at c.are_words) vs in
               let calls =
                 leads_host h wasm 4 (host_type unmaps) arguments vs reply is_unmaps refl
@@ -426,7 +427,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                   (accepts_zero s sees.shown.small) in
               subst (λ tr. Then labels (now_of m' trace') tr vs rest (run h wasm fuel s vs (main then rest)))
                 (sym same_t)
-                (answering h wasm platform answers this scope touched t helps Gives limit stack_limit
+                (answering h wasm platform answers this scope touched t helps Gives limit link
                   {trace = trace'} st to c.home c.is_home c.kept c.is_kept 4 c.words (exit sees unmapped s1.store refl)
                   omega pushes calls
                   (answered_heard {before = here.trace} {now = trace'} {s = s} 4 arguments [ i64_of 0 ] s.store.memory
@@ -752,14 +753,14 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
               (arrives (holds, refl))))
 
   pub follows_map : (labels : ℕ → ℕ) (to : ℕ) (a : Operand) (code : Code)
-      → B.special cf stack_limit this.context this.plan t to (Syn.intrinsic Syn.map_pages [ a ])
+      → B.special cf link this.context this.plan t to (Syn.intrinsic Syn.map_pages [ a ])
         ≡ some code
       → Follows h wasm platform answers Fits Gives limit labels
           (Statement_of to (Syn.intrinsic Syn.map_pages [ a ])) code
   unfolding native.List.replicate
   follows_map labels to a code found rest fuel here locals s vs st heard within =
       let before = here.memory in
-      let c = host_call_found this t stack_limit to maps [ a ] code found in
+      let c = host_call_found this t link to maps [ a ] code found in
       let (wa, same_given, is_a) = traverse_one (argument_word this.context this.plan) a c.given c.are_given in
       let na = value_of (the_frame this) st.bytes wa in
       let small_a = operand_small this st a wa is_a in
@@ -790,13 +791,13 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
               let (is_m, same_t) = goal in
               let reply : Reply = record { results = [ i64_of address ]; received = received } in
               let pushes : Leads h wasm s vs c.words s (i64_of na ∷ vs) =
-                pushes_operands h wasm this t helps stack_limit st [ a ] [ wa ] c.words
+                pushes_operands h wasm this t helps link st [ a ] [ wa ] c.words
                   (c.are_given ∙ ap some same_given) (rw same_given at c.are_words) vs in
               let calls = leads_host h wasm 3 (host_type maps) (i64_of na ∷ []) vs reply is_maps refl replied accepted in
               subst (λ m. Then labels (now_of m trace') t' vs rest (run h wasm fuel s vs (main then rest))) (sym is_m)
                 (subst (λ tr. Then labels (now_of after trace') tr vs rest (run h wasm fuel s vs (main then rest)))
                   (sym same_t)
-                  (answering h wasm platform answers this scope touched t helps Gives limit stack_limit
+                  (answering h wasm platform answers this scope touched t helps Gives limit link
                     {trace = trace'} st to c.home c.is_home c.kept c.is_kept 3 c.words exit (pointer_short this p) pushes calls
                     (answered_heard {before = here.trace} {now = trace'} {s = s} 3 (i64_of na ∷ []) [ i64_of address ]
                       received (λ same. absurd (omega only same)) same_calls heard)

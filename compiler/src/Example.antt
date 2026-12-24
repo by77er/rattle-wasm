@@ -1,7 +1,7 @@
 -- MIR that writes 0, 3, 6 and so on to memory, and then adds up what it finds there. Compiled by
 -- `body_code`, encoded by the model's encoder, and run by the model and by Node (`test/example.mjs`).
 
-from Prim.Native.Nat use ℕ, ◌*◌
+from Prim.Native.Nat use ℕ
 use RattleLanguage.Syntax as Mir
 from RattleLanguage.Syntax use Body, copy, u64, ◌⨾◌, skip, wrapping
 from Wasm.Observed use module_bytes, observed

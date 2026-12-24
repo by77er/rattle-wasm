@@ -11,14 +11,13 @@ from RattleDenotation.Denotation use
 from RattleDenotation.Expressions use Locals
 from RattleDenotation.Operations use Call, Op, Room
 from RattleLanguage.Syntax use AbortKind
-from RattleLanguage.Target use Target
 from RattleLanguage.Value use Value
 from RattleMemory.Memory use Memory
 from RattleTrees.Node use fault, fin, ◌⊕◌
 from RattleTrees.Proofs.Tree use again, iterate_unfold, root-node
 from RattleTrees.Tree use Tree, iterate, node, pure, step, ◌>>=◌
 from Wasm.Interpreter use
-    Host, Outcome, Spent, Trapped, after_label, branching, compute, finished, out_of_fuel, perform, run, stuck, trapping
+    Host, Outcome, after_label, branching, compute, finished, out_of_fuel, perform, run, stuck, trapping
 from Wasm.Step use Stack, State, Store, split
 from RattleDenotation.Platform use calls_in
 use Wasm.Syntax as W

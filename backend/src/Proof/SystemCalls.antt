@@ -3,6 +3,7 @@
 -- contract says (`Host.HostContract`): what MIR's request may get, and the bytes that its reply
 -- writes, which are the bytes that MIR's reply writes.
 
+from WasmBackend.Bodies use Link
 from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌/◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Machine use bit
 from Rattle.x64_refinement.specs.Convention use Holds, type_of, word_bytes
@@ -54,7 +55,7 @@ from RattleTrees.Tree use pure, ◌>>=◌
 from RattleLanguage.Target use Target
 from Wasm.Interpreter use Reply
 from Wasm.Step use Store, answered, is_reply
-from WasmBackend.Bodies use all_passed, host_type, host_types, calls_system
+from WasmBackend.Bodies use host_type, host_types, calls_system
 from WasmBackend.Proof.Moves use At, arrives, if_found, if_passes, reached, regrouped
 from WasmBackend.Proof.HostCalls use
     HostExit, HostSees, gives_to, host_bytes, host_sees, keeps_answer, leads_host, operand_small, pushes_operand
@@ -101,7 +102,6 @@ from WasmBackend.Proof.Accesses use set_other, set_same, store_is_writable, stor
 from std.List use List, [], map, reverse_aux, ◌++◌, ◌∷◌
 from native.List use length, length-append, length-map, length-replicate, length-take, replicate, take
 from RattleLanguage.Options use traverse
-from RattleMini.Statements.Calls use a_number
 from WasmBackend.Proof.Host use call_arguments
 from native.Nat use mod-le
 from RattleDenotation.Context use concrete
@@ -278,7 +278,7 @@ narrowed_small none _ small = small
 narrowed_small (some m) word small = omega only (small, mod-le word m)
 
 mod _ (h : Host) (wasm : Module) (this : Activation) (helps : Helps h wasm)
-    (stack_limit : ℕ) where
+    (link : Link) where
   abbrev cf : CodeFrame
   cf = code_frame_in this.promoted (the_frame this)
 
@@ -298,7 +298,7 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (helps : Helps h wasm)
       {locals : Locals} {s : State}
       (st : StandsIn this scope touched t memory locals s) (a : Operand) (own : Concrete) (passed : Passed)
       (v : Value)
-      → B.operand_type cf stack_limit this.context this.plan t a ≡ some own
+      → B.operand_type cf link this.context this.plan t a ≡ some own
       → as_word this.context this.plan a ≡ some passed
       → read this.context locals a ≡ some v
       → IsOf this.context.declarations v own
@@ -320,7 +320,7 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (helps : Helps h wasm)
   pub pushes_call_word : {scope : Scope this} {touched : List History.Access} {t : ℕ} {memory : Memory}
       {locals : Locals} {s : State}
       (st : StandsIn this scope touched t memory locals s) (a : Operand) (code : Code) (v : Value)
-      → B.call_word cf stack_limit this.context this.plan t a ≡ some code
+      → B.call_word cf link this.context this.plan t a ≡ some code
       → read this.context locals a ≡ some v
       → (vs : Stack)
       → (word : ℕ) × (word_of v ≡ some word) × (word < 2 ^ 64)
@@ -328,7 +328,7 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (helps : Helps h wasm)
   unfolding B.call_word argument_word
   pushes_call_word {t = t} {memory = memory} {s = s} st a code v found is_read vs =
       let (given, is_given, rest) = bind_found (argument_word this.context this.plan a) _ found in
-      let (own, is_own, rest2) = bind_found (B.operand_type cf stack_limit this.context this.plan t a) _ rest in
+      let (own, is_own, rest2) = bind_found (B.operand_type cf link this.context this.plan t a) _ rest in
       let (modulus, is_modulus, rest3) = bind_found (B.call_modulus own) _ rest2 in
       let (pushes, is_pushes, same) = bind_found (word_code cf given) _ rest3 in
       let (passed, is_passed, _) = bind_found (as_word this.context this.plan a) _ is_given in
@@ -341,7 +341,7 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (helps : Helps h wasm)
       let kept =
         kept_word this.context.declarations (context_is_for_x86 this) (Described this) memory own v
           modulus word is_modulus typed small holds in
-      let pushed = pushes_operand h wasm this t helps stack_limit st a given pushes is_given is_pushes vs in
+      let pushed = pushes_operand h wasm this t helps link st a given pushes is_given is_pushes vs in
       (narrowed modulus word, kept, narrowed_small modulus word small,
         subst (λ c. Leads h wasm s vs c s (i64_of (narrowed modulus word) ∷ vs)) (some-injective _ _ same)
           (leads_then h wasm pushed (widens own modulus s word vs is_modulus)))
@@ -351,7 +351,7 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (helps : Helps h wasm)
       {locals : Locals} {s : State}
       (st : StandsIn this scope touched t memory locals s) (operands : List Operand) (codes : List Code)
       (values : List Value)
-      → traverse (B.call_word cf stack_limit this.context this.plan t) operands ≡ some codes
+      → traverse (B.call_word cf link this.context this.plan t) operands ≡ some codes
       → traverse (read this.context locals) operands ≡ some values
       → (vs : Stack)
       → (words : List ℕ) × (traverse word_of values ≡ some words) × (length words ≡ length operands)
@@ -362,8 +362,8 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (helps : Helps h wasm)
       let same_values : [] ≡ values = some-injective _ _ are_read in
       ([], rw (← same_values) refl, refl, rw (← same_codes) (leads_done h wasm))
   pushes_call_words {t = t} {locals = locals} {s = s} st (a ∷ rest) codes values found are_read vs =
-      let (code, is_code, more) = bind_found (B.call_word cf stack_limit this.context this.plan t a) _ found in
-      let (others, are_others, same_codes) = bind_found (traverse (B.call_word cf stack_limit this.context this.plan t) rest) _ more in
+      let (code, is_code, more) = bind_found (B.call_word cf link this.context this.plan t a) _ found in
+      let (others, are_others, same_codes) = bind_found (traverse (B.call_word cf link this.context this.plan t) rest) _ more in
       let (v, is_v, more_values) = bind_found (read this.context locals a) _ are_read in
       let (vs', are_vs', same_values) = bind_found (traverse (read this.context locals) rest) _ more_values in
       let (word, kept, _, pushed) = pushes_call_word st a code v is_code is_v vs in
@@ -376,12 +376,12 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (helps : Helps h wasm)
 
   -- Zeros, pushed in order.
   pub pushes_zeros : (s : State) (count : ℕ) (vs : Stack)
-      → Leads h wasm s vs (B.all_passed cf stack_limit (replicate count (a_number 0))) s
+      → Leads h wasm s vs (B.all_codes (replicate count (number_code 0))) s
           (reverse_aux (replicate count (i64_of 0)) vs)
-  unfolding B.all_passed replicate compute
+  unfolding B.all_codes replicate compute
   pushes_zeros s zero vs = leads_done h wasm
   pushes_zeros s (suc count) vs =
-      leads_then h wasm (leads_straight h wasm (B.passed_code cf stack_limit (a_number 0)) refl)
+      leads_then h wasm (leads_straight h wasm (number_code 0) refl)
         (pushes_zeros s count (i64_of 0 ∷ vs))
 
 -- ---- The stack at the call
@@ -1037,7 +1037,7 @@ reply_exit {this} {memory} {bytes} {store} sees filled received middle result st
 
 mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation)
     (scope : Scope this) (touched : List History.Access) (t : ℕ) (helps : Helps h wasm)
-    (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) (stack_limit : ℕ)
+    (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) (link : Link)
     (is_x86 : platform.target ≡ x86_64)
     (same_calls : platform.system_calls ≡ this.setting.program.system_calls)
     (contract : HostContract h this.setting)
@@ -1066,7 +1066,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   abbrev pub call_code : ℕ → (passed : List Code) (kept : Code) → Code
   call_code number passed kept =
       number_code number then B.all_codes passed
-        then all_passed sf stack_limit (replicate (6 - length passed) (a_number 0))
+        then B.all_codes (replicate (6 - length passed) (number_code 0))
         then W.call (B.host_index calls_system) ⨾ kept
 
   is_calls : function_in wasm (B.host_index calls_system) ≡ some (host (host_type calls_system))
@@ -1086,8 +1086,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       (rest : Code) (fuel : ℕ) (within : fuel ≤ limit)
       → this.plan.home to ≡ some home
       → B.call_number name ≡ some number
-      → traverse (B.call_word sf stack_limit this.context this.plan t) (take 6 operands) ≡ some passed
-      → B.keep_in sf stack_limit this.context this.plan t home ≡ some kept
+      → traverse (B.call_word sf link this.context this.plan t) (take 6 operands) ≡ some passed
+      → B.keep_in sf link this.context this.plan t home ≡ some kept
       → traverse (Meaning.read this.context locals) operands ≡ some values
       → t' ≡ run_action (intrinsic_action this.context (Syn.system_call name) values) >>= k_of locals to
       → Seen platform s.store.history (calls_in trace')
@@ -1098,22 +1098,22 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       let nn = i64_of (number % 2 ^ 64) in
       let read6 = traverse_take (Meaning.read this.context locals) 6 operands values read in
       let (words, words_are, count, pushed) =
-        pushes_call_words h wasm this helps stack_limit st (take 6 operands) passed (take 6 values)
+        pushes_call_words h wasm this helps link st (take 6 operands) passed (take 6 values)
           is_passed read6 (nn ∷ vs) in
       let len_passed : length passed ≡ length words =
         traverse_length _ (take 6 operands) passed is_passed ∙ sym count in
       let short : length words ≤ 6 = omega only (count, take_short 6 operands) in
       let args = call_arguments number words in
-      let zeros = all_passed sf stack_limit (replicate (6 - length passed) (a_number 0)) in
+      let zeros = B.all_codes (replicate (6 - length passed) (number_code 0)) in
       let n_leads : Leads h wasm s vs (number_code number) s (nn ∷ vs) =
         leads_straight h wasm (number_code number) refl in
       let z_leads : Leads h wasm s (reverse_aux (map i64_of words) (nn ∷ vs)) zeros s (args ++ vs) =
         leads_as h wasm refl (at_call number words vs short)
           (subst (λ k. Leads h wasm s (reverse_aux (map i64_of words) (nn ∷ vs))
-              (all_passed sf stack_limit (replicate (6 - k) (a_number 0))) s
+              (B.all_codes (replicate (6 - k) (number_code 0))) s
               (reverse_aux (replicate (6 - length words) (i64_of 0)) (reverse_aux (map i64_of words) (nn ∷ vs))))
             (sym len_passed)
-            (pushes_zeros h wasm this helps stack_limit s (6 - length words) _)) in
+            (pushes_zeros h wasm this helps link s (6 - length words) _)) in
       let pre : Leads h wasm s vs (number_code number then (B.all_codes passed then zeros)) s (args ++ vs) =
         leads_then h wasm n_leads (leads_then h wasm pushed z_leads) in
       let is_split : split (length (host_type calls_system).parameters) (args ++ vs) ≡ some (args, vs) =
@@ -1241,12 +1241,12 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                           | inr (more, more_le, is) ↦
                               subst (Then_ labels here t' vs rest) (sym is) (replying _
                                 (keeps_answer h wasm platform answers this scope touched t helps Gives
-                                  limit stack_limit {trace = replied_trace} st to home is_home kept is_kept exit short_it heard1
+                                  limit link {trace = replied_trace} st to home is_home kept is_kept exit short_it heard1
                                   (omega only (more_le, within))))
                         ])
 
   pub follows_system_call : (labels : ℕ → ℕ) (to : ℕ) (name : String) (operands : List Operand) (code : Code)
-      → B.special sf stack_limit this.context this.plan t to (Syn.intrinsic (Syn.system_call name) operands)
+      → B.special sf link this.context this.plan t to (Syn.intrinsic (Syn.system_call name) operands)
         ≡ some code
       → Follows h wasm platform answers Fits Gives limit labels
           (Statement_of to (Syn.intrinsic (Syn.system_call name) operands)) code
@@ -1256,8 +1256,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       let (home, is_home, f1) = bind_found (this.plan.home to) _ found in
       let (number, is_number, f2) = bind_found (B.call_number name) _ f1 in
       let (passed, is_passed, f3) =
-        bind_found (traverse (B.call_word sf stack_limit this.context this.plan t) (take 6 operands)) _ f2 in
-      let (kept, is_kept, f4) = bind_found (B.keep_in sf stack_limit this.context this.plan t home) _ f3 in
+        bind_found (traverse (B.call_word sf link this.context this.plan t) (take 6 operands)) _ f2 in
+      let (kept, is_kept, f4) = bind_found (B.keep_in sf link this.context this.plan t home) _ f3 in
       let main = call_code number passed kept in
       let same_code : main ≡ code = some-injective _ _ f4 in
       let tree = Statement_of to (Syn.intrinsic (Syn.system_call name) operands) locals in

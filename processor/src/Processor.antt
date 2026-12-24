@@ -5,22 +5,21 @@
 -- `Permits`, `no_tables` and the shape of the instance follow Rattle's own toy processor,
 -- `compiler/backend/refinement/function/tests/src/Toy.antt`, copyright 2026 Anthropic PBC, Apache-2.0.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
 from RattleFunction.Cache use Cache
-from RattleFunction.Processor use
-    Access, Cpu, Encoding, Image, Processor, Rights, Setting, atomic, plain, reads, updates, writes
+from RattleFunction.Processor use Access, Cpu, Encoding, Image, Processor, Rights, atomic, plain, reads, updates, writes
 from RattleIntegers.Integer use pos
 from RattleLanguage.Bytes use range
 from RattleLanguage.Syntax use IntTy
 from RattleLanguage.Value use Pointer, Value, bool, byte, int, ptr, unit
-from Wasm.Memory use page_size, size_of
+from Wasm.Memory use size_of
 from Wasm.Step use Event, Next, Stack, State, Step, exhausted, going, trapped
 from Wasm.Syntax use
     Code, Module, call, done, frame, i32_of, i64_of, label, load, store, ◌⨾◌
 use Wasm.Syntax as W
 from native.List use get_or
 from std.Bool use Bool, cond, false, true
-from std.List use List, [], ◌++◌, ◌∷◌
+from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
 

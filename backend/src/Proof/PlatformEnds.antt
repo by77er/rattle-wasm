@@ -20,8 +20,7 @@ from RattleDenotation.Program use Program
 from RattleGuarantees.Guarantee use Claim, IsCorrect, MayEndAs, main_call
 from RattleGuarantees.Limit use KeepsWithin, RequestsOnly
 from RattleIntegers.Integer use pos
-from RattleLanguage.Syntax use
-    AbortKind, FunctionId, heap_overflow, stack_overflow, table_overflow, type_overflow, u8, user_abort
+from RattleLanguage.Syntax use FunctionId, heap_overflow, stack_overflow, table_overflow, type_overflow, u8, user_abort
 from RattleLanguage.Value use int
 from RattleMachine.Machine use
     MayEnd, MayHaveTrace, Outcome, State, Steps, aborted, faulted, first_step, halted, no_steps,
@@ -33,7 +32,7 @@ from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use Lift, ∥∥₁_map
 from std.Option use Option, none, some
 from std.Bool use Bool, true
-from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+from std.Path use refl, subst, ◌∙◌, ◌≡◌
 
 -- ---- Traces
 

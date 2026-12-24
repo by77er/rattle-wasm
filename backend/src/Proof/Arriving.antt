@@ -7,6 +7,7 @@
 -- memory shows every other byte. So the frame is as if the words were stored in it, and the arguments go
 -- to their homes as in `Receiving`.
 
+from WasmBackend.Bodies use Link
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
 from Rattle.assembler.specs.Machine use byte_count, load as read, stored
@@ -430,21 +431,21 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
                 let away : (leb vt x && ltb x (vt + (at + n))) ≡ false = grind_qf only (outside_part, elsewhere) in
                 rw (outside_part, elsewhere, away) refl)
 
-  mod _ (places : RattleMini.Item.Places) (stack_limit : ℕ) (context : Context) (plan : Plan) where
-    widest_fits : (depth left : ℕ) (w : Width) → B.widest_part F stack_limit context plan t depth left ≡ some w
+  mod _ (places : RattleMini.Item.Places) (link : Link) (context : Context) (plan : Plan) where
+    widest_fits : (depth left : ℕ) (w : Width) → B.widest_part F link context plan t depth left ≡ some w
         → byte_count w ≤ left
     widest_fits depth left w found =
-        by_test (B.part_goes F stack_limit context plan t depth left Bits64)
+        by_test (B.part_goes F link context plan t depth left Bits64)
           (λ yes. by_width Bits64 yes (rw yes at found))
-          λ no64. by_test (B.part_goes F stack_limit context plan t depth left Bits32)
+          λ no64. by_test (B.part_goes F link context plan t depth left Bits32)
             (λ yes. by_width Bits32 yes (rw (no64, yes) at found))
-            λ no32. by_test (B.part_goes F stack_limit context plan t depth left Bits16)
+            λ no32. by_test (B.part_goes F link context plan t depth left Bits16)
               (λ yes. by_width Bits16 yes (rw (no64, no32, yes) at found))
-              λ no16. by_test (B.part_goes F stack_limit context plan t depth left Bits8)
+              λ no16. by_test (B.part_goes F link context plan t depth left Bits8)
                 (λ yes. by_width Bits8 yes (rw (no64, no32, no16, yes) at found))
                 λ no8. absurd (cc only (rw (no64, no32, no16, no8) at found))
       where
-        by_width : (v : Width) → B.part_goes F stack_limit context plan t depth left v ≡ true → some v ≡ some w
+        by_width : (v : Width) → B.part_goes F link context plan t depth left v ≡ true → some v ≡ some w
             → byte_count w ≤ left
         by_width v goes same =
             subst (λ u. byte_count u ≤ left) (some-injective _ _ same) ((leb-eq-true_iff _ _).0 (grind_qf only goes))
@@ -453,7 +454,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
         → CanRun frame rights bytes (copy size (below depth) from)
         → size ≤ depth → frame.pointer ≤ value frame bytes from → Steady from depth size bytes
         → (fuel at left : ℕ) (code : Code) → at + left ≡ size
-        → B.receive_parts F stack_limit context plan t from depth fuel at left ≡ some code
+        → B.receive_parts F link context plan t from depth fuel at left ≡ some code
         → (s : State) → View homes (S (partly from depth bytes at) (partly_are from depth bytes are at)) s
         → Held homes (S (partly from depth bytes at) (partly_are from depth bytes are at)) s
         → Small homes (S (partly from depth bytes at) (partly_are from depth bytes are at)) s → Room t s → (vs : Stack)
@@ -471,7 +472,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
     parts_run _ _ _ _ _ _ _ _ _ zero _ (suc _) _ _ never _ _ _ _ _ _ = absurd (cc only never)
     parts_run from depth size bytes are can small far steady (suc fuel) at (suc left) code ends found s view held
           homes_small room vs =
-        let (w, is_w, r1) = bind_found (B.widest_part F stack_limit context plan t (depth - at) (suc left)) _ found in
+        let (w, is_w, r1) = bind_found (B.widest_part F link context plan t (depth - at) (suc left)) _ found in
         let c : Command = store w (below (depth - at)) (load w (binary Words_add from (Words_number at))) in
         let (first, is_first, r2) = bind_found (command_code F t c) _ r1 in
         let (later, is_later, same) = bind_found _ _ r2 in
@@ -530,7 +531,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
 
     -- An argument's bytes from the caller's place, above the frame.
     copy_runs : (from : Word) (depth size : ℕ) (code : Code)
-        → B.receive_copy F stack_limit context plan t from depth size ≡ some code
+        → B.receive_copy F link context plan t from depth size ≡ some code
         → (bytes : ℕ → ℕ) → CanRun frame rights bytes (copy size (below depth) from)
         → size ≤ depth → frame.pointer ≤ value frame bytes from → Steady from depth size bytes
         → Arrived (copy size (below depth) from) bytes code
@@ -554,7 +555,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
             → elim o [
                 | some c ↦ some c
                 | none ↦ cond (misses_all homes depth (suc n)) bulk
-                    (cond (leb (suc n) small_copy) (B.receive_parts F stack_limit context plan t from depth (suc n) 0 (suc n))
+                    (cond (leb (suc n) small_copy) (B.receive_parts F link context plan t from depth (suc n) 0 (suc n))
                       none)
               ] ≡ some code
             → Arrived (copy (suc n) (below depth) from) bytes code
@@ -590,7 +591,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
 
     -- A word of the first six, from its place.
     word_runs : (index depth size : ℕ) (code : Code)
-        → B.receive_word F stack_limit context plan t index depth size ≡ some code
+        → B.receive_word F link context plan t index depth size ≡ some code
         → (bytes : ℕ → ℕ) → CanRun frame rights bytes (copy size (below depth) (below (spare_depth index)))
         → AllIn rights.may_read (value frame bytes (below (spare_depth index))) 8
         → Arrived (copy size (below depth) (below (spare_depth index))) bytes code
@@ -607,7 +608,7 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
 
     -- One argument, whose command is `Receiving`'s.
     pub receive_runs : (index : ℕ) (home : Home) (code : Code)
-        → B.receive_argument F stack_limit context plan t index home ≡ some code
+        → B.receive_argument F link context plan t index home ≡ some code
         → (bytes : ℕ → ℕ) → CanRun frame rights bytes (receive index home)
         → AllIn rights.may_read (value frame bytes (incoming index)) 8
         → (is_word home.type ≡ false → frame.pointer ≤ value frame bytes (load Bits64 (incoming index)))
@@ -823,26 +824,27 @@ abbrev or_zero : Option ℕ → ℕ
 or_zero (some n) = n
 or_zero none = 0
 
--- The number in each local but the frame pointer's, by its index: the result's address, the first
--- four words, and 0 in a function's own.
+-- The number in each local but the frame pointer's, by its index: the first four words, the result's address,
+-- and 0 in the others.
 unfoldable pub number_in : (result : ℕ) (words : List ℕ) (index : ℕ) → ℕ
 number_in _ _ zero = 0
-number_in result _ (suc zero) = result
-number_in _ words (suc (suc i)) = cond (ltb i 4) (or_zero (get_elem? words i)) 0
+number_in result words (suc i) = cond (ltb i 4) (or_zero (get_elem? words i)) (cond (eqb i 4) result 0)
 
 pub number_word : (result : ℕ) (words : List ℕ) (i w : ℕ) → i < 4 → get_elem? words i ≡ some w
-    → number_in result words (2 + i) ≡ w
+    → number_in result words (1 + i) ≡ w
 unfolding number_in
 number_word result words i w few found =
-    let at : 2 + i ≡ suc (suc i) = omega only in
+    let at : 1 + i ≡ suc i = omega only in
     let low : ltb i 4 ≡ true = grind_qf only few in
     rw (at, low, found) refl
 
 pub number_own : (result : ℕ) (words : List ℕ) (j : ℕ) → 6 ≤ j → number_in result words j ≡ 0
 unfolding number_in
 number_own _ _ zero never = absurd (omega only never)
-number_own _ _ (suc zero) never = absurd (omega only never)
-number_own _ words (suc (suc i)) high = let past : ltb i 4 ≡ false = grind_qf only high in rw past refl
+number_own _ words (suc i) high =
+    let past : ltb i 4 ≡ false = grind_qf only high in
+    let other : eqb i 4 ≡ false = grind_qf only high in
+    rw (past, other) refl
 
 zero_held : (f : Bool) → zero_of (cond f (W.float W.f64) (W.int W.i64)) ≡ held_value f 0
 zero_held true = refl
@@ -869,7 +871,7 @@ own_start (p ∷ rest) index number locals more numbered found zeros =
 
 pub words_start : (index count : ℕ) (rest : List Promoted) (number : ℕ → ℕ) (locals : List W.Value)
     → ((i : ℕ) → index ≤ i → i < index + count
-        → (get_elem? locals (2 + i) ≡ some (i64_of (number (2 + i)))) × (number (2 + i) < 2 ^ 64))
+        → (get_elem? locals (1 + i) ≡ some (i64_of (number (1 + i)))) × (number (1 + i) < 2 ^ 64))
     → Starts rest number locals
     → Starts (B.entry_words index count ++ rest) number locals
 unfolding B.entry_words
@@ -882,7 +884,7 @@ words_start index (suc count) rest number locals found later =
 pub word_reads : (index count : ℕ) (rest : List Promoted) (fp : ℕ) (number bytes : ℕ → ℕ)
     → Reads fp (B.entry_words index count ++ rest) number bytes
     → (i : ℕ) → index ≤ i → i < index + count
-    → read 8 (fp - spare_depth i) bytes ≡ number (2 + i)
+    → read 8 (fp - spare_depth i) bytes ≡ number (1 + i)
 unfolding B.entry_words
 word_reads index zero _ _ _ _ _ i low high = absurd (omega only (low, high))
 word_reads index (suc count) rest fp number bytes reads i low high =

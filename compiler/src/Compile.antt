@@ -4,11 +4,10 @@
 -- pointers stay 64 bits wide, as Rattle's library wants, while the memory's addresses have 32: each
 -- access drops the top half, which is zero in every address that exists.
 
-use Prim.Native.Nat
 from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
 from RattleLanguage.Options use bind, only_if
 from RattleLanguage.Syntax use
-    Body, Operand, Place, Rvalue, Statement, Ty, copy, constant, deref, exit, int, seq, skip, u64, wrapping
+    Body, Operand, Rvalue, Statement, copy, constant, deref, exit, int, seq, skip, u64, wrapping
 from RattleLanguage.Target use Target, x86_64
 use RattleLanguage.Syntax as Mir
 from Wasm.Syntax use

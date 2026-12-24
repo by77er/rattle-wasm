@@ -1,0 +1,56 @@
+-- The empty functions that `Padding` adds change no function that code can call: each keeps its number, and the
+-- entry stays the last.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Wasm.Syntax as W
+from Wasm.Syntax use FunctionType, Module, function_in
+from WasmBackend.Padding use before_last, empty_function, padded, padding
+from native.List use get_elem?, length, replicate
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use refl, sym, ◌≡◌
+
+-- Every function but the last is where it was.
+same_before : (more functions : List W.Function) (index : ℕ) → suc index < length functions
+    → get_elem? (before_last more functions) index ≡ get_elem? functions index
+unfolding before_last
+same_before _ [] _ below = absurd (omega only below)
+same_before _ (_ ∷ []) _ below = absurd (omega only below)
+same_before _ (_ ∷ _ ∷ _) zero _ = refl
+same_before more (_ ∷ next ∷ rest) (suc index) below = same_before more (next ∷ rest) index (omega only below)
+
+past_end : {A : Type 0} (l : List A) (index : ℕ) → get_elem? l index ≡ none → length l ≤ index
+past_end [] _ _ = omega
+past_end (_ ∷ _) zero never = absurd (none-ne-some _ (sym never))
+past_end (_ ∷ rest) (suc index) missing = omega only (past_end rest index missing)
+
+-- So the functions that a module's code calls are those that it called.
+pub same_function : (m : Module) (index : ℕ) → suc index < length m.imports + length m.functions
+    → function_in (padded m) index ≡ function_in m index
+same_function m index below = by_import (get_elem? m.imports index) refl
+  where
+    by_import : (o : Option FunctionType) → get_elem? m.imports index ≡ o
+        → function_in (padded m) index ≡ function_in m index
+    by_import (some _) is = rw is refl
+    by_import none is =
+        rw (is, same_before (replicate (padding (length m.functions)) empty_function) m.functions
+              (index - length m.imports) (omega only (past_end m.imports index is, below)))
+          refl
+
+-- The last function of a module: the one that its hosts run.
+abbrev pub last_of : List W.Function → Option W.Function
+last_of [] = none
+last_of (last ∷ []) = some last
+last_of (_ ∷ next ∷ rest) = last_of (next ∷ rest)
+
+last_after : (more : List W.Function) (last : W.Function) → last_of (more ++ [ last ]) ≡ some last
+last_after [] _ = refl
+last_after (_ ∷ []) _ = refl
+last_after (_ ∷ next ∷ rest) last = last_after (next ∷ rest) last
+
+pub same_last : (more functions : List W.Function) → last_of (before_last more functions) ≡ last_of functions
+unfolding before_last
+same_last _ [] = refl
+same_last more (last ∷ []) = last_after more last
+same_last more (first ∷ last ∷ []) = last_after (first ∷ more) last
+same_last more (_ ∷ next ∷ third ∷ rest) = same_last more (next ∷ third ∷ rest)

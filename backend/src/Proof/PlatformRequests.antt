@@ -5,7 +5,7 @@
 -- or is undefined when they are, and the history stays good. An atomic or a wait reads the latest
 -- message (age 0).
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Prim.Native.String use String
 from RattleDenotation.Platform use Buffer, Event, OpenCall, SystemCall, requested
 from RattleLanguage.Bytes use Bytes, from_list, overwrite, range
@@ -56,7 +56,7 @@ from std.Path use ap
 from RattleMachine.History use History
 from RattleMachine.World use World, fill_buffers, perform_plain, refusals, send_buffers, start_call
 from RattleMemory.Memory use Memory, MemoryChoice, load_bytes, perform_memory
-from RattleMemory.Result use Result, assume, done, impossible, require, required, undefined, ◌>>=◌, ◌>>◌
+from RattleMemory.Result use Result, done, impossible, require, undefined, ◌>>=◌
 from WasmBackend.Proof.Alone use fill_alone, send_alone, start_call_alone
 from WasmBackend.Proof.PlatformWorld use Good, plain_done, plain_undefined, world_of
 from RattleFunction.Proofs.Blocks use by_test

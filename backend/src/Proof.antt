@@ -32,6 +32,7 @@ pub mod Helping
 pub mod Dividing
 pub mod Comparing
 pub mod Helped
+pub mod Signatures
 pub mod Convention
 pub mod Answering
 pub mod Passing
@@ -65,6 +66,7 @@ pub mod Copies
 pub mod Accesses
 pub mod Callees
 pub mod Tables
+pub mod Padding
 pub mod Linking
 pub mod Segment
 pub mod Starting
@@ -76,6 +78,7 @@ pub mod Indirect
 pub mod Bulk
 pub mod Lanes
 pub mod Vectors
+pub mod Doubling
 pub mod FloatOps
 pub mod Across
 pub mod Atomics

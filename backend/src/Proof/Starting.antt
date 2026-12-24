@@ -4,15 +4,15 @@
 -- `adds_static` and `adds_statics`; Apache-2.0, Anthropic PBC), with the places of the WebAssembly
 -- module instead of a linked executable's: `initial_memory` succeeds, and gives these blocks.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ◌%◌, ◌+◌, ◌<◌, ◌^◌
 from Rattle.runtime_theory.specs.Lemmas.Memory.Statics use
     AreDistinct, Each, each_passes, each_weaken, each_with_last
 from RattleDenotation.Context use Context, type_layout
 from RattleDenotation.Program use Program
 from RattleLanguage.Bytes use Bytes, Range, end_of, overlap, overwrite, range
 from RattleLanguage.Layout use Layout
-from RattleLanguage.Options use all, bind
-from RattleLanguage.Syntax use Static, StaticId
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use Static
 from RattleLanguage.Target use address_space, x86_64
 from RattleLanguage.Types use instantiate
 use RattleLanguage.Value as Values
@@ -22,10 +22,10 @@ from RattleMemory.Memory use Block, Memory, allocate, holds_static, is_clear_of,
 from RattleMemory.Result use Result, done, required, ◌>>=◌
 from native.Bool use ltb
 from native.List use length, length-append
-from std.Bool use Bool, false, not, true
+from std.Bool use false, not, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, some
-from std.Path use Path, ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use Path, ap, refl, ◌∙◌, ◌≡◌
 
 pub append_nil : {A : Type 0} (xs : List A) → xs ≡ xs ++ []
 append_nil [] = refl

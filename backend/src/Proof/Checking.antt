@@ -9,12 +9,15 @@
 -- learned (`learned_holds`) and where a known result is checked (`decided_holds`). An `if` whose
 -- condition the facts decide becomes the branch it takes (`by_old_cond`).
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Context use Context, has_type
 from RattleDenotation.Context use gives
-from RattleDenotation.Expressions use Locals, evaluate, read, read_as, update
-from RattleLanguage.Operators use binary_value
-from RattleLanguage.Options use bind
+from RattleDenotation.Expressions use Locals, evaluate, read, read_as, scalar_value, update
+from RattleIeee.Bits use nan_bits, of_bits, to_bits as float_bits, top
+from RattleIeee.Float use Float, Format, binary32, binary64, canonicalize, fin, inf, is_nan, nan
+from RattleLanguage.Floats use is_pattern
+from RattleLanguage.Operators use binary_value, rounded_value
+from RattleLanguage.Options use bind, only_if
 from RattleLanguage.Proofs.Options use bind_found, only_if_found
 from RattleLanguage.Proofs.Value use eq_of_eqb_IntTy, from_bits-to_bits, to_bits-lt
 from RattleIntegers.Integer use leb_ℤ, ltb_ℤ, negsuc, pos, ℤ
@@ -25,22 +28,22 @@ from RattleLanguage.Syntax use
     c_function_pointer, call, cast, choose_bits, const_value, constant, construct, copy, deref,
     element_of, exit, extract, field_of, from_table, function, function_pointer, further, indirect,
     indirect_c, intrinsic, is_same, known, label, load, loop, method, mul_add, operand, otherwise,
-    read_constant, return, rounding_cast, saturating_cast, size_from, size_of, skip, static_pointer,
+    read_constant, return, rounding_cast, saturating_cast, size_from, size_of, skip, static_pointer, strict,
     store, switch, table_part, table_pointer, thread_local_pointer, truncating_cast, u32, u64,
     unaligned, unary, unreachable, usize, variant_at, variant_of, vector, with_storage,
     with_witness, ◌⨾◌
-from RattleLanguage.Target use PointerSize, bits32, bits64, unsigned_word
+from RattleLanguage.Target use PointerSize, bits32, bits64
 from RattleLanguage.Value use
-    Value, aggregate, any_bytes, bool, eqb_IntTy, fits, float, from_bits, int, is_signed, maybe_nan,
-    ptr, to_bits, unit, width
+    Value, aggregate, any_bytes, bool, eqb_IntTy, fits, float, from_bits, int, maybe_nan, ptr, to_bits, unit, width
 from RattleMirOptimizer.Proofs.Locals.Numbers use constant_bits, int_of_type, word_of
+from RattleSep.Proofs.Floats use a_pattern, is_a_float, wraps
+from RattleSep.Proofs.Ieee.Bits use nan_bits_is, to_bits-of_bits
 from WasmBackend.Checks use
-    Fact, Facts, any, fired, frees, frees_one, given, holds, ignores, is_bounded, is_holding,
-    is_ordered, Compare, less_than, at_least, more_than, decide_on, by_order, rvalue_of,
-    decided_of, left_small, less_if, learned_on, written, is_word, compare_of, check_arms,
-    check_body, check_statement, inside, join, keep, known as knows, plain, plain_arms, plain_one,
-    decided_on, learned_from, frees_arms, assigned,
-    is_positive, is_small, kill, max_less_one, off, only, ordered, positive, same_bool, small
+    Fact, Facts, any, fired, frees, frees_one, given, holds, ignores, is_bounded, is_holding, is_ordered, Compare,
+    less_than, at_least, more_than, decide_on, by_order, rvalue_of, decided_of, left_small, less_if, learned_on,
+    written, is_word, compare_of, check_arms, check_body, check_statement, inside, join, keep, known as knows, plain,
+    plain_arms, plain_one, decided_on, learned_from, frees_arms, constant_in, fixed, fixed_by, is_number, settle,
+    settled, wrapped, is_positive, is_small, kill, max_less_one, off, only, ordered, positive, same_bool, small
 from native.List use get_elem?
 from native.Bool use eqb, eqb-eq-true_iff, ltb-eq-true_iff
 from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
@@ -64,10 +67,8 @@ from RattleMirOptimizer.Proofs.Locals.Alike use
 from RattleMirOptimizer.Proofs.Locals.Operands use place_at_most
 from RattleMirOptimizer.Proofs.Locals.Partial use AtMost, at_most_equal
 from RattleMirOptimizer.Proofs.Locals.Simulation use
-    Fits, Gives, GivesAtMost, Reads, Relation, Sides, Simulates, by_abort, by_append, by_block,
-    by_exit, by_fault, by_loop, by_new_assign, by_old_assign, by_old_cond, by_skip, by_statement,
-    by_weakening, push
-from RattleMirOptimizer.Proofs.Locals.Alike use SamePlace
+    Fits, Reads, Relation, Sides, Simulates, by_abort, by_append, by_block, by_exit, by_fault, by_loop, by_new_assign,
+    by_old_assign, by_old_cond, by_skip, by_statement, by_weakening, push
 from RattleLanguage.Value use to_bits
 from RattleMirOptimizer.Proofs.Refinement use refines_pure
 from RattleMirOptimizer.Proofs.Refinement.Relation use Setting
@@ -214,6 +215,7 @@ mod _ (context : Context) where
       × (ltb_ℤ i j ≡ true)
   HoldsOne m (positive y) = (t : IntTy) × (j : ℤ) × (m y ≡ some (int t j)) × (ltb_ℤ (pos 0) j ≡ true)
   HoldsOne m (holds c v) = m c ≡ some (bool v)
+  HoldsOne m (fixed x ty bits) = m x ≡ scalar_value context ty bits
   HoldsOne m (given c v f) = m c ≡ some (bool v) → HoldsOne m f
 
   abbrev pub Holds : Locals → Facts → Type 0
@@ -268,6 +270,7 @@ mod _ (context : Context) where
       (t, i, j, update_off m x a v pa ∙ ha, update_off m x b v pb ∙ hb, lt)
   stays_one m x v (positive z) p h = let (t, j, hz, gt) = h in (t, j, update_off m x z v p ∙ hz, gt)
   stays_one m x v (holds c w) p h = update_off m x c v p ∙ h
+  stays_one m x v (fixed z _ _) p h = update_off m x z v p ∙ h
   stays_one m x v (given c w f) p h =
       let (pc, pf) = both_true _ _ p in
       λ is. stays_one m x v f pf (h (sym (update_off m x c v pc) ∙ is))
@@ -302,6 +305,7 @@ mod _ (context : Context) where
   holds_fired m c v (ordered _ _ ∷ rest) is h = holds_fired m c v rest is h.1
   holds_fired m c v (positive _ ∷ rest) is h = holds_fired m c v rest is h.1
   holds_fired m c v (holds _ _ ∷ rest) is h = holds_fired m c v rest is h.1
+  holds_fired m c v (fixed _ _ _ ∷ rest) is h = holds_fired m c v rest is h.1
   holds_fired m c v (given d w f ∷ rest) is h =
       by_cases (eqb d c && same_bool v w) refl (holds_fired m c v rest is h.1)
     where
@@ -450,6 +454,7 @@ mod _ (context : Context) where
       by_fact (small _) is _ = absurd (false≢true is)
       by_fact (positive _) is _ = absurd (false≢true is)
       by_fact (holds _ _) is _ = absurd (false≢true is)
+      by_fact (fixed _ _ _) is _ = absurd (false≢true is)
       by_fact (given _ _ _) is _ = absurd (false≢true is)
 
   pub order_ok : (m : Locals) (facts : Facts) (x y : Local) (i j : ℤ) (test if_less w : Bool)
@@ -511,6 +516,7 @@ mod _ (context : Context) where
       by_fact (small _) is _ = absurd (false≢true is)
       by_fact (ordered _ _) is _ = absurd (false≢true is)
       by_fact (holds _ _) is _ = absurd (false≢true is)
+      by_fact (fixed _ _ _) is _ = absurd (false≢true is)
       by_fact (given _ _ _) is _ = absurd (false≢true is)
 
   pub small_found : (m : Locals) (facts : Facts) (b : Local)
@@ -526,6 +532,7 @@ mod _ (context : Context) where
       by_fact (positive _) is _ = absurd (false≢true is)
       by_fact (ordered _ _) is _ = absurd (false≢true is)
       by_fact (holds _ _) is _ = absurd (false≢true is)
+      by_fact (fixed _ _ _) is _ = absurd (false≢true is)
       by_fact (given _ _ _) is _ = absurd (false≢true is)
 
   pub bounded_found : (m : Locals) (facts : Facts) (x : Local) (i : ℤ)
@@ -548,6 +555,7 @@ mod _ (context : Context) where
       by_fact (small _) is _ = absurd (false≢true is)
       by_fact (positive _) is _ = absurd (false≢true is)
       by_fact (holds _ _) is _ = absurd (false≢true is)
+      by_fact (fixed _ _ _) is _ = absurd (false≢true is)
       by_fact (given _ _ _) is _ = absurd (false≢true is)
 
   -- What the facts decide of a comparison is what it gives.
@@ -704,6 +712,103 @@ mod _ (context : Context) where
           (word_head types m x v ty typed))
         (holds_kill context m x v facts h)
 
+-- ---- Constants
+
+-- `MaybeNan::new` of a number is the constant with its bits.
+number_kept : (f : Format) (bits : ℕ) → is_number f bits ≡ true
+    → rounded_value strict (Ty.maybe_nan f) (float f bits) ≡ some (maybe_nan f (some bits))
+number_kept f bits is =
+    let (pattern, number) = both_true _ _ is in
+    let x = of_bits f bits in
+    let not_nan : is_nan x ≡ false = sym (nan_bits_is f bits) ∙ not_true _ number in
+    let same : canonicalize x ≡ x = by_kind x not_nan in
+    (wraps (a_pattern f bits)).is
+    ∙ ap some (sym (is_a_float (record { format = f; is_maybe_nan = true }) (canonicalize x)))
+    ∙ ap (λ z. some (maybe_nan f (only_if (not (is_nan z)) (float_bits f z)))) same
+    ∙ rw (not_nan, to_bits-of_bits f bits (in_range f pattern)) refl
+  where
+    by_kind : (y : Float) → is_nan y ≡ false → canonicalize y ≡ y
+    by_kind (nan _ _ _) never = absurd (cc only never)
+    by_kind (inf _) _ = refl
+    by_kind (fin _ _ _) _ = refl
+
+    in_range : (g : Format) → is_pattern g bits ≡ true → bits < 2 * top g
+    in_range binary32 is = (ltb-eq-true_iff bits 4294967296).0 is
+    in_range binary64 is = (ltb-eq-true_iff bits 18446744073709551616).0 is
+
+mod _ (context : Context) where
+  -- Both constants read as what they say.
+  number_read : (f : Format) (bits : ℕ) → is_number f bits ≡ true
+      → scalar_value context (Ty.maybe_nan f) bits ≡ some (maybe_nan f (some bits))
+  number_read binary32 bits is =
+      let (pattern, number) = both_true _ _ is in rw (pattern, not_true _ number, not_true _ number, pattern) refl
+  number_read binary64 bits is =
+      let (pattern, number) = both_true _ _ is in rw (pattern, not_true _ number, not_true _ number, pattern) refl
+
+  float_read : (m : Locals) (f : Format) (bits : ℕ) → is_pattern f bits ≡ true
+      → read_as context m (Ty.float f) (constant (Ty.float f) bits) ≡ some (float f bits)
+  float_read _ binary32 _ pattern = rw (pattern, pattern, pattern) refl
+  float_read _ binary64 _ pattern = rw (pattern, pattern, pattern) refl
+
+  -- `MaybeNan::new` of the constant with these bits.
+  abbrev new_of : Format → (bits : ℕ) → Rvalue
+  new_of f bits = rounding_cast strict (Ty.float f) (Ty.maybe_nan f) (constant (Ty.float f) bits)
+
+  -- What an expression that makes a constant gives: what the constant reads as.
+  abbrev pub GivesConstant : Locals → Rvalue → Format × ℕ → Type 0
+  GivesConstant m e it =
+      (value : Value) × (evaluate context m e ≡ gives value)
+      × (some value ≡ scalar_value context (Ty.maybe_nan it.0) it.1)
+
+  cast_gives : (m : Locals) (f : Format) (bits : ℕ) → is_number f bits ≡ true
+      → GivesConstant m (new_of f bits) (f, bits)
+  cast_gives m f bits is =
+      let (pattern, _) = both_true (is_pattern f bits) (not (nan_bits f bits)) is in
+      (maybe_nan f (some bits),
+        ap (λ (o : Option Value). bind (bind o (rounded_value strict (Ty.maybe_nan f))) gives) (float_read m f bits pattern)
+          ∙ ap (λ (o : Option Value). bind o gives) (number_kept f bits is),
+        sym (number_read f bits is))
+
+  pub wrapped_gives : (m : Locals) (e : Rvalue) (it : Format × ℕ) → wrapped e ≡ some it → GivesConstant m e it
+  wrapped_gives m (rounding_cast strict (Ty.float binary32) (Ty.maybe_nan binary32) (constant (Ty.float binary32) bits)) it is =
+      let (number, same) = only_if_found (is_number binary32 bits) (binary32, bits) is in
+      subst (GivesConstant m (new_of binary32 bits)) same (cast_gives m binary32 bits number)
+  wrapped_gives m (rounding_cast strict (Ty.float binary64) (Ty.maybe_nan binary64) (constant (Ty.float binary64) bits)) it is =
+      let (number, same) = only_if_found (is_number binary64 bits) (binary64, bits) is in
+      subst (GivesConstant m (new_of binary64 bits)) same (cast_gives m binary64 bits number)
+  wrapped_gives _ _ _ never = absurd (none-ne-some _ never)
+
+  constant_found : (m : Locals) (facts : Facts) (x : Local) (it : Ty × ℕ)
+      → constant_in facts x ≡ some it → Holds context m facts → m x ≡ scalar_value context it.0 it.1
+  constant_found _ [] _ _ never _ = absurd (none-ne-some _ never)
+  constant_found m (fixed z ty bits ∷ rest) x it found h =
+      by_name (eqb z x) refl (λ later. constant_found m rest x it later h.1) found
+    where
+      by_name : (b : Bool) → eqb z x ≡ b
+          → (constant_in rest x ≡ some it → m x ≡ scalar_value context it.0 it.1)
+          → cond b (some (ty, bits)) (constant_in rest x) ≡ some it
+          → m x ≡ scalar_value context it.0 it.1
+      by_name true is _ found =
+          ap m (sym (eq_of z x is)) ∙ h.0
+          ∙ ap (λ (c : Ty × ℕ). scalar_value context c.0 c.1) (some-injective _ _ found)
+      by_name false _ later found = later found
+  constant_found m (small _ ∷ rest) x it found h = constant_found m rest x it found h.1
+  constant_found m (ordered _ _ ∷ rest) x it found h = constant_found m rest x it found h.1
+  constant_found m (positive _ ∷ rest) x it found h = constant_found m rest x it found h.1
+  constant_found m (holds _ _ ∷ rest) x it found h = constant_found m rest x it found h.1
+  constant_found m (given _ _ _ ∷ rest) x it found h = constant_found m rest x it found h.1
+
+  -- A constant in place of a local that holds it reads the same.
+  pub settle_reads : (m : Locals) (facts : Facts) (a : Operand) → Holds context m facts
+      → read context m (settle facts a) ≡ read context m a
+  settle_reads _ _ (constant _ _) _ = refl
+  settle_reads m facts (copy x) h = by_found (constant_in facts x) refl
+    where
+      by_found : (o : Option (Ty × ℕ)) → constant_in facts x ≡ o
+          → read context m (elim o [ some (ty, bits) ↦ constant ty bits | none ↦ copy x ]) ≡ m x
+      by_found (some it) is = sym (constant_found m facts x it is h)
+      by_found none _ = refl
+
 -- ---- Equal operands (as in `WasmBackend.Proof.Sinking`)
 
 abbrev pub Same : Operand → Operand → Type 0
@@ -776,6 +881,16 @@ reads_same context equal = record {
       ap (λ r. holds_of r has_nan)
         (ap (λ n. read context n a) (sym (equal l m h)) ∙ ap (read context l) same);
 }
+
+-- What the pass leaves as it is: a wrapped constant, and a comparison on words.
+wrapped_stays : (G : Facts) (e : Rvalue) (it : Format × ℕ) → wrapped e ≡ some it → settled G e ≡ e
+wrapped_stays _ (binary _ (Ty.maybe_nan _) _ _) _ never = absurd (none-ne-some _ never)
+wrapped_stays _ _ _ _ = refl
+
+compare_stays : (G : Facts) (k : Compare) → (settled G (rvalue_of k) ≡ rvalue_of k) × (wrapped (rvalue_of k) ≡ none)
+compare_stays _ (less_than _ _) = (refl, refl)
+compare_stays _ (at_least _ _) = (refl, refl)
+compare_stays _ (more_than _ _) = (refl, refl)
 
 -- A comparison on words, as the pass finds it.
 pub compare_some : (e : Rvalue) (k : Compare) → compare_of e ≡ some k → e ≡ rvalue_of k
@@ -954,20 +1069,75 @@ mod _ (setting : Setting) (context : Context) (types : List Ty) where
                     (learned_holds context m x k v found)
                     (written_holds context types m x v G fit.ty fit.found fit.typed hG))))))
 
-  pub assign_sim : (K G : Facts) (x : Local) (e : Rvalue) (exits : ℕ → Relation)
-      → Free K (assign x e ⨾ skip) ≡ true
-      → (o : Option Compare) → compare_of e ≡ o
+  -- An assignment of a wrapped constant, whose value the new body can then have as a constant.
+  wrapped_sim : (K G : Facts) (x : Local) (e : Rvalue) (exits : ℕ → Relation) (it : Format × ℕ)
+      → wrapped e ≡ some it → Free K (assign x e ⨾ skip) ≡ true
       → Simulates sides exits (Rel K G) (assign x e ⨾ skip) (assign x e ⨾ skip)
-          (Rel K (decided_on G x o ++ (learned_from x o ++ written types x G)))
-  assign_sim K G x e exits free none _ =
+          (Rel K (fixed x (Ty.maybe_nan it.0) it.1 ∷ written types x G))
+  wrapped_sim K G x e exits it is free =
+      by_append {middle = λ l m'. (m : Locals) × (v : Value) × (l ≡ m) × (m' ≡ update m x v)
+            × (evaluate context m e ≡ gives v) × (some v ≡ scalar_value context (Ty.maybe_nan it.0) it.1)
+            × Fits context types x v × Holds context m K × Holds context m G}
+        (by_old_assign x e λ l m h.
+          let (v, gives_v, constant_v) = wrapped_gives context m e it is in
+          (some v, record { keeps = λ action q. sym gives_v ∙ q },
+            λ value found fit.
+              let same : v ≡ value = value_of found in
+              (m, value, h.0, refl, gives_v ∙ ap gives same, ap some (sym same) ∙ constant_v, fit, h.1, h.2)))
+        (by_new_assign x e λ l m' mid.
+          let (m, v, same, is_m', gives_v, constant_v, fit, hK, hG) = mid in
+          (v, record { is_given = ap (λ n. evaluate context n e) same ∙ gives_v }, fit,
+            (ap (λ n. update n x v) same ∙ sym is_m',
+              subst (λ n. Holds context n K) (sym is_m') (holds_frame context m x v (assign x e) K (λ _ p. p) free hK),
+              subst (λ n. Holds context n (fixed x (Ty.maybe_nan it.0) it.1 ∷ written types x G)) (sym is_m')
+                (update_at context m x v ∙ constant_v,
+                  written_holds context types m x v G fit.ty fit.found fit.typed hG))))
+
+  -- The new operand is the old one, or the constant that the old one is known to read.
+  abbrev Settled : Facts → Operand → Operand → Type 0
+  Settled G a b = settle G a ≡ b
+
+  settled_read : (K G : Facts) (l m : Locals) → Rel K G l m → (a b : Operand) → Settled G a b
+      → read context m a ≡ read context l b
+  settled_read K G l m h a b same =
+      sym (settle_reads context m G a h.2) ∙ ap (read context m) same ∙ ap (λ n. read context n b) (sym h.0)
+
+  reads_settled : (K G : Facts) → ReadAlike context (Rel K G) (Settled G)
+  reads_settled K G = record {
+    at_most = λ l m h a b same. at_most_equal (settled_read K G l m h a b same);
+    same_nans = λ l m h a b same. ap (λ r. holds_of r has_nan) (settled_read K G l m h a b same);
+  }
+
+  other_sim : (K G : Facts) (x : Local) (e : Rvalue) (exits : ℕ → Relation) → Free K (assign x e ⨾ skip) ≡ true
+      → Simulates sides exits (Rel K G) (assign x e ⨾ skip) (assign x (settled G e) ⨾ skip) (Rel K (written types x G))
+  other_sim K G x (binary op (Ty.maybe_nan f) a b) exits free =
+      by_definition (Settled G) (reads_settled K G) x x (in_assign (in_binary op (Ty.maybe_nan f) refl refl))
+        (λ _ p. p) (rewrite K G x (assign x (binary op (Ty.maybe_nan f) a b)) (λ _ p. p) free)
+  other_sim K G x e exits free =
       by_definition Same (reads_same context λ _ _ h. h.0) x x (in_assign (same_rvalue e))
         (λ _ p. p) (rewrite K G x (assign x e) (λ _ p. p) free)
-  assign_sim K G x e exits free (some k) p =
+
+  pub assign_sim : (K G : Facts) (x : Local) (e : Rvalue) (exits : ℕ → Relation)
+      → Free K (assign x e ⨾ skip) ≡ true
+      → (o : Option Compare) → compare_of e ≡ o → (w : Option (Format × ℕ)) → wrapped e ≡ w
+      → Simulates sides exits (Rel K G) (assign x e ⨾ skip) (assign x (settled G e) ⨾ skip)
+          (Rel K (fixed_by x w ++ (decided_on G x o ++ (learned_from x o ++ written types x G))))
+  assign_sim K G x e exits free none _ none _ = other_sim K G x e exits free
+  assign_sim K G x e exits free none _ (some it) is =
+      subst (λ e'. Simulates sides exits (Rel K G) (assign x e ⨾ skip) (assign x e' ⨾ skip)
+          (Rel K (fixed x (Ty.maybe_nan it.0) it.1 ∷ written types x G)))
+        (sym (wrapped_stays G e it is)) (wrapped_sim K G x e exits it is free)
+  assign_sim K G x e exits free (some k) p w is =
       subst
-        (λ e'. Free K (assign x e' ⨾ skip) ≡ true
-          → Simulates sides exits (Rel K G) (assign x e' ⨾ skip) (assign x e' ⨾ skip)
-              (Rel K (decided_on G x (some k) ++ (learned_from x (some k) ++ written types x G))))
-        (sym (compare_some e k p)) (compare_sim K G x k exits) free
+        (λ e'. Free K (assign x e' ⨾ skip) ≡ true → wrapped e' ≡ w
+          → Simulates sides exits (Rel K G) (assign x e' ⨾ skip) (assign x (settled G e') ⨾ skip)
+              (Rel K (fixed_by x w ++ (decided_on G x (some k) ++ (learned_from x (some k) ++ written types x G)))))
+        (sym (compare_some e k p))
+        (λ free' is'.
+          subst₂ (λ e' w'. Simulates sides exits (Rel K G) (assign x (rvalue_of k) ⨾ skip) (assign x e' ⨾ skip)
+              (Rel K (fixed_by x w' ++ (decided_on G x (some k) ++ (learned_from x (some k) ++ written types x G)))))
+            (sym (compare_stays G k).0) (sym (compare_stays G k).1 ∙ is') (compare_sim K G x k exits free'))
+        free is
 
   -- ---- Branches
 
@@ -991,6 +1161,7 @@ mod _ (setting : Setting) (context : Context) (types : List Ty) where
       by_fact (small _) is _ = absurd (false≢true is)
       by_fact (ordered _ _) is _ = absurd (false≢true is)
       by_fact (positive _) is _ = absurd (false≢true is)
+      by_fact (fixed _ _ _) is _ = absurd (false≢true is)
       by_fact (given _ _ _) is _ = absurd (false≢true is)
 
   -- What the facts know of a condition holds.
@@ -1177,7 +1348,7 @@ mod _ (setting : Setting) (context : Context) (types : List Ty) where
 
     pub sim_statement : (s : Statement) → StatementSim s
     sim_statement (assign x e) K G exits free _ _ =
-        assign_sim K G x e exits free (compare_of e) refl
+        assign_sim K G x e exits free (compare_of e) refl (wrapped e) refl
     sim_statement (store p a) K G exits _ _ _ =
         by_store Same (reads_same context λ _ _ h. h.0) p p refl λ l m h.
           (record {

@@ -9,7 +9,7 @@
 -- Nothing proves that MIR's threads never do, so `Ends` can't be turned into a halting run. Here
 -- every reply may hang (`patient`): such a thread never needs a turn, and "can't halt" is enough.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
 from RattleDenotation.Operations use await_reply, on_world
 from RattleDenotation.Platform use Event
 from RattleDenotation.Program use Program

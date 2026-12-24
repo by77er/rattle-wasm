@@ -21,7 +21,7 @@ it for anything that matters.
 | `backend/` | The backend for whole programs. `Words` and `Bodies` follow Rattle's bootstrap backend, `Program` lays out the module, and `Proof/` is its proof. |
 | `processor/` | WebAssembly as an instance of Rattle's `Processor` interface. Only the types are checked. |
 | `portable/` | The hosts that run a compiled program: `host.mjs` for JavaScript and `host.wat` for Wasmtime's WASI. `runtimes.sh` runs a module in one runtime. |
-| `tools/` | The build (`wasm.sh`), the reference build (`reference.sh`), the comparison (`compare.sh`), and scripts that plant errors to check that the proof refuses them. `tools/listing/` is a copy of Rattle's `listing` tool with two added steps. |
+| `tools/` | The build (`wasm.sh`), the reference build (`reference.sh`), the comparison (`compare.sh`), and `plant.py`, which plants errors to check that the proof refuses them. `tools/listing/` is a copy of Rattle's `listing` tool with two added steps. |
 | `test/`, `tests/wasm/` | Tests of the model against V8 and the official test suite, and the programs that the comparison runs. |
 | `bench/` | Six benchmarks in plain Rattle, proved never to panic (`bench/NAME/`), against Rust (`bench/rust/`), with results in `bench/RESULTS.md`. The retired Rust-dialect versions are in `bench/legacy/`. |
 
@@ -48,7 +48,7 @@ shell that Playwright downloads, never a user's own browser.
 | `tools/wasm.sh NAME FILE` | Compiles the program to `out/wasm/NAME/NAME.wasm`. A build takes about half a minute and 1 GB (`JOBS` and `JOB_MEMORY` set the threads and the limit). It also checks the build's `AreIndices` by computing. |
 | `OPTIMIZE=1 tools/wasm.sh …` | Runs Rattle's MIR optimizer over the whole program first. |
 | `tools/compare.sh NAME` | Runs the module in Node, Wasmtime, `workerd` and Chrome (`RUNTIMES` picks), and checks that the output and the ending are those of the x86-64 executable. |
-| `tools/plant-*.sh` | Plants errors in the backend, one at a time, and checks that the proof refuses each. |
+| `tools/plant.py [NAME…]` | Plants errors in the backend, one at a time, and checks that the proof refuses each: some six minutes for all of them. `JOBS` (4) go at a time, with 1.5 GB each. |
 | `test/differential.sh JOBS MODULES`, `test/mutants.sh`, `test/official.sh JOBS` | Compare the model with V8 on random programs, plant errors in the model, and run the official test suite in the model. |
 
 ## What is proved
@@ -133,8 +133,9 @@ which every claim allows, so you still need to run a program to know that it mak
   checks that earlier checks decide (`Checks`), are computed in AnTT during the build and proved, so
   they add nothing to this list.
 - **The encoding**: the theorem is about the module as a syntax tree. Its numbers are written as
-  shortest LEB128, with a proved decoder (`Wasm.Leb`). The rest of the encoding, and `tools/bytes.py`,
-  which writes the bytes to a file, are trusted.
+  shortest LEB128, with a proved decoder (`Wasm.Leb`), and a function's locals in groups of one type,
+  proved to say the same locals (`Wasm.Encoder`, `same_locals`). The rest of the encoding, and
+  `tools/bytes.py`, which writes the bytes to a file, are trusted.
 - **AnTT's checker**, and what Rattle trusts for its x86-64 claim on the way to MIR, such as its front
   end (see Rattle's threat model).
 - **The engine**: the guarantee ends at the module. Node, Wasmtime, `workerd` and browsers are trusted to
@@ -148,6 +149,11 @@ which every claim allows, so you still need to run a program to know that it mak
   is total, no thread is starved and Linux answers the runtime's calls. Here, a run that runs out of fuel
   has only done what MIR may so far. That a program whose MIR ends also ends here, given enough fuel, is
   a known gap, and isn't proved.
+- **That every program runs.** Some operations have no code yet: converting between integers and floats,
+  or between `f32` and `f64`; `%` on floats; and `sqrt`, `floor`, `ceil`, `trunc`, `round` and `mul_add`,
+  with the library functions that use them, such as `powf`, `exp`, `sin` and parsing a float. A function
+  that needs one becomes a stub, and a program that calls it stops with `overflowed`: every claim allows
+  a stop, so the theorem holds, but the program is of no use. The build warns, and names the functions.
 - **Pruned builds.** `PRUNE=1` keeps only the items that `main` reaches, for a smaller module. The
   theorem is then about the pruned crates, which nothing verifies. It is off by default.
 - **Threads.** The module runs one thread: a spawn is refused, a wait may end at once and a wake finds
@@ -166,11 +172,14 @@ same ending in Rattle's x86-64 executable and in Node, Wasmtime, `workerd` and C
 were all that the host saw of a name. A program that can't be written in plain Rattle would keep its
 Rust-dialect form in `tests/wasm/legacy`; none needs to.
 
-Errors planted in the backend's code are refused by the proof: of 46 in the word, byte-loop, statement,
-call, storage and link code of v0.1.0, the statement-level proofs refused 45, and the full check the last.
-(Much of the code for frames and calls is new since; its errors haven't all been planted again.) So are
-errors planted in each clause of the host's contract. Of 24 errors planted in the model, random programs
-catch 20 and the official test suite the other four.
+Errors planted in the backend are refused by the proof. `tools/plant.py` plants 166, one at a time: in
+the code for words, homes in locals, copies, statements, floats, atomics, system calls, selects, calls
+and their results, starting a function and storage, in the helper functions, the two passes over MIR and
+the module's layout, and in each clause of the host's contract. The changed module still checks by
+itself, and the full check refuses every one. At first two got through: the contract named the numbers of
+system calls as the code does, so a wrong one changed what was asked of the host as well.
+`Proof/Host.antt` now writes them out (`numbers_are`, `calls_are_numbered`). Of 24 errors planted in the
+model, random programs catch 20 and the official test suite the other four.
 
 ## Speed
 
@@ -178,18 +187,18 @@ From `bench/RESULTS.md`: six compute-bound programs in plain Rattle, whose helpe
 proves never to panic and whose arithmetic it proves free of overflow, so it compiles to bare instructions.
 Each is built from the MIR that the verdict verified, with `OPTIMIZE=1`, and timed against the same program
 in Rust release (`opt-level=3`, LTO, Binaryen's `wasm-opt -O3`). Wall time of the whole process at
-v0.1.6, the best of 9 runs that took turns, in seconds:
+v0.1.7, the best of 9 runs that took turns, in seconds:
 
 | | Rust release, Wasmtime | **ours, Wasmtime** | ours / Rust | Rust release, Node | **ours, Node** | ours / Rust |
 |---|---|---|---|---|---|---|
-| collatz | 0.678 | **0.670** | 0.99× | 1.250 | **1.025** | 0.82× |
-| fib | 0.499 | **0.492** | 0.99× | 0.308 | **0.592** | 1.92× |
-| sieve | 0.415 | **0.478** | 1.15× | 0.925 | **0.548** | 0.59× |
-| sort | 0.569 | **0.682** | 1.20× | 0.619 | **0.874** | 1.41× |
-| mandel | 0.502 | **0.564** | 1.12× | 0.688 | **0.928** | 1.35× |
-| trees | 0.441 | **0.395** | 0.90× | 0.450 | **0.492** | 1.09× |
+| collatz | 0.674 | **0.668** | 0.99× | 1.263 | **1.028** | 0.81× |
+| fib | 0.481 | **0.486** | 1.01× | 0.300 | **0.345** | 1.15× |
+| sieve | 0.409 | **0.488** | 1.19× | 0.899 | **0.532** | 0.59× |
+| sort | 0.546 | **0.671** | 1.23× | 0.584 | **0.825** | 1.41× |
+| mandel | 0.500 | **0.474** | 0.95× | 0.678 | **0.884** | 1.30× |
+| trees | 0.441 | **0.377** | 0.85× | 0.455 | **0.451** | 0.99× |
 
-- Ours takes 0.9 to 1.2 times as long as Rust release in Wasmtime, and 0.6 to 1.9 times in Node. The PC
+- Ours takes 0.9 to 1.2 times as long as Rust release in Wasmtime, and 0.6 to 1.4 times in Node. The PC
   was in use, so differences of a few percent are noise.
 - What is proved is that they don't panic or overflow, and that the module keeps the claim that Rattle
   verified; that the output is right is checked by running them in x86-64, Node, Wasmtime, workerd and

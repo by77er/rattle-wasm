@@ -6,22 +6,21 @@
 -- may read (`Frame.is_readable_in`) only shrinks either way: a new block's bytes were the frame's
 -- own before, and a freed block's bytes are again.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from RattleFunction.Agreement use
-    IsWellFormed, block_is, has_byte, is_outside_mir, is_own, is_private, is_real, lies_on
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌^◌
+from RattleFunction.Agreement use IsWellFormed, block_is, has_byte, is_own, is_real, lies_on
 from RattleFunction.Processor use Setting
 from RattleFunction.Proofs.Blocks use Changes, any_at, any_found, by_equality, by_test, unknown_block
 from RattleFunction.Proofs.Frame use block_found
-from RattleLanguage.Bytes use Range, end_of, in_range, overlap
+from RattleLanguage.Bytes use Range, in_range, overlap
 from RattleLanguage.Options use all, any
 from RattleLanguage.Syntax use StaticId
 from RattleLanguage.Value use BlockId
-from RattleMemory.Memory use Block, BlockKind, Memory, has_address, holds_static, is_clear_of, is_stack
+from RattleMemory.Memory use Block, Memory, has_address, holds_static, is_clear_of, is_stack
 from WasmBackend.Proof.Accesses use set_other, set_same
 from WasmBackend.Proof.Frame use is_readable_in
 from native.Bool use all_below, ltb, of_all_below
 from native.List use get_elem?, set
-from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, false, not, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, none-ne-some, some, some-injective

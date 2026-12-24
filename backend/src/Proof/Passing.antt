@@ -5,6 +5,7 @@
 -- bootstrap puts the word in a register, the code here pushes it: `passed_code` is the code of a
 -- word of `Words`, so `Commands.words_run` runs it.
 
+from WasmBackend.Bodies use Link
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Instructions use Bits64
 from Rattle.assembler.specs.Machine use load
@@ -224,8 +225,8 @@ at_word [] _ = refl
 at_word (_ ∷ _) _ = refl
 
 -- A passed word's code is a word's code, whatever the promoted homes.
-pub passed_word_is : (frame : Frame) (stack_limit : ℕ) (it : Passed) (c : Code)
-    → passed_word frame stack_limit it ≡ some c → word_code frame (word_of it) ≡ some c
+pub passed_word_is : (frame : Frame) (link : Link) (it : Passed) (c : Code)
+    → passed_word frame link it ≡ some c → word_code frame (word_of it) ≡ some c
 unfolding word_code
 passed_word_is frame _ (word_at depth) c found = rw (at_word frame.promoted depth) found
 passed_word_is frame _ (address_at depth) c found = by_list frame.promoted refl
@@ -258,8 +259,8 @@ mod _ (h : Host) (m : Module) (this : Activation) (helps : Helps h m) where
   -- The code for a passed word pushes it, from a state that shows the frame's bytes.
   pub pushes_passed_in : {promoted : List Promoted} {scope : Scope this} {touched : List History.Access} {t : ℕ}
       {memory : Memory} {locals : Locals} {s : State}
-      (st : StandsP this promoted scope touched t memory locals s) (stack_limit : ℕ) (it : Passed) (c : Code)
-      → passed_word (code_frame_in promoted (the_frame this)) stack_limit it ≡ some c
+      (st : StandsP this promoted scope touched t memory locals s) (link : Link) (it : Passed) (c : Code)
+      → passed_word (code_frame_in promoted (the_frame this)) link it ≡ some c
       → IsInside this it
       → (s' : State)
       → View promoted (scene_of this (record { memory = memory; touched = touched }) st.bytes st.well_formed.has_bytes) s'
@@ -267,12 +268,12 @@ mod _ (h : Host) (m : Module) (this : Activation) (helps : Helps h m) where
       → Small promoted (scene_of this (record { memory = memory; touched = touched }) st.bytes st.well_formed.has_bytes) s'
       → (vs : Stack)
       → Leads h m s' vs c s' (i64_of (word_for this st.bytes it) ∷ vs)
-  pushes_passed_in {promoted} {touched = touched} {memory = memory} st stack_limit it c found inside s' view held small vs =
+  pushes_passed_in {promoted} {touched = touched} {memory = memory} st link it c found inside s' view held small vs =
       let rights = rights_in this (record { memory = memory; touched = touched }) in
       let pushes =
         from_some {P = PushesIn h m (the_frame this) this.fits rights helps promoted (word_of it)}
           (word_code (code_frame_in promoted (the_frame this)) (word_of it))
-          (passed_word_is _ stack_limit it c found)
+          (passed_word_is _ link it c found)
           (words_run_in h m (the_frame this) this.fits rights helps promoted (word_of it) (passed_framed it)) in
       let computes = passed_computes st it inside in
       rw (← computes.1) (pushes st.bytes st.well_formed.has_bytes s' view held small computes.0 vs)

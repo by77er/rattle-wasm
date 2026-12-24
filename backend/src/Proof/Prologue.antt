@@ -1,6 +1,8 @@
 -- A compiled function's prologue, whole: it stops the program when the frame doesn't fit above the
 -- stack's limit, and otherwise leaves the outermost frame standing, every argument in its home.
 
+from WasmBackend.Proof.Signatures use six_length, six_result, six_word
+from WasmBackend.Bodies use Link
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from RattleDenotation.Context use have_types
@@ -22,7 +24,6 @@ use Wasm.Syntax as W
 from Wasm.Syntax use Code, Module, i64_of, ◌then◌, ◌⨾◌
 use WasmBackend.Bodies as B
 from WasmBackend.Bodies use first_temporary, in_arguments
-from WasmBackend.Proof.Calls use slots_length
 from WasmBackend.Proof.Arriving use
     Below, Reads, Starts, address_outside, below_frame, free_readable, get_after, kept_formed, leaves_words, number_in,
     number_own, number_word,
@@ -43,7 +44,7 @@ from WasmBackend.Proof.Runs use Leads, leads_done, leads_then
 from WasmBackend.Proof.WordCode use Helps, Shows, held_in, small_in, view_in
 from WasmBackend.Words use Frame as CodeFrame, Promoted, inside_frame, inside_homes, valid
 from WasmBackend.Proof.Kept use Goes, Spends, goes_within
-from native.List use get_elem?, length, length-replicate, replicate, take
+from native.List use get_elem?, length, length-replicate, replicate
 from Rattle.assembler.specs.Machine use load, stored
 from RattleMini.Frames use result_depth
 from RattleMiniProof.Control.Entering.Slots use same_count
@@ -64,7 +65,7 @@ from WasmBackend.Words use frame_pointer as fp_local
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use some, some-injective
-from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub length_append : {A : Type 0} (a b : List A) → length (a ++ b) ≡ length a + length b
 length_append [] b = omega only
@@ -76,26 +77,11 @@ unfolding B.promoted_types
 length_types [] = refl
 length_types (_ ∷ rest) = omega only (length_types rest)
 
--- A word among the first four is the local after the frame pointer and the result's address.
-pub word_local : (a b : W.Value) (words pad : List ℕ) (zeros : List W.Value) (index w : ℕ)
-    → index < 4 → get_elem? words index ≡ some w
-    → get_elem? ((a ∷ b ∷ map i64_of (take 4 (words ++ pad))) ++ zeros) (2 + index) ≡ some (i64_of w)
-word_local a b words pad zeros index w six found =
-    let same : 2 + index ≡ suc (suc index) = omega only in
-    ap (get_elem? ((a ∷ b ∷ map i64_of (take 4 (words ++ pad))) ++ zeros)) same ∙ in_taken 4 words index six found
-  where
-    in_taken : (n : ℕ) (l : List ℕ) (j : ℕ) → j < n → get_elem? l j ≡ some w
-        → get_elem? (map i64_of (take n (l ++ pad)) ++ zeros) j ≡ some (i64_of w)
-    in_taken zero _ _ never _ = absurd (omega only never)
-    in_taken (suc n) [] _ _ never = absurd (cc only never)
-    in_taken (suc n) (x ∷ _) zero _ is = ap (λ y. some (i64_of y)) (some-injective _ _ is)
-    in_taken (suc n) (_ ∷ l) (suc j) below is = in_taken n l j (omega only below) is
-
 -- `own` are the body's homes in locals of the function's own, and the words' places are homes besides
 -- (`Bodies.compiled_with`).
 mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
     (touched : List History.Access) (setting : Setting) (image : ℕ) (places : Places) (thread : ℕ)
-    (stack_limit : ℕ) (low_limit : setting.stack.start ≤ stack_limit) (small_limit : stack_limit < 2 ^ 32)
+    (link : Link) (low_limit : setting.stack.start ≤ link.lowest) (small_limit : link.lowest < 2 ^ 32)
     {i : Invocation} {memory : Memory} {store : Store} {params : List W.Value}
     (planned : Planned setting image places thread i)
     (entry : Entry setting image places i memory store params)
@@ -171,10 +157,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
     words_counted = entry.same_count ∙ same_count planned.context (arguments_of i) planned.f.parameters typed
 
     params_length : length params ≡ 6
-    params_length =
-        rw entry.has_params
-          (omega only (slots_length 0 4 4 entry.words (omega only),
-            CallSiteLengths.length_map i64_of (take 4 (entry.words ++ replicate 4 0))))
+    params_length = rw entry.has_params (six_length entry.pointer entry.result entry.words)
 
     locals_length : length locals0 ≡ t + 3
     unfolding native.List.replicate
@@ -188,12 +171,12 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
     starts = by_kept kept
       where
         words_are : (j : ℕ) → 0 ≤ j → j < 0 + few
-            → (get_elem? locals0 (2 + j) ≡ some (i64_of (number (2 + j)))) × (number (2 + j) < 2 ^ 64)
+            → (get_elem? locals0 (1 + j) ≡ some (i64_of (number (1 + j)))) × (number (1 + j) < 2 ^ 64)
         words_are j _ below_few =
             let (w, is_w) = found_at entry.words j (omega only (below_few, words_counted)) in
-            let is_number : number (2 + j) ≡ w = number_word entry.result entry.words j w (omega only below_few) is_w in
+            let is_number : number (1 + j) ≡ w = number_word entry.result entry.words j w (omega only below_few) is_w in
             rw is_number
-              (rw entry.has_params (word_local _ _ entry.words _ _ j w (omega only below_few) is_w),
+              (rw entry.has_params (six_word entry.pointer entry.result entry.words _ j w (omega only below_few) is_w),
                 entry.small_words j w is_w)
 
         rest : Starts (B.entry_words 0 few ++ own) number locals0
@@ -204,7 +187,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
                 (λ j high. number_own entry.result entry.words j high))
 
         by_kept : (b : Bool) → Starts (B.with_address b (B.entry_words 0 few ++ own)) number locals0
-        by_kept true = (rw entry.has_params refl, entry.are_words.1, rest)
+        by_kept true = (rw entry.has_params (six_result entry.pointer entry.result entry.words _), entry.are_words.1, rest)
         by_kept false = rest
 
     mod _ (has_room : setting.stack.start + planned.plan.size + 80 ≤ entry.pointer) where
@@ -284,7 +267,8 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
       began true vs =
           let (leads, shows) =
             stores_below h wasm helps this_of agree0 formed0 hp0 refl entry.start.bytes formed0.has_bytes s0
-              shows0 result_depth omega omega result_local entry.result (rw entry.has_params refl)
+              shows0 result_depth omega omega result_local entry.result
+                (rw entry.has_params (six_result entry.pointer entry.result entry.words _))
               entry.are_words.1 vs in
           (stored_in s0 (entry.pointer - result_depth) 8 entry.result, leads, refl,
             reshow h wasm (the_frame this_of) this_of.fits (rights_in this_of hp0) helps shows)
@@ -354,26 +338,26 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
       -- Each argument's code does what its command does.
       arguments_arrive : (s : State) (vs : Stack) → Arrived_at s vs begin W.done
           → (receive : RattleMini.Words.Command) → receive_all planned.plan count ≡ some receive
-          → (code : Code) → B.receive_arguments cf stack_limit planned.context planned.plan t count ≡ some code
+          → (code : Code) → B.receive_arguments cf link planned.context planned.plan t count ≡ some code
           → Arrived_at s vs (after (the_frame this_of) receive begin) code
       unfolding B.receive_arguments
       arguments_arrive s vs start receive is_receive code found =
           receives_by this_of hp0 refl agree0 formed0 (arguments_of i) typed entry.words entry.same_count entry.has_top
             arguments0 entry.spilled entry.small_words begin keeps_begin refl words_begin formed_begin
-            (λ k bytes. (code : Code) → B.receive_arguments cf stack_limit planned.context planned.plan t k ≡ some code
+            (λ k bytes. (code : Code) → B.receive_arguments cf link planned.context planned.plan t k ≡ some code
               → Arrived_at s vs bytes code)
             (λ code found. subst (Arrived_at s vs begin) (some-injective _ _ found) start)
             (λ index home bytes inside is_home arrives earlier code found are.
               let (first, is_first, r1) =
-                bind_found (B.receive_arguments cf stack_limit planned.context planned.plan t index) _ found in
+                bind_found (B.receive_arguments cf link planned.context planned.plan t index) _ found in
               let (home', is_home', r2) = bind_found (planned.plan.home index) _ r1 in
               let (one, is_one, same) =
-                bind_found (B.receive_argument cf stack_limit planned.context planned.plan t index home') _ r2 in
+                bind_found (B.receive_argument cf link planned.context planned.plan t index home') _ r2 in
               let same_home : home' ≡ home = some-injective _ _ (sym is_home' ∙ is_home) in
               let before = earlier first is_first arrives.are_bytes in
               let now =
                 receive_runs h wasm (the_frame this_of) this_of.fits (rights_in this_of hp0) helps planned.plan.homes_end
-                  homes homes_valid homes_inside t places stack_limit planned.context planned.plan index home one
+                  homes homes_valid homes_inside t places link planned.context planned.plan index home one
                   (rw same_home at is_one) bytes arrives.can_run arrives.reads_word
                   (λ not_word. omega only (arrives.is_far not_word, (is_ordered this_of).has_return)) arrives.is_low
                   arrives.are_bytes before.state before.view before.held before.small before.room vs in
@@ -408,25 +392,25 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
 
     -- With code for every argument, there is a home for each.
     received_some : (k : ℕ) (code : Code)
-        → B.receive_arguments cf stack_limit planned.context planned.plan t k ≡ some code
+        → B.receive_arguments cf link planned.context planned.plan t k ≡ some code
         → (c : RattleMini.Words.Command) × (receive_all planned.plan k ≡ some c)
     unfolding B.receive_arguments receive_all
     received_some zero _ _ = (RattleMini.Words.skip, refl)
     received_some (suc index) code found =
         let (earlier, is_earlier, r1) =
-          bind_found (B.receive_arguments cf stack_limit planned.context planned.plan t index) _ found in
+          bind_found (B.receive_arguments cf link planned.context planned.plan t index) _ found in
         let (home, is_home, _) = bind_found (planned.plan.home index) _ r1 in
         let (c, is_c) = received_some index earlier is_earlier in
         (RattleMini.Words.then c (RattleMini.Statements.Calls.receive index home), rw (is_c, is_home) refl)
 
     passes : (has_room : setting.stack.start + planned.plan.size + 80 ≤ entry.pointer) (cmd : Code)
-        → B.receive_arguments cf stack_limit planned.context planned.plan t count ≡ some cmd
+        → B.receive_arguments cf link planned.context planned.plan t count ≡ some cmd
         → (rest : Code) (fuel : ℕ) (vs : Stack)
-        → Goes h wasm fuel (run h wasm fuel s0 vs (check_code (planned.plan.size + 80 + stack_limit)
+        → Goes h wasm fuel (run h wasm fuel s0 vs (check_code (planned.plan.size + 80 + link.lowest)
             then ((address_code stores_address then cmd) then rest)))
             s0 vs ((address_code stores_address then cmd) then rest)
         → (s : State) × Entered s
-          × Goes h wasm fuel (run h wasm fuel s0 vs (check_code (planned.plan.size + 80 + stack_limit)
+          × Goes h wasm fuel (run h wasm fuel s0 vs (check_code (planned.plan.size + 80 + link.lowest)
               then ((address_code stores_address then cmd) then rest))) s vs rest
     passes has_room cmd is_cmd rest fuel vs goes =
         let this = this_of has_room in
@@ -474,7 +458,7 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
           ])
 
     pub prologue_runs : (code : Code)
-        → B.prologue cf stack_limit planned.context planned.plan t stores_address count ≡ some code
+        → B.prologue cf link planned.context planned.plan t stores_address count ≡ some code
         → (rest : Code) (fuel : ℕ) (vs : Stack)
         → (Spends s0 (run h wasm fuel s0 vs (code then rest))
             ⊎ ((run h wasm fuel s0 vs (code then rest) ≡ trapping s0.store) × Declined h stack_overflow s0.store))
@@ -482,11 +466,11 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm)
     unfolding B.prologue
     prologue_runs code found rest fuel vs =
         let (cmd, is_cmd, same) =
-          bind_found (B.receive_arguments cf stack_limit planned.context planned.plan t count) _ found in
+          bind_found (B.receive_arguments cf link planned.context planned.plan t count) _ found in
         let is_pointer : get_elem? s0.locals fp_local ≡ some (i64_of entry.pointer) = rw entry.has_params refl in
-        let runs : Result rest fuel vs (check_code (planned.plan.size + 80 + stack_limit)
+        let runs : Result rest fuel vs (check_code (planned.plan.size + 80 + link.lowest)
             then ((address_code stores_address then cmd) then rest)) =
-          elim (checks h wasm stops s0 vs entry.pointer (planned.plan.size + 80 + stack_limit) is_pointer
+          elim (checks h wasm stops s0 vs entry.pointer (planned.plan.size + 80 + link.lowest) is_pointer
               (omega only entry.are_words) (omega only (planned.is_planned.is_ordered, small_limit))
               ((address_code stores_address then cmd) then rest) fuel) [
             | inl (_, stopped) ↦ inl stopped

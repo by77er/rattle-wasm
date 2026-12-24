@@ -12,6 +12,7 @@
 -- 2026 Anthropic PBC, Apache-2.0): `has_method`, `never_holds`, `known_is_shallow`, `loads_word`,
 -- `reads_behind` and the descriptor step of `code_by_pointer`.
 
+from WasmBackend.Bodies use Link
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Instructions use Bits64
 use Rattle.assembler.specs.Machine as Machine
@@ -39,33 +40,37 @@ from RattleMiniProof.Machine.Scene use Is
 from RattleMiniProof.Machine.Words use read_is_word
 use RattleMachine.History
 from Wasm.Interpreter use Host, after_call, compute, finished, perform, run
-from Wasm.Step use Stack, State, entry_in, split
+from Wasm.Step use Stack, State, entry_in
 use Wasm.Syntax as W
 from Wasm.Syntax use Code, FunctionType, Module, done, function_in, i32_of, i64_of, own, ◌then◌, ◌⨾◌
-from WasmBackend.Bodies use call_target, first_own, function_type
+from WasmBackend.Bodies use call_target, first_own
 from WasmBackend.Proof.Assigning use Poised, scene_at
-from WasmBackend.Proof.CallSite use append_nil, reverse_reverse_aux, split_pushed
 from WasmBackend.Proof.Callees use pointer_found, tables
 from RattleMini.Words use
     binary, number, subtract
 from WasmBackend.Proof.Promoting use PushesPlaced, words_run_placed
 from WasmBackend.Proof.WordCode use Clear, PlacedWord, code_frame_in, held_in, view_in
 from WasmBackend.Words use Promoted
-from WasmBackend.Proof.Calls use CallsBy, Through, enters, short
-from WasmBackend.Proof.Direct use Linked, Others
+from WasmBackend.Proof.Calls use CallsBy, Refusals, Through, enters, refused, short
+from WasmBackend.Proof.Direct use Linked, Others, back_again, by_item, taken_count, takes_params
+from WasmBackend.Proof.Signatures use same_lengths, taken
+from RattleFunction.Proofs.Blocks use by_test
+from Wasm.Step use same_type
+from WasmBackend.Proof.Runs use after_it
+from native.List use take
 from WasmBackend.Proof.Accesses use image_clear
 from WasmBackend.Proof.Frame use Activation, Scope, StandsIn, StandsP, frame_pointer, rights_in, the_frame
 from WasmBackend.Proof.Reaches use Platform, Answers
 from WasmBackend.Proof.Runs use begins
 from WasmBackend.Proof.Statements use from_some
 from WasmBackend.Proof.WordCode use Helps, code_frame
-from WasmBackend.Words use one, word_code
+from WasmBackend.Words use word_code
 from WasmCompiler.Correct use then-then
 from WasmBackend.Proof.Kept use Goes
 from native.Bool use eqb
 from native.List use get_elem?, length
 from std.Bool use Bool, false, true
-from std.List use List, [], reverse, reverse_aux, ◌∷◌
+from std.List use List, [], reverse_aux, ◌∷◌
 from std.Logic use inl, inr
 from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
@@ -213,68 +218,37 @@ behind_placed {this} {bytes = bytes} now word callee (_, (address, is_at, same),
 
 -- ---- The calls
 
--- ---- The calls
-
 mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
     (this : Activation) (touched : List History.Access) (t : ℕ) (helps : Helps h wasm)
-    (Gives : Scope this → Memory → Value → State → Stack → Type 0) (limit : ℕ) (stack_limit : ℕ)
+    (Gives : Scope this → Memory → Value → State → Stack → Type 0) (limit : ℕ) (link : Link)
     (result : Concrete) (IsFor : ℕ → W.Function → Invocation → Type 0) where
   abbrev cf : WasmBackend.Words.Frame
   cf = code_frame (the_frame this)
 
-  -- What the link step gives for the table: the entry at a function's number is its code, which
-  -- has the type that every call through the table names.
+  -- What the link step gives for the table: the entry at a function's number is its code.
   abbrev pub Tabled : Type 0
   Tabled =
       (callee : Callee) (index : ℕ) → cf.places (function_item callee) ≡ some index
-      → (entry_in wasm index ≡ some (first_own + index))
-        × ((f : W.Function) → function_in wasm (first_own + index) ≡ some (own f)
-            → f.type ≡ function_type 0)
-
-  -- The six words, pushed in order, are the callee's parameters.
-  takes_params : (params vs : Stack) → length params ≡ 6
-      → split 6 (reverse_aux params vs) ≡ some (reverse_aux params [], vs)
-  takes_params params vs len =
-      subst (λ n. split n (reverse_aux params vs) ≡ some (reverse_aux params [], vs))
-        {y = 6} (omega only len) (split_pushed params [] vs)
-
-  back_again : (params : Stack) → reverse (reverse_aux params []) ≡ params
-  back_again params = reverse_reverse_aux params [] [] ∙ append_nil params
-
-  -- ---- A function item: `call`
-
-  by_call : (s : State) (memory : Memory) (i : Invocation) (x : ℕ) (f : W.Function)
-      → function_in wasm x ≡ some (own f)
-      → length f.type.parameters ≡ 6 → length f.type.results ≡ 2
-      → IsFor x f i
-      → (params : Stack) → length params ≡ 6 → (vs : Stack) (rest : Code) (fuel : ℕ)
-      → Through h wasm answers IsFor memory s i params vs rest fuel
-          (run h wasm fuel s (reverse_aux params vs) (one (W.call x) then rest))
-  unfolding run perform after_call
-  by_call _ _ _ _ _ _ _ _ _ _ _ _ _ zero = short refl
-  by_call _ _ _ _ _ _ _ _ _ _ _ _ _ (suc zero) = short refl
-  by_call s _ _ x f is_own takes gives is_for params len vs rest (suc (suc g)) =
-      rw (begins h wasm (suc g) s (reverse_aux params vs) (W.call x) rest, is_own, takes,
-          takes_params params vs len, gives, back_again params)
-        (enters {g = g} {g' = suc g} x f is_for (omega only) (omega only))
+      → entry_in wasm index ≡ some (first_own + index)
 
   -- A method of a known witness is called by its function item.
-  known_method : Linked h wasm platform answers this touched t helps Gives limit stack_limit result IsFor
+  known_method : Linked h wasm platform answers this touched t helps Gives limit link result IsFor
+      → Refusals h wasm answers
       → {promoted : List Promoted} {scope : Scope this} {memory : Memory} {locals : Locals} {s : State}
         (st : StandsP this promoted scope touched t memory locals s) (witness trait index : ℕ)
         (more : List GenericArg) (word : Word)
       → callee_code this.context this.plan this.places (method (known witness) trait index more)
         ≡ some word
-      → CallsBy h wasm platform answers this touched t helps Gives limit stack_limit result IsFor st
+      → CallsBy h wasm platform answers this touched t helps Gives limit link result IsFor st
           (method (known witness) trait index more) word
-  unfolding callee_code item_address call_target
-  known_method linked {promoted} {scope} {memory} {locals} {s} st witness trait index more word is_word =
+  unfolding callee_code item_address
+  known_method linked refusals {promoted} {scope} {memory} {locals} {s} st witness trait index more word is_word =
       let (c, is_known, is_address) =
         bind_found (read_callee this.context (λ _. none) (method (known witness) trait index more))
           (λ it. item_address this.context this.plan this.places (function_item it)) is_word in
       record {
         shallow = known_is_shallow this.context locals witness trait index more c is_known;
-        through = λ callee is_callee values result' how params is_how len vs rest fuel.
+        through = λ callee is_callee values result' how params type is_how enough two vs rest fuel.
           let same : c ≡ callee =
             some-injective _ _
               (sym is_known ∙ sym (same_method this.context locals witness trait index more)
@@ -284,14 +258,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
               is_address in
           let word_is : word ≡ address_of (function_item callee) =
             sym (some-injective _ _ is_word') ∙ ap (λ it. address_of (function_item it)) same in
-          let (place, placed, is_call) = bind_found _ _ (rw word_is at is_how) in
-          let how_is : how ≡ one (W.call (first_own + place)) = sym (some-injective _ _ is_call) in
-          let (f, is_own, takes, gives, is_for) = linked callee place placed in
-          subst (λ code. Through h wasm answers IsFor memory s (Invocation.call callee values result')
-              params vs rest fuel (run h wasm fuel s (reverse_aux params vs) (code then rest)))
-            (sym how_is)
-            (by_call s memory (Invocation.call callee values result') (first_own + place) f is_own
-              takes gives (is_for values result') params len vs rest fuel)
+          by_item h wasm platform answers this touched t helps Gives limit link result IsFor linked refusals s memory
+            callee values result' promoted how params type (rw word_is at is_how) enough two vs rest fuel;
       }
 
   -- ---- A descriptor: `call_indirect`
@@ -303,63 +271,66 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
   unfolding perform compute
   wraps k index s vs small = ap (λ a. finished s (i32_of a ∷ vs)) (omega only small)
 
-  by_table : (s : State) (memory : Memory) (i : Invocation) (index : ℕ) (f : W.Function)
+  -- The entry's code runs if it has the call's type. If it has another, the engine stops the program: so may
+  -- MIR's call.
+  by_table : (refusals : Refusals h wasm answers) (s : State) (memory : Memory) (i : Invocation) (index : ℕ) (f : W.Function)
       (type : FunctionType)
       → index < 2 ^ 32
       → entry_in wasm index ≡ some (first_own + index)
       → function_in wasm (first_own + index) ≡ some (own f)
-      → Wasm.Step.same_type f.type type ≡ true
-      → length f.type.parameters ≡ 6 → length f.type.results ≡ 2
       → IsFor (first_own + index) f i
-      → (params : Stack) → length params ≡ 6 → (vs : Stack) (rest : Code) (fuel more : ℕ)
+      → (params : Stack) → length type.parameters ≤ length params → length type.results ≡ 2
+      → (vs : Stack) (rest : Code) (fuel more : ℕ)
       → more ≤ fuel
       → Through h wasm answers IsFor memory s i params vs rest fuel
-          (run h wasm more s (i64_of index ∷ reverse_aux params vs)
+          (run h wasm more s (i64_of index ∷ reverse_aux (taken type params) vs)
             (W.change W.wrap_i64 ⨾ W.call_indirect type ⨾ rest))
   unfolding run perform after_call
-  by_table _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ zero _ = short refl
-  by_table _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (suc zero) _ = short refl
-  by_table s _ _ index _ type small _ _ _ _ _ _ params _ vs rest _ (suc (suc zero)) _ =
-      rw (begins h wasm (suc zero) s (i64_of index ∷ reverse_aux params vs) (W.change W.wrap_i64)
+  by_table _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ zero _ = short refl
+  by_table _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (suc zero) _ = short refl
+  by_table _ s _ _ index _ type small _ _ _ params _ _ vs rest _ (suc (suc zero)) _ =
+      rw (begins h wasm (suc zero) s (i64_of index ∷ reverse_aux (taken type params) vs) (W.change W.wrap_i64)
             (W.call_indirect type ⨾ rest),
-          wraps zero index s (reverse_aux params vs) small)
+          wraps zero index s (reverse_aux (taken type params) vs) small)
         (short refl)
-  by_table s _ _ index f type small is_entry is_own typed _ _ _ params _ vs rest _
-        (suc (suc (suc zero))) _ =
-      rw (begins h wasm (suc (suc zero)) s (i64_of index ∷ reverse_aux params vs)
+  by_table refusals s memory i index f type small is_entry is_own is_for params enough two vs rest fuel (suc (suc (suc more))) within =
+      rw (begins h wasm (suc (suc more)) s (i64_of index ∷ reverse_aux (taken type params) vs)
             (W.change W.wrap_i64) (W.call_indirect type ⨾ rest),
-          wraps (suc zero) index s (reverse_aux params vs) small,
-          begins h wasm (suc zero) s (i32_of index ∷ reverse_aux params vs) (W.call_indirect type) rest,
-          is_entry, is_own, typed)
-        (short refl)
-  by_table s _ _ index f type small is_entry is_own typed takes gives is_for params len vs rest
-        fuel (suc (suc (suc (suc g)))) within =
-      rw (begins h wasm (suc (suc (suc g))) s (i64_of index ∷ reverse_aux params vs)
-            (W.change W.wrap_i64) (W.call_indirect type ⨾ rest),
-          wraps (suc (suc g)) index s (reverse_aux params vs) small,
-          begins h wasm (suc (suc g)) s (i32_of index ∷ reverse_aux params vs) (W.call_indirect type)
-            rest,
-          is_entry, is_own, typed, takes, takes_params params vs len, gives, back_again params)
-        (enters {g = g} {g' = suc (suc g)} (first_own + index) f is_for (omega only within)
-          (omega only within))
-
-  -- Every call through the table names the type of every function.
-  same_types : (count : ℕ) → Wasm.Step.same_type (function_type 0) (function_type count) ≡ true
-  unfolding native.List.replicate
-  same_types _ = refl
+          wraps (suc more) index s (reverse_aux (taken type params) vs) small,
+          begins h wasm (suc more) s (i32_of index ∷ reverse_aux (taken type params) vs) (W.call_indirect type) rest,
+          is_entry, is_own)
+        (by_test (same_type f.type type)
+          (λ same. rw same (runs more same within))
+          λ other. rw other (refused refl (refusals.declined s.store) (refusals.aborts i memory)))
+    where
+      runs : (more : ℕ) → same_type f.type type ≡ true → suc (suc (suc more)) ≤ fuel
+          → Through h wasm answers IsFor memory s i params vs rest fuel
+              (after_it h wasm (suc more) rest (perform h wasm more s (reverse_aux (taken type params) vs) (W.call (first_own + index))))
+      runs zero _ _ = short refl
+      runs (suc g) same within =
+          let (same_parameters, same_results) = same_lengths f.type type same in
+          let same_taken : taken type params ≡ taken f.type params = ap (λ n. take n params) (sym same_parameters) in
+          rw (is_own, same_taken,
+              takes_params h wasm platform answers this touched t helps Gives limit link result IsFor
+                (taken f.type params) vs (length f.type.parameters)
+                (taken_count h wasm platform answers this touched t helps Gives limit link result IsFor f.type params
+                  (omega only (same_parameters, enough))),
+              same_results ∙ two,
+              back_again h wasm platform answers this touched t helps Gives limit link result IsFor (taken f.type params))
+            (enters {g = g} {g' = suc (suc g)} (first_own + index) f is_for (omega only within) (omega only within))
 
   -- A callee behind a pointer is called through the table.
-  by_pointer : Linked h wasm platform answers this touched t helps Gives limit stack_limit result IsFor
-      → Tabled
+  by_pointer : Linked h wasm platform answers this touched t helps Gives limit link result IsFor
+      → Refusals h wasm answers → Tabled
       → {scope : Scope this} {memory : Memory} {locals : Locals} {s : State}
         (st : StandsIn this scope touched t memory locals s) (name : FunctionRef) (word : Word)
       → read_pointee this.context locals name ≡ read_callee this.context locals name
       → bind (callee_pointer this.context this.plan this.places name) (λ it. some (code_behind it))
         ≡ some word
-      → CallsBy h wasm platform answers this touched t helps Gives limit stack_limit result IsFor st
+      → CallsBy h wasm platform answers this touched t helps Gives limit link result IsFor st
           name word
   unfolding call_target
-  by_pointer linked tabled {scope} {memory} {locals} {s} st name word same is_word =
+  by_pointer linked refusals tabled {scope} {memory} {locals} {s} st name word same is_word =
       let hp : Heap = record { memory = memory; touched = st.seen } in
       let now : Poised this scope locals hp st.bytes =
         record { frame = st.frame; well_formed = st.well_formed } in
@@ -369,12 +340,12 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
       let (shallow, located) = pointer_found now name p has_pointer in
       record {
         shallow = shallow;
-        through = λ callee is_callee values result' how params is_how len vs rest fuel.
+        through = λ callee is_callee values result' how params type is_how enough two vs rest fuel.
           let there = located callee (same ∙ is_callee) in
           let (index, placed, is_index) = number_behind now p callee (there.0, there.1, there.2) in
           let (code, is_code, is_how') =
             bind_found (word_code (code_frame_in this.promoted (the_frame this)) (code_behind p)) _ (rw (← word_is) at is_how) in
-          let tail : Code = W.change W.wrap_i64 ⨾ W.call_indirect (function_type (length values)) ⨾ done in
+          let tail : Code = W.change W.wrap_i64 ⨾ W.call_indirect type ⨾ done in
           let how_is : how ≡ code then tail = sym (some-injective _ _ is_how') in
           let pushes : PushesPlaced h wasm (the_frame this) this.fits (rights_in this hp) helps this.promoted (code_behind p) code =
             from_some {P = PushesPlaced h wasm (the_frame this) this.fits (rights_in this hp) helps this.promoted (code_behind p)}
@@ -383,23 +354,21 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
           let leads = pushes st.bytes st.well_formed.has_bytes s (view_in this.promoted st.shows) (held_in this.promoted st.shows)
             is_index.can_compute
             (behind_placed now p callee (there.0, there.1, there.2) there.3)
-            (reverse_aux params vs) in
-          let (f, is_own, takes, gives, is_for) = linked callee index placed in
-          let (is_entry, typed) = tabled callee index placed in
+            (reverse_aux (taken type params) vs) in
+          let (f, is_own, _, is_for) = linked callee index placed in
+          let is_entry = tabled callee index placed in
           let small : index < 2 ^ 32 = omega only (this.places_low (function_item callee) index placed) in
-          let type_ok : Wasm.Step.same_type f.type (function_type (length values)) ≡ true =
-            rw (typed f is_own) (same_types (length values)) in
           let i = Invocation.call callee values result' in
           let goes : Goes h wasm fuel
-              (run h wasm fuel s (reverse_aux params vs) (code then (tail then rest)))
-              s (i64_of (value (the_frame this) st.bytes (code_behind p)) ∷ reverse_aux params vs)
+              (run h wasm fuel s (reverse_aux (taken type params) vs) (code then (tail then rest)))
+              s (i64_of (value (the_frame this) st.bytes (code_behind p)) ∷ reverse_aux (taken type params) vs)
               (tail then rest) =
             leads.goes (tail then rest) fuel in
           subst (λ c. Through h wasm answers IsFor memory s i params vs rest fuel
-              (run h wasm fuel s (reverse_aux params vs) (c then rest)))
+              (run h wasm fuel s (reverse_aux (taken type params) vs) (c then rest)))
             (sym how_is)
             (subst (λ c. Through h wasm answers IsFor memory s i params vs rest fuel
-                (run h wasm fuel s (reverse_aux params vs) c))
+                (run h wasm fuel s (reverse_aux (taken type params) vs) c))
               (sym (then-then code tail rest))
               (elim goes [
                 | inl ran_out ↦ subst (Through h wasm answers IsFor memory s i params vs rest fuel)
@@ -407,29 +376,28 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers)
                 | inr (more, within, is) ↦
                     subst (Through h wasm answers IsFor memory s i params vs rest fuel) (sym is)
                       (subst (λ n. Through h wasm answers IsFor memory s i params vs rest fuel
-                          (run h wasm more s (i64_of n ∷ reverse_aux params vs) (tail then rest)))
+                          (run h wasm more s (i64_of n ∷ reverse_aux (taken type params) vs) (tail then rest)))
                         (sym is_index.has_value)
-                        (by_table s memory i index f (function_type (length values)) small is_entry
-                          is_own type_ok takes gives (is_for values result') params len vs rest fuel
-                          more within))
+                        (by_table refusals s memory i index f type small is_entry is_own (is_for values result') params enough
+                          two vs rest fuel more within))
               ]))
       }
 
   -- The calls that are not direct, given the link step's table.
-  pub others_hold : Linked h wasm platform answers this touched t helps Gives limit stack_limit result IsFor
-      → Tabled
-      → Others h wasm platform answers this touched t helps Gives limit stack_limit result IsFor this.promoted
+  pub others_hold : Linked h wasm platform answers this touched t helps Gives limit link result IsFor
+      → Refusals h wasm answers → Tabled
+      → Others h wasm platform answers this touched t helps Gives limit link result IsFor this.promoted
   unfolding callee_code callee_pointer
-  others_hold _ _ _ _ _ _ _ (function _ _) _ _ not_direct = absurd (cc only not_direct)
-  others_hold linked _ scope memory locals s st (method (known witness) trait index more) word is_word _ =
-      known_method linked st witness trait index more word is_word
-  others_hold linked tabled scope memory locals s st (method (from_table a) trait index more) word is_word _ =
-      by_pointer linked tabled st (method (from_table a) trait index more) word refl is_word
-  others_hold linked tabled scope memory locals s st (method (table_part a b) trait index more) word is_word _ =
-      by_pointer linked tabled st (method (table_part a b) trait index more) word refl is_word
-  others_hold linked tabled scope memory locals s st (indirect a) word is_word _ =
-      by_pointer linked tabled st (indirect a) word refl is_word
-  others_hold _ _ _ _ _ _ _ (indirect_c _) word is_word _ = absurd (none-ne-some word is_word)
+  others_hold _ _ _ _ _ _ _ _ (function _ _) _ _ not_direct = absurd (cc only not_direct)
+  others_hold linked refusals _ scope memory locals s st (method (known witness) trait index more) word is_word _ =
+      known_method linked refusals st witness trait index more word is_word
+  others_hold linked refusals tabled scope memory locals s st (method (from_table a) trait index more) word is_word _ =
+      by_pointer linked refusals tabled st (method (from_table a) trait index more) word refl is_word
+  others_hold linked refusals tabled scope memory locals s st (method (table_part a b) trait index more) word is_word _ =
+      by_pointer linked refusals tabled st (method (table_part a b) trait index more) word refl is_word
+  others_hold linked refusals tabled scope memory locals s st (indirect a) word is_word _ =
+      by_pointer linked refusals tabled st (indirect a) word refl is_word
+  others_hold _ _ _ _ _ _ _ _ (indirect_c _) word is_word _ = absurd (none-ne-some word is_word)
 
 -- ---- The table that the module has
 

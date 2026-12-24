@@ -39,6 +39,45 @@ How each was built:
 
 ## Wall time
 
+v0.1.7, 23 Dec 2026: `bench/run.sh 9` for each benchmark, the best of 9 runs that took turns (seconds), whole
+process. Wasmtime 52.0.0 (Cranelift), Node 24.16 (V8). The PC was in use (load average 3 to 6 on 20
+threads), and a run may then land on one of its slower cores, so the best run says more than the median;
+differences of a few percent are noise. Raw, with the medians: `bench/times/v0.1.7.tsv`.
+
+| | Rust release, Wasmtime | **ours, Wasmtime** | ours / Rust release | Rust checked, Wasmtime (context) | Rust release, Node | **ours, Node** | ours / Rust (Node) | Rust native | Rattle native |
+|---|---|---|---|---|---|---|---|---|---|
+| collatz | 0.674 | **0.668** | 0.99× | 1.156 | 1.263 | **1.028** | 0.81× | 0.507 | 0.863 |
+| fib | 0.481 | **0.486** | 1.01× | 0.834 | 0.300 | **0.345** | 1.15× | 0.329 | 0.689 |
+| sieve | 0.409 | **0.488** | 1.19× | 0.435 | 0.899 | **0.532** | 0.59× | 0.368 | 0.402 |
+| sort | 0.546 | **0.671** | 1.23× | 0.566 | 0.584 | **0.825** | 1.41× | 0.505 | 0.585 |
+| mandel | 0.500 | **0.474** | 0.95× | 0.491 | 0.678 | **0.884** | 1.30× | 0.476 | 0.603 |
+| trees | 0.441 | **0.377** | 0.85× | 0.447 | 0.455 | **0.451** | 0.99× | 0.324 | 0.216 |
+
+What changed since v0.1.4, and where the rest is:
+
+- Values live in WebAssembly locals from a function's start to its end: arguments arrive in them, results of up to 16 bytes come
+  back in two words, and no call, copy, system call or pointer access needs them back in the frame first. That is most of `trees`
+  and `fib`, whose small functions stored and loaded their homes on every call.
+- Functions with loops aren't inlined into others. V8 starts in its quick compiler and can't replace a function that is
+  running, so a hot loop inlined into `main` stayed slow: that is most of `collatz` and `sieve` in Node.
+- An `if` whose arms only compute is a `select`, which saves `collatz` a branch that the processor can't foresee.
+- Words have no mask where a value is known to fit, an option's variant is one comparison, and powers of two divide by shifts.
+- No bounds check is left in the hot loops of `sieve`, `sort` or `mandel`: their indexing is proved, and the optimizer drops the
+  comparisons. Rust's keep theirs where LLVM can't tell.
+- `sort`: the programs differ in one way. Ours fills its vector with a million `push`es; Rust's collects an iterator of a known
+  length, which allocates once. Rust with a `push` loop takes about 45 ms longer (0.64 against 0.59 s).
+- `mandel`: `2.0 * x` is computed as `x + x`, as LLVM does it, which was the whole difference in Wasmtime. In Node its loops,
+  which are all in `main`, stay in V8's quick compiler; in a function of their own they take half the time (edited by hand).
+- In Node, a comparison becomes a 64-bit 0 or 1 that is tested again; branching on the comparison itself saves 10 to 15%
+  (edited by hand).
+- `fib` in Node: V8 lets a function grow by inlining by a factor that rises with the share of small functions in a module (2
+  times below 25%, 5 times from 50%). Ours have few, so V8 inlined nothing into `fib`. Now each module has as many empty
+  functions as functions, and `fib` takes about two thirds of its time.
+- `sieve` in Wasmtime moves by up to 9% with where its inner loop lands in memory: v0.1.6 and v0.1.7 have the same machine code
+  for it, at different addresses.
+
+### At v0.1.6
+
 v0.1.6, 23 Dec 2026: `bench/run.sh 9` for each benchmark, the best of 9 runs that took turns (seconds), whole
 process. Wasmtime 52.0.0 (Cranelift), Node 24.16 (V8). The PC was in use (load average 4 to 8 on 20
 threads), and a run may then land on one of its slower cores, so the best run says more than the median;

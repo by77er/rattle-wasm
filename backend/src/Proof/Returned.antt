@@ -2,6 +2,7 @@
 -- put in its home from the call's two words (`keeps_halves`, for any promoted homes) or written at the
 -- place that the caller lent.
 
+from WasmBackend.Bodies use Link
 from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Instructions use Bits64, Width
 from Rattle.assembler.specs.Machine use bit_count, byte_count, stored
@@ -225,7 +226,7 @@ mod _ (this : Activation) where
 
 -- ---- Words in the parts of a home
 
-mod _ (h : Host) (wasm : Module) (this : Activation) (t : ℕ) (helps : Helps h wasm) (stack_limit : ℕ)
+mod _ (h : Host) (wasm : Module) (this : Activation) (t : ℕ) (helps : Helps h wasm) (link : Link)
     (promoted : List Promoted) (ok : valid promoted ≡ true) where
   abbrev cfp : WasmBackend.Words.Frame
   cfp = code_frame_in promoted (the_frame this)
@@ -280,7 +281,7 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (t : ℕ) (helps : Helps h 
     puts_memory : (part : Home) (n : ℕ) → part.size ≡ suc n → part.depth ≡ depth
         → AllIn (rights_in this hp).may_write place 8
         → home_access promoted depth Bits64 ≡ in_memory → indexed_below t promoted ≡ true
-        → Put hp (after_put 8) s word vs (B.keep cfp stack_limit t part)
+        → Put hp (after_put 8) s word vs (B.keep cfp link t part)
     unfolding compute WasmBackend.Words.word_code RattleMiniProof.Machine.Meaning.CanCompute RattleMiniProof.Machine.Meaning.value
     puts_memory part n is_size is_depth writable found indexed =
         let rights = rights_in this hp in
@@ -365,14 +366,14 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (t : ℕ) (helps : Helps h 
         → elim x [
             | in_local _ _ ↦ none
             | in_part _ _ _ ↦ none
-            | in_memory ↦ cond (indexed_below t promoted) (some (B.keep cfp stack_limit t part)) none
+            | in_memory ↦ cond (indexed_below t promoted) (some (B.keep cfp link t part)) none
             | refused ↦ none
           ] ≡ some code
         → PutPart part code
     in_memory_put part n is_size is_depth small writable code in_memory found is =
         by_test (indexed_below t promoted)
           (λ indexed.
-            let same : B.keep cfp stack_limit t part ≡ code = some-injective _ _ (rw indexed at is) in
+            let same : B.keep cfp link t part ≡ code = some-injective _ _ (rw indexed at is) in
             (8, (small, omega only is_size),
               subst (Put hp (after_put 8) s word vs) same (puts_memory part n is_size is_depth writable found indexed)))
           λ no. absurd (cc only (rw no at is))
@@ -389,13 +390,13 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (t : ℕ) (helps : Helps h 
             | in_memory ↦ elim (home_access promoted depth Bits64) [
                 | in_local _ _ ↦ none
                 | in_part _ _ _ ↦ none
-                | in_memory ↦ cond (indexed_below t promoted) (some (B.keep cfp stack_limit t part)) none
+                | in_memory ↦ cond (indexed_below t promoted) (some (B.keep cfp link t part)) none
                 | refused ↦ none
               ]
             | refused ↦ elim (home_access promoted depth Bits64) [
                 | in_local _ _ ↦ none
                 | in_part _ _ _ ↦ none
-                | in_memory ↦ cond (indexed_below t promoted) (some (B.keep cfp stack_limit t part)) none
+                | in_memory ↦ cond (indexed_below t promoted) (some (B.keep cfp link t part)) none
                 | refused ↦ none
               ]
           ] ≡ some code
@@ -419,10 +420,10 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (t : ℕ) (helps : Helps h 
         | some w ↦ elim (home_access promoted part.depth w) [
             | in_local index float ↦ some (kept_part (fits w) w then of_word float then one (W.local_set index))
             | in_part index shift _ ↦ some (kept_part (fits w) w then part_joined w index shift)
-            | in_memory ↦ B.keep_mem cfp stack_limit this.context this.plan t part
-            | refused ↦ B.keep_mem cfp stack_limit this.context this.plan t part
+            | in_memory ↦ B.keep_mem cfp link this.context this.plan t part
+            | refused ↦ B.keep_mem cfp link this.context this.plan t part
           ]
-        | none ↦ B.keep_mem cfp stack_limit this.context this.plan t part
+        | none ↦ B.keep_mem cfp link this.context this.plan t part
       ]
   ]
 
@@ -432,7 +433,7 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (t : ℕ) (helps : Helps h 
       (fit : (w : Width) → fits w ≡ true → word < 2 ^ bit_count w) (vs : Stack)
       → part.size ≤ 8
       → (0 < part.size → AllIn (rights_in this hp).may_write (frame_pointer this - part.depth) 8)
-      → (code : Code) → B.keep_as cfp stack_limit this.context this.plan t fits part ≡ some code
+      → (code : Code) → B.keep_as cfp link this.context this.plan t fits part ≡ some code
       → PutPart hp {bytes = bytes} shows room part.depth d_in word is_word fits fit vs part code
   unfolding stored compute
   puts_part hp {bytes} {are} {s} shows room part d_in word is_word fits fit vs small writable code found =
@@ -443,10 +444,10 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (t : ℕ) (helps : Helps h 
               | some w ↦ elim (home_access promoted part.depth w) [
                   | in_local index float ↦ some (kept_part (fits w) w then of_word float then one (W.local_set index))
                   | in_part index shift _ ↦ some (kept_part (fits w) w then part_joined w index shift)
-                  | in_memory ↦ B.keep_mem cfp stack_limit this.context this.plan t part
-                  | refused ↦ B.keep_mem cfp stack_limit this.context this.plan t part
+                  | in_memory ↦ B.keep_mem cfp link this.context this.plan t part
+                  | refused ↦ B.keep_mem cfp link this.context this.plan t part
                 ]
-              | none ↦ B.keep_mem cfp stack_limit this.context this.plan t part
+              | none ↦ B.keep_mem cfp link this.context this.plan t part
             ] ≡ some code
           → PutPart hp {bytes = bytes} shows room part.depth d_in word is_word fits fit vs part code
       by_width n is_size (some w) is_width is =
@@ -485,7 +486,7 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (t : ℕ) (helps : Helps h 
       (holds : Holds this.context.declarations (encoding_in this memory) it (word_bytes word))
       (short : value_size this.context.declarations it ≤ 8)
       (fits : Width → Bool) (fit : (w : Width) → fits w ≡ true → word < 2 ^ bit_count w) (kept : Code)
-      → B.keep_as cfp stack_limit this.context this.plan t fits home ≡ some kept
+      → B.keep_as cfp link this.context this.plan t fits home ≡ some kept
       → (vs : Stack)
       → (s' : State) × Leads h wasm s (i64_of word ∷ vs) kept s' vs
         × StandsP this promoted scope touched t memory (update locals target it) s'
@@ -531,8 +532,8 @@ mod _ (h : Host) (wasm : Module) (this : Activation) (t : ℕ) (helps : Helps h 
       (first second : ℕ) (are_words : (first < 2 ^ 64) × (second < 2 ^ 64))
       (holds : Holds this.context.declarations (encoding_in this memory) it (word_bytes (first + 2 ^ 64 * second)))
       (short : home.size ≤ 16) (keep_second keep_first : Code)
-      → B.keep_in cfp stack_limit this.context this.plan t (second_half home) ≡ some keep_second
-      → B.keep_in cfp stack_limit this.context this.plan t (first_half home) ≡ some keep_first
+      → B.keep_in cfp link this.context this.plan t (second_half home) ≡ some keep_second
+      → B.keep_in cfp link this.context this.plan t (first_half home) ≡ some keep_first
       → (vs : Stack)
       → (s' : State) × Leads h wasm s (i64_of second ∷ i64_of first ∷ vs) (keep_second then keep_first) s' vs
         × StandsP this promoted scope touched t memory (update locals target it) s'

@@ -6,6 +6,7 @@
 -- moves the bytes to a fresh mapping past the memory it had given, or refuses. When the host moves
 -- them, MIR chooses the host's address; when it refuses, MIR refuses too.
 
+from WasmBackend.Bodies use Link
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleLanguage.Bytes use Bytes, Range, from_offset, in_range, overlap, overwrite, range
 from RattleLanguage.MemoryOp use load, map_pages, store, unmap_pages
@@ -883,7 +884,7 @@ mod _ (this : Activation) where
 
 mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation)
     (scope : Scope this) (touched : List History.Access) (t : ℕ) (helps : Helps h wasm)
-    (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) (stack_limit : ℕ)
+    (Gives : Memory → Value → State → Stack → Type 0) (limit : ℕ) (link : Link)
     (is_x86 : platform.target ≡ x86_64)
     (contract : HostContract h this.setting)
     (no_cache : (a : ℕ) → in_cache this.setting.image a ≡ false)
@@ -943,7 +944,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   mod _ {labels : ℕ → ℕ} {before : Memory} {locals : Locals} {s : State} {vs : Stack} {rest : Code}
       {fuel : ℕ} (st : Fits before locals s) (within : fuel ≤ limit)
       (to : Syn.Local) {operands : List Operand} {code : Code}
-      (it : HostCall this t stack_limit to remaps operands code)
+      (it : HostCall this t link to remaps operands code)
       (na nb nc : ℕ)
       (pushes : Leads h wasm s vs it.words s (i64_of nc ∷ i64_of nb ∷ i64_of na ∷ vs))
       (pointer : Pointer) (size ns : ℕ)
@@ -975,7 +976,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
     answers_with trace later address received q heard replied accepted exit =
         let reply : Reply = record { results = [ i64_of address ]; received = received } in
         subst (λ tr. Then labels (now_of later trace) tr vs rest Out) (sym (pure-bind (ptr q) (k_of locals to)))
-          (answering h wasm platform answers this scope touched t helps Gives limit stack_limit
+          (answering h wasm platform answers this scope touched t helps Gives limit link
             {trace = trace} st to it.home it.is_home it.kept it.is_kept 5 it.words exit (pointer_short this q) pushes
             (leads_host h wasm 5 (host_type remaps) arguments vs reply is_remaps refl replied accepted)
             (heard_map {trace = trace} {s = s} 5 arguments [ i64_of address ] received (λ same. absurd (omega only same))
@@ -1066,13 +1067,13 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   -- `to = remap_pages(a, b, c)`: the code passes the three words and calls the host, which
   -- refuses or moves the pages; MIR's world gives the same answer, and `to` holds it.
   pub follows_remap : (labels : ℕ → ℕ) (to : ℕ) (a b c : Operand) (code : Code)
-      → B.special cf stack_limit this.context this.plan t to (Syn.intrinsic Syn.remap_pages [ a, b, c ])
+      → B.special cf link this.context this.plan t to (Syn.intrinsic Syn.remap_pages [ a, b, c ])
         ≡ some code
       → Follows h wasm platform answers Fits Gives limit labels
           (Statement_of to (Syn.intrinsic Syn.remap_pages [ a, b, c ])) code
   follows_remap labels to a b c code found rest fuel here locals s vs st heard within =
       let before = here.memory in
-      let it = host_call_found this t stack_limit to remaps [ a, b, c ] code found in
+      let it = host_call_found this t link to remaps [ a, b, c ] code found in
       let (wa, wb, wc, same_given, is_a, is_b, is_c) =
         traverse_three (argument_word this.context this.plan) a b c it.given it.are_given in
       let main = it.words then (W.call 5 ⨾ it.kept) in
@@ -1112,7 +1113,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
             λ m' t' goal trace' same_calls.
               let (pointer, size, ns, (is_na, is_nb, is_nc), same_m, f, same_t, f_none, f_some) = goal in
               let pushes : Leads h wasm s vs it.words s (i64_of nc ∷ i64_of nb ∷ i64_of na ∷ vs) =
-                pushes_operands h wasm this t helps stack_limit st [ a, b, c ] [ wa, wb, wc ] it.words
+                pushes_operands h wasm this t helps link st [ a, b, c ] [ wa, wb, wc ] it.words
                   (it.are_given ∙ ap some same_given) (rw same_given at it.are_words) vs in
               let heard' = heard_after {trace = here.trace} {trace' = trace'} {s = s} {s' = s} refl same_calls heard in
               subst (λ m. Then labels (now_of m trace') t' vs rest (run h wasm fuel s vs (main then rest)))

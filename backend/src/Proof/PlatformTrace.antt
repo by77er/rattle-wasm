@@ -8,7 +8,7 @@
 --   exits with that byte (`portable/host.mjs`: `status & 255`), as Rattle's runtime does with
 --   `main`'s value (`RattleBehavior.Behavior.Shows.has_returned`).
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌<◌, ◌^◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌
 from Rattle.x64_refinement.specs.Convention use Holds, word_bytes
 from RattleFunction.Agreement use Encodes
 from RattleIntegers.Integer use modulo, pos
@@ -16,9 +16,8 @@ from RattleLanguage.Layout.Scalars use int_layout
 from RattleLanguage.Syntax use u8
 from RattleLanguage.Target use Endianness, big_endian, little_endian
 from RattleLanguage.Types use Declarations
-from RattleLanguage.Value use Provenance, Value, int, no_provenance
+from RattleLanguage.Value use Provenance, int, no_provenance
 from RattleMemory.Memory use Memory
-from std.List use List, [], ◌∷◌
 from std.Option use some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 

@@ -12,7 +12,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌, ◌%◌
 from RattleBehavior.Locals use layout_of_local
-from RattleFunction.Agreement use has_byte, is_outside_mir, is_private
+from RattleFunction.Agreement use is_outside_mir, is_private
 from RattleFunction.Processor use Setting
 from RattleFunction.Proofs.Blocks use Changes, by_equality, by_test, unknown_block
 from RattleLanguage.Bytes use in_range, range
@@ -27,11 +27,11 @@ from RattleMini.Item use Places, local_item
 from WasmBackend.Proof.Alone use main_thread
 from native.Bool use eqb
 from native.List use get_elem?, set
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
-from std.List use List, [], ◌∷◌
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use Option, none, none-ne-some, some, some-injective
-from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from std.Option use none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 mod _ (declarations : Declarations) (image : ℕ) (places : Places) where
   -- A thread local's area: its place in the image, and MIR's layout of it.

@@ -1,0 +1,71 @@
+-- Twice a float is the float added to itself, to the last bit.
+--
+-- `2.0 * x` and `x + x` are the same exact number, over different denominators, and rounding gives the
+-- same for equal fractions (`round_same`). So they are the same float, also where the result is a
+-- zero, subnormal or too large; the infinities and the NaNs go by cases. It holds for no other
+-- constant, and only as the whole of one operation: `(2.0 * x) * y` is not `x * (y + y)`, since the
+-- one may overflow where the other does not.
+--
+-- Uses `RattleSep.Proofs.Ieee.Nearest` (Rattle logic/sep/src/Proofs/Ieee/Nearest.antt, Apache-2.0,
+-- Anthropic PBC) for fractions that are equal.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from RattleIeee.Arithmetic use add, closest, mul
+from RattleIeee.Bits use of_bits
+from RattleIeee.Float use Float, Format, fin, inf, low, nan, prec
+from RattleIeee.Round use round, size, units
+from RattleIntegers.Integer use pos
+from RattleSep.Proofs.Ieee.Fits use down_pos
+from RattleSep.Proofs.Ieee.Nearest use closest_same, div_same
+from RattleSep.Proofs.Ieee.Numbers use pow_pos
+from Wasm.Floats use format
+use Wasm.Syntax as W
+from WasmBackend.Bodies use two_bits
+from native.Nat use mul-pos
+from std.Bool use Bool, false, true
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- Equal fractions round to the same float.
+round_same : (f : Format) (s : Bool) (a b c d : ℕ) → 0 < b → 0 < d → a * d ≡ c * b
+    → round f s a b ≡ round f s c d
+round_same f s a b c d b_pos d_pos same =
+    let scale = 2 ^ low f in
+    let whole : a * scale / b ≡ c * scale / d =
+      div_same (a * scale) b (c * scale) d b_pos d_pos (omega only (ap (λ n. n * scale) same)) in
+    let dropped = λ (n : ℕ). size n - prec f in
+    let k = dropped (c * scale / d) in
+    ap (λ n. units f s (closest (a * scale) (b * 2 ^ dropped n)) (dropped n)) whole
+    ∙ ap (λ q. units f s q k)
+        (closest_same (a * scale) (b * 2 ^ k) (c * scale) (d * 2 ^ k) (mul-pos b_pos (pow_pos k))
+          (mul-pos d_pos (pow_pos k)) (omega only (ap (λ n. n * scale * 2 ^ k) same)))
+
+-- What the bits of 2.0 stand for.
+two_is : (f : W.FloatTy) → of_bits (format f) (two_bits f) ≡ fin false 1 (pos 1)
+two_is W.f32 = refl
+two_is W.f64 = refl
+
+two_times : (f : Format) (y : Float) → mul f (fin false 1 (pos 1)) y ≡ add f y y
+two_times f (nan _ _ _) = refl
+two_times f (inf false) = refl
+two_times f (inf true) = refl
+two_times f (fin false n d) =
+    round_same f false _ _ _ _ (mul-pos omega (down_pos d)) (mul-pos (down_pos d) (down_pos d)) omega
+two_times f (fin true n d) =
+    round_same f true _ _ _ _ (mul-pos omega (down_pos d)) (mul-pos (down_pos d) (down_pos d)) omega
+
+times_two : (f : Format) (x : Float) → mul f x (fin false 1 (pos 1)) ≡ add f x x
+times_two f (nan _ _ _) = refl
+times_two f (inf false) = refl
+times_two f (inf true) = refl
+times_two f (fin false n d) =
+    round_same f false _ _ _ _ (mul-pos (down_pos d) omega) (mul-pos (down_pos d) (down_pos d)) omega
+times_two f (fin true n d) =
+    round_same f true _ _ _ _ (mul-pos (down_pos d) omega) (mul-pos (down_pos d) (down_pos d)) omega
+
+pub doubles_left : (f : W.FloatTy) (y : Float)
+    → mul (format f) (of_bits (format f) (two_bits f)) y ≡ add (format f) y y
+doubles_left f y = ap (λ x. mul (format f) x y) (two_is f) ∙ two_times (format f) y
+
+pub doubles_right : (f : W.FloatTy) (x : Float)
+    → mul (format f) x (of_bits (format f) (two_bits f)) ≡ add (format f) x x
+doubles_right f x = ap (mul (format f) x) (two_is f) ∙ times_two (format f) x

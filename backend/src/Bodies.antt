@@ -7,9 +7,11 @@
 -- (`fits_two_words`), as in Rattle's own convention, where the bootstrap backend has one. A larger one goes
 -- by an address that the frame keeps.
 --
--- A function takes the frame pointer, the address for its result and its first six words, and gives
--- two words. Its locals are those, then the temporaries of `Words`. The rest of its words are below the
--- caller's frame, as the bootstrap backend leaves them: the callee's frame is 16 bytes below that.
+-- A function takes the frame pointer, its first four words, as many as it has, and the address for its
+-- result if the result goes there (`function_type`), and gives two words. Its first six locals are those,
+-- whether it takes them or not; then come the homes that it keeps in locals, and the temporaries of `Words`.
+-- The rest of its words are below the caller's frame (`other_words`), the ones past the sixth as the
+-- bootstrap backend leaves them: the callee's frame is 16 bytes below that.
 
 from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
 from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
@@ -58,6 +60,7 @@ from RattleLinux.Calls use Entry, allowed
 from RattleLinux.SystemCalls use same_name
 from Prim.Native.String use String
 use Wasm.Syntax as W
+from Wasm.Step use same_type
 from Wasm.Syntax use Code, FloatTy, FunctionType, ValueTy, done, i32_of, int, ◌then◌, ◌⨾◌
 from WasmBackend.Words use
     Frame, Promoted, address_code, as_address, command_code, flush_code, frame_pointer, guarded, home_access,
@@ -139,20 +142,28 @@ trap_host _ = overflows
 abbrev pub in_arguments : (count : ℕ) → ℕ
 in_arguments count = min count 4
 
--- Every function takes six words, whatever its count: the frame pointer, the result's address and
--- four argument slots, with zeros in those a call does not use. So a call always matches its callee's
--- type, even when MIR's call has the wrong number of arguments (then MIR faults, and anything may
--- happen) or the callee has no body. Six, not the eight of x86-64's registers: a WebAssembly
--- engine passes few arguments in registers, and calls of more than four words are rare. And every
--- function gives two words, for the same reason: engines return two in registers.
-abbrev pub function_type : (count : ℕ) → FunctionType
-function_type _ = record { parameters = words 6; results = words 2 }
-
 -- How a result comes back: by its size alone, so that a caller and its callee agree. One of at most 16
 -- bytes is in the function's two words: its first 8 bytes, and the next 8. A larger one goes to the address
--- that the caller gives, and both words are 0; to any other function the caller gives 0 as the address.
+-- that the caller gives, and both words are 0; only such a function has a parameter for the address.
 abbrev pub fits_two_words : (bytes : ℕ) → Bool
 fits_two_words bytes = leb bytes 16
+
+-- How many words a function takes: the frame pointer and its first four arguments' words, as many as it has. If its
+-- result goes by address, all four, with zeros for those that it doesn't have, and then the address. So the locals
+-- are numbered the same in every function: the parameters that one doesn't take are its first own locals, and
+-- those start at 0, as the values that they would have.
+abbrev pub parameter_count : (count : ℕ) → (by_address : Bool) → ℕ
+parameter_count count by_address = cond by_address 6 (1 + in_arguments count)
+
+-- Every function gives two words: WebAssembly engines return two in registers.
+abbrev pub function_type : (count : ℕ) → (by_address : Bool) → FunctionType
+function_type count by_address = record { parameters = words (parameter_count count by_address); results = words 2 }
+
+-- What a function's code takes of the whole module: the lowest address that a frame may use, and the type of each
+-- callee's function.
+pub record Link : Type 0 where
+  pub lowest : ℕ
+  pub type_of : Callee → FunctionType
 
 -- The first 8 bytes of a home of at most 16, and the rest.
 abbrev pub first_half : Home → Home
@@ -211,10 +222,10 @@ passed_homes plan arguments (p ∷ rest) =
     cond (is_passed plan arguments p) (p ∷ passed_homes plan arguments rest) (passed_homes plan arguments rest)
 
 abbrev pub result_local : ℕ
-result_local = 1
+result_local = 5
 
 abbrev pub argument_local : (index : ℕ) → ℕ
-argument_local index = 2 + index
+argument_local index = 1 + index
 
 abbrev pub first_temporary : (count : ℕ) → ℕ
 first_temporary _ = 6
@@ -222,6 +233,10 @@ first_temporary _ = 6
 -- The four argument slots: the first four words, then zeros.
 abbrev pub padded_words : List Word → List Word
 padded_words given = take 4 (given ++ replicate 4 (Words_number 0))
+
+-- The words that a call passes in WebAssembly's parameters, by whether its result goes by address.
+abbrev pub first_words : List Word → (by_address : Bool) → List Word
+first_words given by_address = cond by_address (padded_words given) (take 4 given)
 
 -- Words go to places in the frame: the one at `index` to `place index` below its pointer.
 unfoldable pub words_to : (place : ℕ → ℕ) → (index : ℕ) → List Word → Command
@@ -299,6 +314,11 @@ float_arith (mul _) W.f64 = some W.times
 float_arith (div _) W.f64 = some W.over
 float_arith _ _ = none
 
+-- The bits of 2.0.
+abbrev pub two_bits : FloatTy → ℕ
+two_bits W.f32 = 2 ^ 30
+two_bits W.f64 = 2 ^ 62
+
 abbrev pub float_change : (from to : FloatTy) → Code
 float_change W.f32 W.f64 = one (W.change W.promote)
 float_change W.f64 W.f32 = one (W.change W.demote)
@@ -349,6 +369,11 @@ is_access (read_constant _ _ _ _) = true
 is_access (bulk _ _ _) = true
 is_access _ = false
 
+-- Whether MIR never takes these arms: what is left of a `switch` that has an arm for every variant.
+abbrev pub never_taken : Arms → Bool
+never_taken (otherwise (then_body unreachable _)) = true
+never_taken _ = false
+
 abbrev pub is_empty : List Promoted → Bool
 is_empty [] = true
 is_empty (_ ∷ _) = false
@@ -361,7 +386,7 @@ placed_code frame temporary statement command =
     cond (is_access statement || framed_command command || is_empty frame.promoted) (command_code frame temporary command)
       none
 
-mod _ (frame : Frame) (stack_limit : ℕ) where
+mod _ (frame : Frame) (link : Link) where
   -- ---- Words that a call passes
 
   abbrev pub passed_code : Passed → Code
@@ -380,10 +405,6 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
   passed_word (address_at depth) = guarded frame.promoted (some (passed_code (address_at depth)))
   passed_word (a_number n) = some (number_code n)
 
-  unfoldable pub all_passed : List Passed → Code
-  all_passed [] = done
-  all_passed (first ∷ rest) = passed_code first then all_passed rest
-
   -- Words, each from its home's local if it is promoted.
   unfoldable pub all_words : List Word → Option Code
   all_words [] = some done
@@ -395,13 +416,13 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
   callee_frame plan =
       W.local_get frame_pointer ⨾ number_code (plan.size + 16) then one (W.binary W.i64 W.sub)
 
-  -- How the call is made, once its words are on the stack.
-  unfoldable pub call_target : (target : Word) → (count : ℕ) → Option Code
-  call_target (address_of (function_item callee)) _ =
-      bind (frame.places (function_item callee)) λ index. some (one (W.call (first_own + index)))
-  call_target target count =
-      bind (word_code frame target)
-        λ code. some (code then W.change W.wrap_i64 ⨾ W.call_indirect (function_type count) ⨾ done)
+  -- How a call of this type is made, once its words are on the stack. A direct call of a function that has another
+  -- type stops the program instead: so may MIR's call, as it reserves the callee's frame.
+  unfoldable pub call_target : (target : Word) → FunctionType → Option Code
+  call_target (address_of (function_item callee)) type = bind (frame.places (function_item callee)) λ index.
+      some (cond (same_type (link.type_of callee) type) (one (W.call (first_own + index))) (stops overflows))
+  call_target target type =
+      bind (word_code frame target) λ code. some (code then W.change W.wrap_i64 ⨾ W.call_indirect type ⨾ done)
 
   abbrev pub keep : (temporary : ℕ) → Home → Code
   keep temporary home = elim home.size [
@@ -414,7 +435,7 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
 
   -- The address that a call passes for its result: the home's, if the result goes there.
   abbrev pub place_code : Home → Code
-  place_code home = cond (fits_two_words home.size) (number_code 0)
+  place_code home = cond (fits_two_words home.size) done
       (W.local_get frame_pointer ⨾ number_code home.depth then one (W.binary W.i64 W.sub))
 
   mod _ (context : Context) (plan : Plan) (temporary : ℕ) where
@@ -512,7 +533,7 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
     prologue stored parameters = do
       code ← receive_arguments parameters
       some (
-          (W.local_get frame_pointer ⨾ number_code (plan.size + margin + stack_limit)
+          (W.local_get frame_pointer ⨾ number_code (plan.size + margin + link.lowest)
             then W.compare W.i64 (W.lt W.unsigned) ⨾ W.if W.plain (stops overflows) done ⨾ done)
           then (cond stored
             (W.local_get frame_pointer ⨾ number_code result_depth
@@ -668,18 +689,31 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
     cast_keep W.f64 home = keep_float home
     cast_keep W.f32 home = bind (keep_most (float_most W.f32) home) λ kept. some (from_float W.f32 then kept)
 
+    abbrev pub is_two : FloatTy → Passed → Bool
+    is_two f (a_number n) = eqb n (two_bits f)
+    is_two _ _ = false
+
+    -- What to do for an operation, and with which operands: for a product with 2.0, the sum of the other
+    -- operand and itself, which is the same float (`Proof.Doubling`) and quicker.
+    abbrev pub as_sum : FloatTy → BinaryOp → (first second : Passed) → BinaryOp × Passed × Passed
+    as_sum f (mul mode) first second =
+        cond (is_two f first) (Rvalue_add mode, second, second)
+          (cond (is_two f second) (Rvalue_add mode, first, first) (mul mode, first, second))
+    as_sum _ op first second = (op, first, second)
+
     -- A float operation or rounding cast: each operand comes from its `f64` local or its word, and the
     -- result goes where `keep_float` or `keep_in` has it. An `f64` result stays a float until it is kept.
     abbrev pub float_code : (to : ℕ) → Rvalue → Option Code
     float_code to (binary op ty a b) = do
       home ← plan.home to
       f ← concrete context ty >>= float_type
-      code ← float_operation op f
       first ← as_word context plan a
       second ← as_word context plan b
-      first' ← float_pushed f first
-      second' ← float_pushed f second
-      kept ← binary_keep (float_arith op f) f (operation_most op f) code home
+      let it = as_sum f op first second
+      code ← float_operation it.0 f
+      first' ← float_pushed f it.1
+      second' ← float_pushed f it.2
+      kept ← binary_keep (float_arith it.0 f) f (operation_most it.0 f) code home
       some (first' then second' then kept)
     float_code to (rounding_cast _ old new a) = do
       home ← plan.home to
@@ -722,7 +756,7 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       passed ← traverse call_word (take 6 operands)
       kept ← keep_in home
       some (number_code number
-          then all_codes passed then all_passed (replicate (6 - length passed) (a_number 0))
+          then all_codes passed then all_codes (replicate (6 - length passed) (number_code 0))
           then W.call (host_index calls_system) ⨾ kept)
 
     -- The result is 0.
@@ -766,11 +800,11 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       given ← words_to_pass context plan arguments laid.passed
       _ ← only_if (leb (plan.limit + 8 * (length given - 6)) plan.size) tt
       stores ← command_code frame temporary (laid.command ⨾ᶜ other_words plan given)
-      how ← call_target target (length given)
-      words ← all_words (padded_words given)
+      how ← call_target target (function_type (length given) (not (fits_two_words home.size)))
+      words ← all_words (first_words given (not (fits_two_words home.size)))
       kept ← keep_pair home
       some (stores then (flush_code (passed_homes plan arguments frame.promoted)
-          then (callee_frame plan then (place_code home then (words then (how then kept))))))
+          then (callee_frame plan then (words then (place_code home then (how then kept))))))
 
     -- `depth` counts the WebAssembly labels around the code, and `exits` has the depth of each of
     -- MIR's: a block's end or a loop's start.
@@ -822,17 +856,20 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       pub run_arms : (result : Concrete) → Arms → (is_long : Bool) → Number
           → (top depth : ℕ) (exits : List ℕ) → Option Code
       run_arms result (otherwise body) _ _ top depth exits = run_body result body top depth exits
-      run_arms result (arm keys body rest) is_long bits top depth exits = do
-        test ← word_code frame (is_one_of is_long bits keys)
-        when_true ← run_body result body top (suc depth) exits
-        when_false ← run_arms result rest is_long bits top (suc depth) exits
-        some (test then W.eqz W.i64 ⨾ W.if W.plain when_false when_true ⨾ done)
+      -- If MIR takes no arm after this one, it takes this one, which needs no test then.
+      run_arms result (arm keys body rest) is_long bits top depth exits = cond (never_taken rest)
+          (run_body result body top depth exits)
+          (do
+            test ← word_code frame (is_one_of is_long bits keys)
+            when_true ← run_body result body top (suc depth) exits
+            when_false ← run_arms result rest is_long bits top (suc depth) exits
+            some (test then W.eqz W.i64 ⨾ W.if W.plain when_false when_true ⨾ done))
 
   -- ---- Functions
 
   -- A function that can't be compiled overflows as it starts.
-  abbrev pub stub : (count : ℕ) → W.Function
-  stub count = record { type = function_type count; locals = []; body = stops overflows }
+  abbrev pub stub : FunctionType → W.Function
+  stub type = record { type = type; locals = []; body = stops overflows }
 
 -- ---- The homes in locals
 
@@ -910,7 +947,7 @@ home_uses home acc =
     cond (fits_two_words home.size) (half_uses (first_half home) (half_uses (second_half home) acc))
       (through home.depth home.size ∷ acc)
 
-mod _ (frame : Frame) (stack_limit : ℕ) (context : Context) (plan : Plan) (bytes : ℕ) where
+mod _ (frame : Frame) (link : Link) (context : Context) (plan : Plan) (bytes : ℕ) where
   abbrev pub if_command : Option Command → List Use → List Use
   if_command (some command) acc = command_uses command acc
   if_command none acc = acc
@@ -943,7 +980,7 @@ mod _ (frame : Frame) (stack_limit : ℕ) (context : Context) (plan : Plan) (byt
   unfoldable pub rvalue_uses : (to : ℕ) → Rvalue → List Use → List Use
   rvalue_uses to (binary _ _ a b) acc = operand_uses a (operand_uses b (local_uses to acc))
   rvalue_uses to (rounding_cast _ _ _ a) acc = operand_uses a (local_uses to acc)
-  rvalue_uses to (intrinsic name operands) acc = elim (atomic frame stack_limit context plan 0 name operands to) [
+  rvalue_uses to (intrinsic name operands) acc = elim (atomic frame link context plan 0 name operands to) [
     | some command ↦ command_uses command acc
     | none ↦ all_uses operands (local_uses to acc)
   ]
@@ -1072,10 +1109,10 @@ float_depths home local (suc remaining) = elim (home local) [
 
 -- Every part of a home that is only ever used whole: so no home is loaded or stored but where the program does it.
 -- (A choice of the compiler: the code is proved whichever it makes.)
-abbrev pub chosen_homes : Frame → (stack_limit : ℕ) → Context → Plan → (count locals bytes : ℕ) → Body → List Promoted
-chosen_homes frame stack_limit context plan count locals bytes body =
-    let uses = body_uses frame stack_limit context plan bytes body
-      (parameter_uses frame stack_limit context plan bytes count []) in
+abbrev pub chosen_homes : Frame → (link : Link) → Context → Plan → (count locals bytes : ℕ) → Body → List Promoted
+chosen_homes frame link context plan count locals bytes body =
+    let uses = body_uses frame link context plan bytes body
+      (parameter_uses frame link context plan bytes count []) in
     let parts = widest (in_order (parts_of uses leaf) []) in
     kept_parts plan.homes_end (float_depths plan.home 0 locals) (overlaps 0 parts (ranges_of uses []))
       (first_temporary count) parts
@@ -1106,53 +1143,70 @@ numbered_from index (p ∷ rest) = eqb p.index index && numbered_from (suc index
 -- prologue the words' places are homes too; the body, which never reads them, is without. A result (of
 -- `bytes` bytes) that the two words don't hold needs its address: it is a home as well, in its parameter,
 -- if it is `kept`; else the prologue stores it.
-unfoldable pub compiled_with : Frame → (stack_limit : ℕ) → Context → Plan → (count : ℕ) → (result : Concrete) (bytes : ℕ)
+unfoldable pub compiled_with : Frame → (link : Link) → Context → Plan → (count : ℕ) → (result : Concrete) (bytes : ℕ)
     → Body → (own : List Promoted) → (kept : Bool) → Option W.Function
-compiled_with frame stack_limit context plan count result bytes body own kept =
+compiled_with frame link context plan count result bytes body own kept =
     let homes = with_address kept (entry_words 0 (in_arguments count) ++ own) in
     let temporary = first_temporary count + length own in
     cond (valid homes && inside_homes plan.homes_end own && numbered_from (first_temporary count) own)
-      (bind (prologue (record frame { promoted = homes }) stack_limit context plan temporary
+      (bind (prologue (record frame { promoted = homes }) link context plan temporary
           (not (fits_two_words bytes) && not kept) count) λ enter.
-        bind (run_body (record frame { promoted = with_address kept own }) stack_limit context plan temporary result body
+        bind (run_body (record frame { promoted = with_address kept own }) link context plan temporary result body
           plan.homes_end 0 []) λ code.
         some (record {
-          type = function_type count;
-          locals = promoted_types own ++ words temporaries;
+          type = function_type count (not (fits_two_words bytes));
+          locals = words (6 - parameter_count count (not (fits_two_words bytes)))
+              ++ (promoted_types own ++ words temporaries);
           body = enter then (code then one W.unreachable)
         }))
       none
 
 -- With these homes in locals, and the result's address if it is needed, if every statement has code with them;
 -- else with none. (Proved for any homes.)
-unfoldable pub compiled_or_plain : Frame → (stack_limit : ℕ) → Context → Plan → (count : ℕ) → (result : Concrete)
+unfoldable pub compiled_or_plain : Frame → (link : Link) → Context → Plan → (count : ℕ) → (result : Concrete)
     (bytes : ℕ) → Body → (own : List Promoted) → Option W.Function
-compiled_or_plain frame stack_limit context plan count result bytes body own =
-    elim (compiled_with frame stack_limit context plan count result bytes body own (not (fits_two_words bytes))) [
+compiled_or_plain frame link context plan count result bytes body own =
+    elim (compiled_with frame link context plan count result bytes body own (not (fits_two_words bytes))) [
       | some it ↦ some it
-      | none ↦ compiled_with frame stack_limit context plan count result bytes body [] false
+      | none ↦ compiled_with frame link context plan count result bytes body [] false
     ]
 
 -- With the homes that the choice above keeps in locals.
-unfoldable pub compiled_in : Frame → (stack_limit : ℕ) → Declarations → Context → Function → Option W.Function
-compiled_in frame stack_limit declarations context f = do
+unfoldable pub compiled_in : Frame → (link : Link) → Declarations → Context → Function → Option W.Function
+compiled_in frame link declarations context f = do
     _ ← only_if (all is_some context.environment) tt
     result ← concrete context f.result
     bytes ← size declarations result
     plan ← plan_for context f
     let count = length f.parameters
-    compiled_or_plain frame stack_limit context plan count result bytes f.body
-      (chosen_homes frame stack_limit context plan count (length (local_types f)) bytes f.body)
+    compiled_or_plain frame link context plan count result bytes f.body
+      (chosen_homes frame link context plan count (length (local_types f)) bytes f.body)
+
+-- The type of a callee's function. One that has no MIR takes nothing but the frame pointer.
+abbrev pub gives_by_address : Declarations → Function → (generic_args : List Concrete) → Bool
+gives_by_address declarations f generic_args =
+    elim (bind (context_of declarations f generic_args) λ context.
+        bind (concrete context f.result) λ result. size declarations result) [
+      | some bytes ↦ not (fits_two_words bytes)
+      | none ↦ false
+    ]
+
+unfoldable pub type_for : Declarations → (functions : FunctionId → Option Function) → Callee → FunctionType
+type_for declarations functions callee = elim (functions callee.id) [
+  | none ↦ function_type 0 false
+  | some f ↦ function_type (length f.parameters) (gives_by_address declarations f callee.generic_args)
+]
 
 unfoldable pub function_code :
-    Frame → (stack_limit : ℕ) → Declarations → (functions : FunctionId → Option Function) → Callee
+    Frame → (link : Link) → Declarations → (functions : FunctionId → Option Function) → Callee
     → W.Function
-function_code frame stack_limit declarations functions callee = elim (functions callee.id) [
-  | none ↦ stub frame stack_limit 0
+function_code frame link declarations functions callee = elim (functions callee.id) [
+  | none ↦ stub frame link (function_type 0 false)
   | some f ↦
       elim (bind (context_of declarations f callee.generic_args)
-          λ context. compiled_in frame stack_limit declarations context f) [
+          λ context. compiled_in frame link declarations context f) [
         | some it ↦ it
-        | none ↦ stub frame stack_limit (length f.parameters)
+        | none ↦ stub frame link
+            (function_type (length f.parameters) (gives_by_address declarations f callee.generic_args))
       ]
 ]
