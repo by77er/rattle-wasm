@@ -1,10 +1,11 @@
 -- A call with the promoted homes in their locals (`Bodies.any_call`), by any name.
 --
 -- The callee starts with the caller's bytes but in the promoted homes, where it has the memory's
--- (`Bare`): bytes, and the caller's own, which the callee neither reads nor writes. The words past the
--- fourth are stored where the callee looks for them (`Spills`). Back
--- from it, the frame has the callee's bytes but in the promoted homes, where it has its own: the
--- call gives the caller its locals back, and they still hold them. The result's two words go where
+-- (`Bare`): bytes, and the caller's own. The callee reads none of them but those of an argument that goes by
+-- its address, which are put back in the memory before the call (`PutBack`), and it writes none. The words past
+-- the fourth are stored where the callee looks for them (`Spills`). Back from it, the frame has the callee's
+-- bytes but in the promoted homes, where it has its own: the call gives the caller its locals back, and they
+-- still hold them. The result's two words go where
 -- `keep_in` has them (`Returned.keeps_halves`), or the callee has written it in its home, clear of the
 -- promoted ones. After `Calls` (the call's tree and the callee's ends) and `Returned` (the frame back from
 -- the callee).
@@ -956,7 +957,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       → (given : List Word) → words_to_pass this.context this.plan arguments laid.passed ≡ some given
       → this.plan.limit + 8 * (length given - 6) ≤ this.plan.size → IsClear this promoted home
       → (stores : Code) → command_code cfp t (laid.command ⨾ᶜ other_words this.plan given) ≡ some stores
-      → (how : Code) → call_target cfp stack_limit promoted word (length given) ≡ some how
+      → (how : Code) → call_target cfp stack_limit word (length given) ≡ some how
       → (words : Code) → all_words cfp stack_limit (padded_words given) ≡ some words
       → (kept : Code) → B.keep_pair cfp stack_limit this.context this.plan t home ≡ some kept
       → (rest : Code) (fuel : ℕ) (before : Now) (locals : Locals) (s : State) (vs : Stack)
@@ -1080,8 +1081,8 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
             (sym words_are))
           (leads_then h wasm wrote.leads
             (leads_then h wasm put.leads (leads_then h wasm push_frame (leads_then h wasm push_result push_words)))) in
-      let how_ok : call_target cfp stack_limit promoted word (length values) ≡ some how =
-        subst (λ n. call_target cfp stack_limit promoted word n ≡ some how) count is_how in
+      let how_ok : call_target cfp stack_limit word (length values) ≡ some how =
+        subst (λ n. call_target cfp stack_limit word n ≡ some how) count is_how in
       let length_ok : length (kept_params c) ≡ 6 =
         ap (λ n. suc (suc n))
           (length_map i64_of (take 4 (values_of this st.bytes given ++ replicate 4 0))
@@ -1124,7 +1125,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
         bind_found (only_if (leb (this.plan.limit + 8 * (length given - 6)) this.plan.size) tt) _ r4 in
       let (stores, is_stores, r6) =
         bind_found (command_code cfp t (laid.command ⨾ᶜ other_words this.plan given)) _ r5 in
-      let (how, is_how, r7) = bind_found (call_target cfp stack_limit promoted word (length given)) _ r6 in
+      let (how, is_how, r7) = bind_found (call_target cfp stack_limit word (length given)) _ r6 in
       let (words, is_words, r8) = bind_found (all_words cfp stack_limit (padded_words given)) _ r7 in
       let (kept, is_kept, is_code) = bind_found (B.keep_pair cfp stack_limit context this.plan t home) _ r8 in
       let (test, _) = only_if_found _ _ is_ok in

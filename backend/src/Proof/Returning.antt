@@ -52,8 +52,7 @@ from WasmBackend.Proof.Framed use framed_number, number_framed
 from WasmBackend.Proof.Reaches use Now, Platform, Answers, ends, faults, pauses
 from WasmBackend.Proof.Structure use Proves, cframe
 from WasmBackend.Proof.WordCode use
-    Helps, Misses, PlacedWord, Shows, ShowsIn, View, framed_placed, held_in, outside, shows_in,
-    small_in, view_in
+    Helps, Misses, PlacedWord, ShowsIn, framed_placed, held_in, outside, shows_in, small_in, view_in
 from WasmCompiler.Correct use then-then
 from Rattle.assembler.specs.Instructions use Bits64, Width
 from Rattle.assembler.specs.Machine use byte_count
@@ -71,7 +70,7 @@ use RattleMini.Operands as Operands
 from RattleMini.Words use Command, Word, below
 from RattleMini.Words use load as load_word
 from RattleMiniProof.Machine.Meaning use CanCompute, after, value as value_of
-from RattleMiniProof.Machine.Scene use Is, Scene
+from RattleMiniProof.Machine.Scene use Is
 from RattleMiniProof.Machine.Words use after_has_bytes, value_is_word
 from RattleMiniProof.Objects.Building use move_found
 from WasmBackend.Proof.Runs use Leads, leads_then
@@ -87,7 +86,7 @@ from WasmBackend.Proof.Statements use from_some
 from WasmBackend.Proof.Control use strays
 from WasmBackend.Words use Promoted, command_code, number_code, one, word_code
 from std.Bool use false, true, ◌||◌
-from std.List use List, [], ◌∷◌
+from std.List use List, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
@@ -115,23 +114,6 @@ mod _ (this : Activation) (result : Concrete) where
   abbrev pub Gives : Scope this → Memory → Value → State → Stack → Type 0
   Gives scope later value s inner =
       has_type this.context value this.f.result ≡ true → Returned scope later value s inner
-
--- What the frame shows of MIR's bytes, the store holds.
-pub shown_of : {this : Activation} {memory : Memory} {touched : List History.Access} {bytes : ℕ → ℕ}
-    {are : (address : ℕ) → bytes address < 256} {s : State}
-    → Shows (scene_of this (record { memory = memory; touched = touched }) bytes are) s
-    → Shown this.setting this.image this.places memory bytes s.store
-shown_of {this} {memory} {touched} {bytes} {are} shows = record {
-  small = shows.small;
-  readable = λ a r. shows.readable a (grind_qf only r);
-  has_bytes = λ a r. shows.has_bytes a (grind_qf only r);
-  locals_shown = λ a it.
-      let may :
-          (scene_of this (record { memory = memory; touched = touched }) bytes are).rights.may_read a
-          ≡ true =
-        grind_qf only (this.has_tables.locals_in a it) in
-      (shows.readable a may, shows.has_bytes a may);
-}
 
 -- What the code may read, the store holds: MIR's readable bytes and the thread locals' areas.
 pub reach_of_shown : {this : Activation} {memory : Memory} {bytes : ℕ → ℕ} {s : State}
@@ -200,17 +182,6 @@ mod _ (this : Activation) where
   passed_is_small bytes (word_at depth) = omega only (load-lt 8 (frame_pointer this - depth) bytes)
   passed_is_small _ (address_at _) = omega only this.fits.pointer
   passed_is_small _ (a_number _) = omega
-
-  -- More homes than one: a view of every byte shows the bytes but the promoted homes'.
-  pub view_widen : (promoted : List Promoted) {scene : Scene} {s : State}
-      → View [] scene s → View promoted scene s
-  view_widen promoted it = record {
-    pointer = it.pointer;
-    small = it.small;
-    readable = it.readable;
-    writable = it.writable;
-    has_bytes = λ a r. it.has_bytes a (grind_qf only r);
-  }
 
 -- The same bytes, however they are known to be bytes.
 pub reshown : (this : Activation) (promoted : List Promoted) (hp : Heap) {bytes : ℕ → ℕ}

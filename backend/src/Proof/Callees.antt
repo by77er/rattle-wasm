@@ -184,7 +184,7 @@ mod _ {this : Activation} {scope : Scope this} {locals : Locals} {h : Heap}
         })
         has
 
-  pub table_in : (pointer : Operand) (word : Word) (witness : Concrete)
+  table_in : (pointer : Operand) (word : Word) (witness : Concrete)
       → read_word this.context this.plan this.places pointer ≡ some word
       → bind (Mir.read this.context locals pointer) as_witness ≡ some witness
       → (address : ℕ) × IsAt this.image this.places (table_item witness) address

@@ -11,20 +11,19 @@
 -- two words. Its locals are those, then the temporaries of `Words`. The rest of its words are below the
 -- caller's frame, as the bootstrap backend leaves them: the callee's frame is 16 bytes below that.
 
-from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
 from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
 from Rattle.assembler.specs.Machine use byte_count
-from Rattle.object.types use symbol-Runtime as Runtime
 from RattleDenotation.Context use Context, concrete
 from RattleDenotation.Denotation use context_of
 from RattleDenotation.Tables use late_method
 from RattleLanguage.Options use all, bind, find, is_some, only_if, traverse, ◌>>=◌
 from RattleLanguage.Syntax use
-    AbortKind, Arms, Body, Function, FunctionId, FunctionRef, IntTy, Intrinsic, Operand, Rvalue, function,
-    Statement, Ty, abort, align_from, arm, assign, atomic_load, atomic_store, block, bulk, call, compare_exchange,
-    exit, fence, fetch, function_pointer, intrinsic, is_same, label, loop, map_pages, otherwise, read_constant,
-    remap_pages, wrapping, return, size_from, skip, switch, system_call, table_pointer, unmap_pages, unreachable,
-    user_abort, variant_at, with_storage, with_witness, ◌⨾◌ as then_body
+    AbortKind, Arms, Body, Function, FunctionId, FunctionRef, IntTy, Intrinsic, Operand, Rvalue, Statement, Ty, abort,
+    align_from, arm, assign, atomic_load, atomic_store, block, bulk, call, compare_exchange, exit, fence, fetch,
+    function_pointer, intrinsic, is_same, label, loop, map_pages, otherwise, read_constant, remap_pages, wrapping,
+    return, size_from, skip, switch, system_call, table_pointer, unmap_pages, unreachable, user_abort, variant_at,
+    with_storage, with_witness, ◌⨾◌ as then_body
 from RattleLanguage.Syntax use
     BinaryOp, binary, div, eq, ge, gt, le, lt, mul, ne, rounding_cast
 from RattleIeee.Float use binary32, binary64
@@ -38,7 +37,7 @@ from RattleLanguage.Types use Concrete, Declarations
 from RattleLanguage.Value use Callee
 from RattleMini.Control use bits_of, is_one_of, plan_for, storage_at
 from RattleMini.Frames use Home, Plan, result_depth, spare_depth
-from RattleMini.Item use Item, function_item, routine_item
+from RattleMini.Item use function_item
 from RattleMini.Numbers use Number
 from RattleMini.Objects use alignment, object, size
 use RattleMini.Operands
@@ -46,8 +45,7 @@ from Wasm.Memory use size_of
 from WasmBackend.Words use pieces
 use RattleMini.Words as Mini
 use RattleMini.Simple
-from RattleMini.Statements.Calls use
-    Laid, Passed, a_number, address_at, as_word, incoming, is_word, lay, word_at
+from RattleMini.Statements.Calls use Passed, a_number, address_at, as_word, incoming, is_word, lay, word_at
 from RattleMini.Words use
     Binary, Command, Word, address_of, below, binary, branch, copy, is_equal, load, skip, store, subtract
 from RattleMini.Words use add as Words_add, number as Words_number
@@ -60,14 +58,12 @@ from RattleLinux.Calls use Entry, allowed
 from RattleLinux.SystemCalls use same_name
 from Prim.Native.String use String
 use Wasm.Syntax as W
-from Wasm.Syntax use Code, FloatTy, FunctionType, Instr, ValueTy, done, i32_of, i64_of, int, ◌then◌, ◌⨾◌
+from Wasm.Syntax use Code, FloatTy, FunctionType, ValueTy, done, i32_of, int, ◌then◌, ◌⨾◌
 from WasmBackend.Words use
-    Frame, Promoted, address_code, apart_all, around, as_address, command_code, flush_code, frame_pointer,
-    guarded, home_access, small_copy, store_in, ◌>>◌,
-    in_local, in_memory, refused, low_part,
-    indexed_below, inside_homes, load_code, number_code, one, temporaries, valid, width_for, word_code,
-    misses, misses_all, framed_command
-from WasmBackend.Words use of_word as home_of_word, to_word, in_low, low_store
+    Frame, Promoted, address_code, as_address, command_code, flush_code, frame_pointer, guarded, home_access,
+    small_copy, store_in, ◌>>◌, in_local, in_memory, refused, indexed_below, inside_homes, load_code, number_code, one,
+    temporaries, valid, width_for, word_code, misses, misses_all, framed_command
+from WasmBackend.Words use of_word as home_of_word, to_word, in_part, kept_part, mask, part_joined
 from WasmBackend.Selecting use branch_code
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_elem?, length, replicate, take
@@ -139,7 +135,7 @@ trap_host _ = overflows
 -- ---- Functions' types
 
 -- How many of a call's words go as WebAssembly's arguments: the fifth and sixth go to the callee's
--- spare slots (`spared`), and the rest on the stack.
+-- spare slots (`other_words`), and the rest on the stack.
 abbrev pub in_arguments : (count : ℕ) → ℕ
 in_arguments count = min count 4
 
@@ -224,9 +220,6 @@ abbrev pub first_temporary : (count : ℕ) → ℕ
 first_temporary _ = 6
 
 -- The four argument slots: the first four words, then zeros.
-abbrev pub padded : List Passed → List Passed
-padded passed = take 4 (passed ++ replicate 4 (a_number 0))
-
 abbrev pub padded_words : List Word → List Word
 padded_words given = take 4 (given ++ replicate 4 (Words_number 0))
 
@@ -248,7 +241,7 @@ unfoldable pub other_words : Plan → List Word → Command
 other_words plan given =
     words_to (spill_place plan.size) 0 (drop 6 given) ⨾ᶜ words_to (spare_place plan.size) 4 (take 2 (drop 4 given))
 
--- A frame has room below it for the callee's spare slots that a call fills (`spared`).
+-- A frame has room below it for the callee's spare slots that a call fills (`other_words`).
 abbrev pub margin : ℕ
 margin = 80
 
@@ -285,6 +278,18 @@ float_operation gt f = some (float_test f W.greater)
 float_operation le f = some (float_test f W.at_most)
 float_operation ge f = some (float_test f W.at_least)
 float_operation _ _ = none
+
+-- The most that a float's bits can be, and an operation's word: a comparison gives 0 or 1.
+abbrev pub float_most : FloatTy → ℕ
+float_most W.f32 = mask Bits32
+float_most W.f64 = mask Bits64
+
+abbrev pub operation_most : BinaryOp → FloatTy → ℕ
+operation_most (Rvalue_add _) f = float_most f
+operation_most (Rvalue_sub _) f = float_most f
+operation_most (mul _) f = float_most f
+operation_most (div _) f = float_most f
+operation_most _ _ = 1
 
 -- The four operations on `f64`s, whose result may stay a float.
 abbrev pub float_arith : BinaryOp → FloatTy → Option W.FloatBinaryOp
@@ -325,10 +330,9 @@ unfoldable pub all_codes : List Code → Code
 all_codes [] = done
 all_codes (first ∷ rest) = first then all_codes rest
 
--- Code that is there only with some promoted home.
-abbrev pub if_promoted : List Promoted → Option Code → Option Code
-if_promoted [] _ = none
-if_promoted (_ ∷ _) code = code
+abbrev pub either : Option Code → (Unit {0} → Option Code) → Option Code
+either (some code) _ = some code
+either none other = other tt
 
 -- The statements whose accesses at addresses that are not in the frame are proved to miss the promoted
 -- homes (`Proof.Simple.access_is_done`): MIR's own accesses, and those of the image's tables.
@@ -345,11 +349,17 @@ is_access (read_constant _ _ _ _) = true
 is_access (bulk _ _ _) = true
 is_access _ = false
 
+abbrev pub is_empty : List Promoted → Bool
+is_empty [] = true
+is_empty (_ ∷ _) = false
+
 -- A simple statement's command, with the promoted homes in their locals: its accesses at addresses that
--- are not in the frame go to memory, so it must be one of those statements, or have none.
+-- are not in the frame go to memory, so it must be one of those statements, or have none, unless there is
+-- no promoted home.
 abbrev pub placed_code : Frame → (temporary : ℕ) → Statement → Command → Option Code
 placed_code frame temporary statement command =
-    cond (is_access statement || framed_command command) (command_code frame temporary command) none
+    cond (is_access statement || framed_command command || is_empty frame.promoted) (command_code frame temporary command)
+      none
 
 mod _ (frame : Frame) (stack_limit : ℕ) where
   -- ---- Words that a call passes
@@ -380,34 +390,17 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
   all_words (first ∷ rest) =
       bind (word_code frame first) λ code. bind (all_words rest) λ others. some (code then others)
 
-  -- Words past the sixth go to the bottom of the caller's frame, `size` below its pointer.
-  unfoldable pub spilled : (size index : ℕ) → List Passed → Code
-  spilled _ _ [] = done
-  spilled size index (first ∷ rest) =
-      W.local_get frame_pointer ⨾ number_code (size - 8 * index)
-      then W.binary W.i64 W.sub ⨾ as_address then passed_code first
-      then W.store W.i64 W.bits64 0 ⨾ spilled size (suc index) rest
-
-  -- The fifth and sixth words go to the callee's spare slots, where its prologue keeps the first
-  -- four: the callee's frame pointer is `size + 16` below the caller's.
-  unfoldable pub spared : (size index : ℕ) → List Passed → Code
-  spared _ _ [] = done
-  spared size index (first ∷ rest) =
-      W.local_get frame_pointer ⨾ number_code (size + 16 + spare_depth index)
-      then W.binary W.i64 W.sub ⨾ as_address then passed_code first
-      then W.store W.i64 W.bits64 0 ⨾ spared size (suc index) rest
-
   -- The callee's frame pointer.
   abbrev pub callee_frame : Plan → Code
   callee_frame plan =
       W.local_get frame_pointer ⨾ number_code (plan.size + 16) then one (W.binary W.i64 W.sub)
 
   -- How the call is made, once its words are on the stack.
-  unfoldable pub call_target : (promoted : List Promoted) → (target : Word) → (count : ℕ) → Option Code
-  call_target _ (address_of (function_item callee)) _ =
+  unfoldable pub call_target : (target : Word) → (count : ℕ) → Option Code
+  call_target (address_of (function_item callee)) _ =
       bind (frame.places (function_item callee)) λ index. some (one (W.call (first_own + index)))
-  call_target promoted target count =
-      bind (word_code (record frame { promoted = promoted }) target)
+  call_target target count =
+      bind (word_code frame target)
         λ code. some (code then W.change W.wrap_i64 ⨾ W.call_indirect (function_type count) ⨾ done)
 
   abbrev pub keep : (temporary : ℕ) → Home → Code
@@ -424,47 +417,7 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
   place_code home = cond (fits_two_words home.size) (number_code 0)
       (W.local_get frame_pointer ⨾ number_code home.depth then one (W.binary W.i64 W.sub))
 
-  -- Where a call's two words go once it is back: to the halves of its result's home, unless the callee has
-  -- written the result there.
-  abbrev pub keep_words : (temporary : ℕ) → Home → Code
-  keep_words temporary home = cond (fits_two_words home.size)
-      (keep temporary (second_half home) then keep temporary (first_half home)) (W.drop ⨾ W.drop ⨾ done)
-
   mod _ (context : Context) (plan : Plan) (temporary : ℕ) where
-    unfoldable pub function_call :
-        (target : Word) → List Operand → (result : Home) (top : ℕ) → Option Code
-    function_call target arguments result top = do
-      laid ← lay context plan frame.places arguments top
-      writes ← command_code (record frame { promoted = [] }) temporary laid.command
-      _ ← only_if (leb (plan.limit + 8 * (length laid.passed - 6)) plan.size) tt
-      how ← call_target [] target (length laid.passed)
-      some (writes
-          then spilled plan.size 0 (drop 6 laid.passed)
-          then spared plan.size 4 (take 2 (drop 4 laid.passed))
-          then callee_frame plan
-          then place_code result
-          then all_passed (padded laid.passed)
-          then how
-          then keep_words temporary result)
-
-    unfoldable pub host_call : Host → List Operand → (result : Home) → Option Code
-    host_call h operands result = do
-      passed ← traverse (as_word context plan) operands
-      some (all_passed passed then W.call (host_index h) ⨾ keep temporary result)
-
-    -- A system call's words, as Rattle's x86-64 backend passes them: a value of fewer than eight
-    -- bytes is extended with zeros (its lowering's `builder.rt`, `Word`), and a pointer or a 64-bit
-    -- integer goes as it is. Other operands are not compiled.
-    abbrev pub operand_type : Operand → Option Concrete
-    operand_type (Operand.copy local) = bind (plan.home local) λ home. some home.type
-    operand_type (Operand.constant ty _) = concrete context ty
-
-    unfoldable pub call_word : Operand → Option Code
-    call_word a = do
-      passed ← as_word context plan a
-      own ← operand_type a
-      modulus ← call_modulus own
-      some (passed_code passed then widened modulus)
 
     -- `result` is the function's result type.
     -- A value of at most 16 bytes goes back from its home's locals or the frame, and a larger one is written
@@ -502,7 +455,7 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
     abbrev pub part_goes : (depth left : ℕ) → Width → Bool
     part_goes depth left w = leb (byte_count w) left && elim (home_access frame.promoted depth w) [
       | in_local _ _ ↦ true
-      | in_low _ ↦ true
+      | in_part _ _ _ ↦ true
       | in_memory ↦ true
       | refused ↦ false
     ]
@@ -582,22 +535,8 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       code ← command_code frame temporary command
       some (code, at.0)
 
-    abbrev pub either : Option Code → (Unit {0} → Option Code) → Option Code
-    either (some code) _ = some code
-    either none other = other tt
-
-    -- With the promoted homes in their locals, if it has code so; else `around` its code with every home
-    -- in the frame.
     abbrev pub simply : Statement → Option Code
-    simply statement = Simple.simple context plan frame.places statement >>= λ command.
-        either (placed_code frame temporary statement command)
-          λ _. around frame.promoted temporary (command_code (record frame { promoted = [] }) temporary command)
-
-    abbrev pub call_statement : (to : ℕ) → FunctionRef → List Operand → (top : ℕ) → Option Code
-    call_statement to name arguments top = do
-      home ← plan.home to
-      target ← Operands.callee_code context plan frame.places name
-      function_call target arguments home top
+    simply statement = Simple.simple context plan frame.places statement >>= placed_code frame temporary statement
 
     -- ---- Atomics. There is one thread, so each is a load and a store.
 
@@ -654,69 +593,25 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
     atomic fence [] _ = some Command.skip
     atomic _ _ _ = none
 
-    -- An atomic's command with the promoted homes in their locals: its accesses at the pointer are MIR's own.
-    abbrev pub atomic_code : (to : ℕ) → Rvalue → Option Code
-    atomic_code to (intrinsic name operands) = atomic name operands to >>= command_code frame temporary
-    atomic_code _ _ = none
-
-    abbrev pub special : (to : ℕ) → Rvalue → Option Code
-    special to (intrinsic map_pages [ a ]) =
-        bind (plan.home to) λ home. host_call maps [ a ] home
-    special to (intrinsic unmap_pages [ a, b ]) =
-        bind (plan.home to) λ home. host_call unmaps [ a, b ] home
-    special to (intrinsic remap_pages [ a, b, c ]) =
-        bind (plan.home to) λ home. host_call remaps [ a, b, c ] home
-    special to (intrinsic (system_call name) operands) =
-        bind (plan.home to) λ home. do
-          number ← call_number name
-          passed ← traverse call_word (take 6 operands)
-          some (number_code number
-              then all_codes passed then all_passed (replicate (6 - length passed) (a_number 0))
-              then W.call (host_index calls_system) ⨾ keep temporary home)
-    -- There is one thread. A wait may end at once, as MIR lets it; a wake finds no one; and a new
-    -- thread can't start.
-    special to (intrinsic Intrinsic.wait _) = bind (plan.home to) λ home. some (number_code 0 then keep temporary home)
-    special to (intrinsic Intrinsic.wake _) = bind (plan.home to) λ home. some (number_code 0 then keep temporary home)
-    special to (intrinsic Intrinsic.spawn _) = bind (plan.home to) λ home. some (number_code 0 then keep temporary home)
-    special to (intrinsic name operands) = elim (atomic name operands to) [
-      | some command ↦ command_code (record frame { promoted = [] }) temporary command
-      | none ↦ none
-    ]
-    special to (binary op ty a b) = do
-      home ← plan.home to
-      f ← concrete context ty >>= float_type
-      code ← float_operation op f
-      first ← as_word context plan a
-      second ← as_word context plan b
-      some (passed_code first then to_float f then passed_code second then to_float f then code
-          then keep temporary home)
-    special to (rounding_cast _ old new a) = do
-      home ← plan.home to
-      from ← concrete context old >>= float_type
-      into ← concrete context new >>= float_type
-      it ← as_word context plan a
-      some (passed_code it then to_float from then float_change from into then from_float into
-          then keep temporary home)
-    special _ _ = none
-
-    -- Where the word on the stack goes, for `to`'s home: in the home's local if it is promoted, its
-    -- low bytes as the home's width keeps them; else as `keep` has it, when no promoted home has a
-    -- byte of the 8 that it writes, and the temporary is not one of theirs.
+    -- Where the word on the stack goes, for `to`'s home: its low bytes, as many as the home has, go to the
+    -- home's local if it is promoted, or to bits of a wider one's; else as `keep` has it, when no promoted
+    -- home has a byte of the 8 that it writes, and the temporary is not one of theirs. (`fits` says of a
+    -- width that the word is known to fit in it.)
     abbrev pub keep_mem : Home → Option Code
     keep_mem home = elim (home_access frame.promoted home.depth Bits64) [
       | in_local _ _ ↦ none
-      | in_low _ ↦ none
+      | in_part _ _ _ ↦ none
       | in_memory ↦ cond (indexed_below temporary frame.promoted) (some (keep temporary home)) none
       | refused ↦ none
     ]
 
-    abbrev pub keep_in : Home → Option Code
-    keep_in home = elim home.size [
+    abbrev pub keep_as : (fits : Width → Bool) → Home → Option Code
+    keep_as fits home = elim home.size [
       | zero ↦ some (one W.drop)
       | suc m ↦ elim (width_for (suc m)) [
           | some w ↦ elim (home_access frame.promoted home.depth w) [
-              | in_local index float ↦ some (low_part w then home_of_word float then one (W.local_set index))
-              | in_low index ↦ some (low_store w index)
+              | in_local index float ↦ some (kept_part (fits w) w then home_of_word float then one (W.local_set index))
+              | in_part index shift _ ↦ some (kept_part (fits w) w then part_joined w index shift)
               | in_memory ↦ keep_mem home
               | refused ↦ keep_mem home
             ]
@@ -724,11 +619,18 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
         ]
     ]
 
+    -- For a word that may be any, and for one that is at most `most`.
+    abbrev pub keep_in : Home → Option Code
+    keep_in home = keep_as (λ _. false) home
+
+    abbrev pub keep_most : (most : ℕ) → Home → Option Code
+    keep_most most home = keep_as (λ w. leb most (mask w)) home
+
     -- The local of an `f64` operand's home, if it is promoted.
     abbrev pub float_local : FloatTy → Passed → Option ℕ
     float_local W.f64 (word_at depth) = elim (home_access frame.promoted depth Bits64) [
       | in_local index float ↦ cond float (some index) none
-      | in_low _ ↦ none
+      | in_part _ _ _ ↦ none
       | in_memory ↦ none
       | refused ↦ none
     ]
@@ -749,25 +651,25 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       | suc m ↦ elim (home_access frame.promoted home.depth Bits64) [
           | in_local index float ↦ cond (float && eqb (suc m) 8) (some (one (W.local_set index)))
               (bind (keep_in home) λ kept. some (to_word true then kept))
-          | in_low _ ↦ bind (keep_in home) λ kept. some (to_word true then kept)
+          | in_part _ _ _ ↦ bind (keep_in home) λ kept. some (to_word true then kept)
           | in_memory ↦ bind (keep_in home) λ kept. some (to_word true then kept)
           | refused ↦ bind (keep_in home) λ kept. some (to_word true then kept)
         ]
     ]
 
-    -- After a float operation: an `f64`'s arithmetic keeps its float; else `code` makes the word.
-    abbrev pub binary_keep : Option W.FloatBinaryOp → FloatTy → Code → Home → Option Code
-    binary_keep (some wop) f _ home = bind (keep_float home) λ kept. some (W.float_binary f wop ⨾ kept)
-    binary_keep none _ code home = bind (keep_in home) λ kept. some (code then kept)
+    -- After a float operation: an `f64`'s arithmetic keeps its float; else `code` makes the word, which is at
+    -- most `most`.
+    abbrev pub binary_keep : Option W.FloatBinaryOp → FloatTy → (most : ℕ) → Code → Home → Option Code
+    binary_keep (some wop) f _ _ home = bind (keep_float home) λ kept. some (W.float_binary f wop ⨾ kept)
+    binary_keep none _ most code home = bind (keep_most most home) λ kept. some (code then kept)
 
     -- After a rounding cast: an `f64` keeps its float.
     abbrev pub cast_keep : FloatTy → Home → Option Code
     cast_keep W.f64 home = keep_float home
-    cast_keep W.f32 home = bind (keep_in home) λ kept. some (from_float W.f32 then kept)
+    cast_keep W.f32 home = bind (keep_most (float_most W.f32) home) λ kept. some (from_float W.f32 then kept)
 
-    -- A float operation or rounding cast with the promoted homes in their locals: as `special`
-    -- does it, with each operand from its `f64` local or its word, and the result where
-    -- `keep_float` or `keep_in` has it. An `f64` result stays a float until it is kept.
+    -- A float operation or rounding cast: each operand comes from its `f64` local or its word, and the
+    -- result goes where `keep_float` or `keep_in` has it. An `f64` result stays a float until it is kept.
     abbrev pub float_code : (to : ℕ) → Rvalue → Option Code
     float_code to (binary op ty a b) = do
       home ← plan.home to
@@ -777,7 +679,7 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       second ← as_word context plan b
       first' ← float_pushed f first
       second' ← float_pushed f second
-      kept ← binary_keep (float_arith op f) f code home
+      kept ← binary_keep (float_arith op f) f (operation_most op f) code home
       some (first' then second' then kept)
     float_code to (rounding_cast _ old new a) = do
       home ← plan.home to
@@ -789,6 +691,60 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       some (it' then float_change from into then kept)
     float_code _ _ = none
 
+    -- A call to the host, whose answer is the result's word.
+    unfoldable pub host_call : (to : ℕ) → Host → List Operand → Option Code
+    host_call to h operands = do
+      home ← plan.home to
+      given ← traverse (argument_word context plan) operands
+      words ← all_words given
+      kept ← keep_in home
+      some (words then W.call (host_index h) ⨾ kept)
+
+    -- A system call's words, as Rattle's x86-64 backend passes them: a value of fewer than eight
+    -- bytes is extended with zeros (its lowering's `builder.rt`, `Word`), and a pointer or a 64-bit
+    -- integer goes as it is. Other operands are not compiled.
+    abbrev pub operand_type : Operand → Option Concrete
+    operand_type (Operand.copy local) = bind (plan.home local) λ home. some home.type
+    operand_type (Operand.constant ty _) = concrete context ty
+
+    unfoldable pub call_word : Operand → Option Code
+    call_word a = do
+      word ← argument_word context plan a
+      own ← operand_type a
+      modulus ← call_modulus own
+      code ← word_code frame word
+      some (code then widened modulus)
+
+    unfoldable pub system_code : (to : ℕ) → String → List Operand → Option Code
+    system_code to name operands = do
+      home ← plan.home to
+      number ← call_number name
+      passed ← traverse call_word (take 6 operands)
+      kept ← keep_in home
+      some (number_code number
+          then all_codes passed then all_passed (replicate (6 - length passed) (a_number 0))
+          then W.call (host_index calls_system) ⨾ kept)
+
+    -- The result is 0.
+    unfoldable pub zero_code : (to : ℕ) → Option Code
+    zero_code to = bind (plan.home to) λ home. bind (keep_in home) λ kept. some (number_code 0 then kept)
+
+    -- An assignment that is not simple, with the promoted homes in their locals: each operand's word or float
+    -- comes from its home's local or the frame, and the result goes where `keep_in` or `keep_float` has it.
+    -- The host changes no byte of the frame, and an atomic's accesses at the pointer are MIR's own.
+    -- There is one thread. A wait may end at once, as MIR lets it; a wake finds no one; and a new
+    -- thread can't start.
+    abbrev pub special : (to : ℕ) → Rvalue → Option Code
+    special to (intrinsic map_pages [ a ]) = host_call to maps [ a ]
+    special to (intrinsic unmap_pages [ a, b ]) = host_call to unmaps [ a, b ]
+    special to (intrinsic remap_pages [ a, b, c ]) = host_call to remaps [ a, b, c ]
+    special to (intrinsic (system_call name) operands) = system_code to name operands
+    special to (intrinsic Intrinsic.wait _) = zero_code to
+    special to (intrinsic Intrinsic.wake _) = zero_code to
+    special to (intrinsic Intrinsic.spawn _) = zero_code to
+    special to (intrinsic name operands) = atomic name operands to >>= command_code frame temporary
+    special to rvalue = float_code to rvalue
+
     -- After a call, with its two words on the stack: each goes to its half of the result's home, as `keep_in`
     -- has it; else the callee has written the result in the home, whose bytes, padded to whole words, no
     -- promoted home has.
@@ -797,9 +753,11 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
         (bind (keep_in (second_half home)) λ second. bind (keep_in (first_half home)) λ first. some (second then first))
         (cond (misses_all frame.promoted home.depth ((home.size + 7) / 8 * 8)) (some (W.drop ⨾ W.drop ⨾ done)) none)
 
-    -- A call with the promoted homes in their locals, when its result comes back in its two words or is written in
-    -- a home apart from the promoted ones. First the constants that go by their address and the words past the
-    -- fourth are stored below the frame's homes; then the promoted homes that the callee reads.
+    -- A call. The promoted homes stay in their locals: the callee keeps the caller's frame, and the caller's locals
+    -- come back after the call. First the constants that go by their address and the words past the fourth are
+    -- stored below the frame's homes, and the promoted homes that the callee reads go back to the frame. The
+    -- memory in the others may be old, which the callee does not read. There is no code when the callee would
+    -- write its result over a promoted home.
     unfoldable pub any_call : (to : ℕ) → FunctionRef → List Operand → (top : ℕ) → Option Code
     any_call to name arguments top = do
       home ← plan.home to
@@ -808,29 +766,19 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
       given ← words_to_pass context plan arguments laid.passed
       _ ← only_if (leb (plan.limit + 8 * (length given - 6)) plan.size) tt
       stores ← command_code frame temporary (laid.command ⨾ᶜ other_words plan given)
-      how ← call_target frame.promoted target (length given)
+      how ← call_target target (length given)
       words ← all_words (padded_words given)
       kept ← keep_pair home
       some (stores then (flush_code (passed_homes plan arguments frame.promoted)
           then (callee_frame plan then (place_code home then (words then (how then kept))))))
-
-    -- Such a call, with some promoted homes: they stay in their locals, since the callee keeps the
-    -- caller's frame and the caller's locals come back after the call. The memory in them may be
-    -- old, which the callee does not read. The result goes where `keep_in` has it. Else `none`, and
-    -- the call goes `around`.
-    abbrev pub kept_call : (to : ℕ) → FunctionRef → List Operand → (top : ℕ) → Option Code
-    kept_call to name arguments top = if_promoted frame.promoted (any_call to name arguments top)
 
     -- `depth` counts the WebAssembly labels around the code, and `exits` has the depth of each of
     -- MIR's: a block's end or a loop's start.
     unfoldable mutual
       pub run_statement : (result : Concrete) → Statement → (top depth : ℕ) (exits : List ℕ) → Option Code
       run_statement _ (assign to rvalue) _ _ _ =
-          either (simply (assign to rvalue)) λ _. either (float_code to rvalue)
-            λ _. either (atomic_code to rvalue) λ _. around frame.promoted temporary (special to rvalue)
-      run_statement _ (call to name arguments) top _ _ =
-          either (kept_call to name arguments top)
-            λ _. around frame.promoted temporary (call_statement to name arguments top)
+          either (simply (assign to rvalue)) λ _. special to rvalue
+      run_statement _ (call to name arguments) top _ _ = any_call to name arguments top
       run_statement result (with_storage pointer ty body) top depth exits = do
         begun ← begin_storage pointer ty top
         rest ← run_body result body begun.1 depth exits
@@ -882,18 +830,12 @@ mod _ (frame : Frame) (stack_limit : ℕ) where
 
   -- ---- Functions
 
-  abbrev pub locals_of : ℕ → List ValueTy
-  locals_of _ = words temporaries
-
   -- A function that can't be compiled overflows as it starts.
   abbrev pub stub : (count : ℕ) → W.Function
   stub count = record { type = function_type count; locals = []; body = stops overflows }
 
--- ---- Promoted homes
+-- ---- The homes in locals
 
--- The locals with a home of a word's width, from `local` on, given the WebAssembly locals from `index` on.
--- A home that overlaps one already `seen` is left out: locals that share a home share its WebAssembly
--- local.
 -- Whether a home's type is an `f64`, which its local holds as one.
 abbrev pub is_f64 : Concrete → Bool
 is_f64 ty = elim (float_type ty) [
@@ -906,466 +848,6 @@ is_f64 ty = elim (float_type ty) [
 unfoldable pub promoted_types : List Promoted → List ValueTy
 promoted_types [] = []
 promoted_types (p ∷ rest) = cond p.float (W.float W.f64) (int W.i64) ∷ promoted_types rest
-
--- The parts of a home that can each have a local: the home, if it is a word's width; or, if `split`,
--- for a home of 9 to 16 bytes, its first 8 bytes and the byte after them: the parts of a pair such as
--- `(u64, bool)`, which checked arithmetic gives.
-abbrev pub home_slots : (split : Bool) → Home → List Promoted
-home_slots split it = elim (width_for it.size) [
-  | some w ↦ record { depth = it.depth; index = 0; width = w; float = is_f64 it.type } ∷ []
-  | none ↦ cond (split && leb 9 it.size && leb it.size 16)
-      (record { depth = it.depth; index = 0; width = Bits64; float = false }
-        ∷ record { depth = it.depth - 8; index = 0; width = Bits8; float = false } ∷ [])
-      []
-]
-
--- The parts of the homes of `remaining` locals from `local` on.
-unfoldable pub all_slots : (split : Bool) → (Local → Option Home) → (local remaining : ℕ) → List Promoted
-all_slots _ _ _ zero = []
-all_slots split home local (suc remaining) = elim (home local) [
-  | none ↦ all_slots split home (suc local) remaining
-  | some it ↦ home_slots split it ++ all_slots split home (suc local) remaining
-]
-
--- The parts apart from those `seen` and from each other, numbered from `index` on.
-unfoldable pub number_apart : (index : ℕ) → List Promoted → (seen : List Promoted) → List Promoted
-number_apart _ [] _ = []
-number_apart index (p ∷ rest) seen =
-    let q : Promoted = record p { index = index } in
-    cond (apart_all q seen) (q ∷ number_apart (suc index) rest (q ∷ seen)) (number_apart index rest seen)
-
-abbrev pub candidates : (split : Bool) → (Local → Option Home) → (index local remaining : ℕ) → List Promoted
-    → List Promoted
-candidates split home index local remaining seen = number_apart index (all_slots split home local remaining) seen
-
--- Whether a body is on its way to a trap: it is `unreachable` or an abort.
-abbrev pub is_cold : Body → Bool
-is_cold (then_body unreachable _) = true
-is_cold (then_body (abort _) _) = true
-is_cold _ = false
-
--- Whether the statement's code keeps the promoted homes in their locals, rather than putting them
--- back in the frame around it (`around`), as a call does. Control statements are taken as such.
-abbrev pub is_direct : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → Statement → Bool
-is_direct frame stack_limit context plan temporary (call to name arguments) =
-    is_some (kept_call frame stack_limit context plan temporary to name arguments plan.homes_end)
-is_direct _ _ _ _ _ (with_storage _ _ _) = true
-is_direct _ _ _ _ _ (with_witness _ _ _ _ _) = true
-is_direct _ _ _ _ _ (Statement.cond _ _ _) = true
-is_direct _ _ _ _ _ (switch _ _) = true
-is_direct _ _ _ _ _ (block _) = true
-is_direct _ _ _ _ _ (loop _) = true
-is_direct _ _ _ _ _ (exit _) = true
-is_direct _ _ _ _ _ (return _) = true
-is_direct _ _ _ _ _ (label _) = true
-is_direct _ _ _ _ _ (abort _) = true
-is_direct _ _ _ _ _ unreachable = true
-is_direct frame stack_limit context plan temporary (assign to rvalue) =
-    is_some (Simple.simple context plan frame.places (assign to rvalue) >>= placed_code frame temporary (assign to rvalue))
-    || is_some (float_code frame stack_limit context plan temporary to rvalue)
-    || is_some (atomic_code frame stack_limit context plan temporary to rvalue)
-is_direct frame _ context plan temporary statement =
-    is_some (Simple.simple context plan frame.places statement >>= placed_code frame temporary statement)
-
--- How deep a body's loops go: 0 if it has none.
-unfoldable mutual
-  pub depth_body : Body → ℕ
-  depth_body skip = 0
-  depth_body (then_body first rest) = max (depth_statement first) (depth_body rest)
-
-  pub depth_statement : Statement → ℕ
-  depth_statement (with_storage _ _ body) = depth_body body
-  depth_statement (Statement.cond _ on_true on_false) = max (depth_body on_true) (depth_body on_false)
-  depth_statement (switch _ arms) = depth_arms arms
-  depth_statement (block body) = depth_body body
-  depth_statement (loop body) = suc (depth_body body)
-  depth_statement _ = 0
-
-  pub depth_arms : Arms → ℕ
-  depth_arms (otherwise body) = depth_body body
-  depth_arms (arm _ body rest) = max (depth_body body) (depth_arms rest)
-
--- Whether a body has, in one of its deepest loops, a statement that is not direct and not on its way
--- to a trap (`left` counts the loops still to enter to be in a deepest one).
-unfoldable mutual
-  pub costly_body : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (left : ℕ) → Body → Bool
-  costly_body _ _ _ _ _ _ skip = false
-  costly_body frame stack_limit context plan temporary left (then_body first rest) =
-      costly_statement frame stack_limit context plan temporary left first rest
-      || costly_body frame stack_limit context plan temporary left rest
-
-  pub costly_statement : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (left : ℕ)
-      → Statement → (rest : Body) → Bool
-  costly_statement frame stack_limit context plan temporary left (with_storage _ _ body) _ =
-      costly_body frame stack_limit context plan temporary left body
-  costly_statement frame stack_limit context plan temporary left (Statement.cond _ on_true on_false) _ =
-      costly_body frame stack_limit context plan temporary left on_true
-      || costly_body frame stack_limit context plan temporary left on_false
-  costly_statement frame stack_limit context plan temporary left (switch _ arms) _ =
-      costly_arms frame stack_limit context plan temporary left arms
-  costly_statement frame stack_limit context plan temporary left (block body) _ =
-      costly_body frame stack_limit context plan temporary left body
-  costly_statement frame stack_limit context plan temporary left (loop body) _ =
-      costly_body frame stack_limit context plan temporary (left - 1) body
-  -- A system call costs far more than putting the homes back around it: it never makes a loop costly.
-  costly_statement _ _ _ _ _ _ (assign _ (intrinsic (system_call _) _)) _ = false
-  costly_statement frame stack_limit context plan temporary left statement rest =
-      eqb left 0 && not (is_cold rest) && not (is_direct frame stack_limit context plan temporary statement)
-
-  pub costly_arms : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (left : ℕ) → Arms → Bool
-  costly_arms frame stack_limit context plan temporary left (otherwise body) =
-      costly_body frame stack_limit context plan temporary left body
-  costly_arms frame stack_limit context plan temporary left (arm _ body rest) =
-      costly_body frame stack_limit context plan temporary left body
-      || costly_arms frame stack_limit context plan temporary left rest
-
--- Whether a body has, outside every loop, a statement that is not direct and not on its way to a
--- trap: one that puts the homes back around it.
-unfoldable mutual
-  pub straight_costly : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → Body → Bool
-  straight_costly _ _ _ _ _ skip = false
-  straight_costly frame stack_limit context plan temporary (then_body first rest) =
-      straight_statement frame stack_limit context plan temporary first rest
-      || straight_costly frame stack_limit context plan temporary rest
-
-  pub straight_statement : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → Statement
-      → (rest : Body) → Bool
-  straight_statement frame stack_limit context plan temporary (with_storage _ _ body) _ =
-      straight_costly frame stack_limit context plan temporary body
-  straight_statement frame stack_limit context plan temporary (Statement.cond _ on_true on_false) _ =
-      straight_costly frame stack_limit context plan temporary on_true
-      || straight_costly frame stack_limit context plan temporary on_false
-  straight_statement frame stack_limit context plan temporary (switch _ arms) _ =
-      straight_arms frame stack_limit context plan temporary arms
-  straight_statement frame stack_limit context plan temporary (block body) _ =
-      straight_costly frame stack_limit context plan temporary body
-  straight_statement _ _ _ _ _ (loop _) _ = false
-  straight_statement _ _ _ _ _ (assign _ (intrinsic (system_call _) _)) _ = false
-  straight_statement frame stack_limit context plan temporary statement rest =
-      not (is_cold rest) && not (is_direct frame stack_limit context plan temporary statement)
-
-  pub straight_arms : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → Arms → Bool
-  straight_arms frame stack_limit context plan temporary (otherwise body) =
-      straight_costly frame stack_limit context plan temporary body
-  straight_arms frame stack_limit context plan temporary (arm _ body rest) =
-      straight_costly frame stack_limit context plan temporary body
-      || straight_arms frame stack_limit context plan temporary rest
-
--- The locals that code reads or writes.
-unfoldable mutual
-  pub code_locals : Code → List ℕ
-  code_locals done = []
-  code_locals (first ⨾ rest) = instr_locals first ++ code_locals rest
-
-  pub instr_locals : Instr → List ℕ
-  instr_locals (W.local_get i) = i ∷ []
-  instr_locals (W.local_set i) = i ∷ []
-  instr_locals (W.local_tee i) = i ∷ []
-  instr_locals (W.block _ code) = code_locals code
-  instr_locals (W.loop _ code) = code_locals code
-  instr_locals (W.if _ on_true on_false) = code_locals on_true ++ code_locals on_false
-  instr_locals _ = []
-
--- The code of a statement that is direct, as `is_direct` finds it.
-abbrev pub direct_code : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → Statement → Option Code
-direct_code frame stack_limit context plan temporary (assign to rvalue) =
-    elim (Simple.simple context plan frame.places (assign to rvalue) >>= placed_code frame temporary (assign to rvalue)) [
-      | some code ↦ some code
-      | none ↦ elim (float_code frame stack_limit context plan temporary to rvalue) [
-          | some code ↦ some code
-          | none ↦ atomic_code frame stack_limit context plan temporary to rvalue
-        ]
-    ]
-direct_code frame stack_limit context plan temporary (call to name arguments) =
-    kept_call frame stack_limit context plan temporary to name arguments plan.homes_end
-direct_code frame _ context plan temporary statement =
-    Simple.simple context plan frame.places statement >>= placed_code frame temporary statement
-
--- The locals that the direct statements of a body's deepest loops use, and those of its code outside
--- every loop, with the homes of `frame` in locals (`left` as in `costly_body`; `outer` says whether
--- the body is outside every loop).
-unfoldable mutual
-  pub loop_locals : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (left : ℕ) (outer : Bool)
-      → Body → List ℕ
-  loop_locals _ _ _ _ _ _ _ skip = []
-  loop_locals frame stack_limit context plan temporary left outer (then_body first rest) =
-      statement_locals frame stack_limit context plan temporary left outer first
-      ++ loop_locals frame stack_limit context plan temporary left outer rest
-
-  pub statement_locals : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (left : ℕ) (outer : Bool)
-      → Statement → List ℕ
-  statement_locals frame stack_limit context plan temporary left outer (with_storage _ _ body) =
-      loop_locals frame stack_limit context plan temporary left outer body
-  statement_locals frame stack_limit context plan temporary left outer (Statement.cond _ on_true on_false) =
-      loop_locals frame stack_limit context plan temporary left outer on_true
-      ++ loop_locals frame stack_limit context plan temporary left outer on_false
-  statement_locals frame stack_limit context plan temporary left outer (switch _ arms) =
-      arms_locals frame stack_limit context plan temporary left outer arms
-  statement_locals frame stack_limit context plan temporary left outer (block body) =
-      loop_locals frame stack_limit context plan temporary left outer body
-  statement_locals frame stack_limit context plan temporary left _ (loop body) =
-      loop_locals frame stack_limit context plan temporary (left - 1) false body
-  statement_locals frame stack_limit context plan temporary left outer statement =
-      cond (eqb left 0 || outer)
-        (elim (direct_code frame stack_limit context plan temporary statement) [
-          | some code ↦ code_locals code
-          | none ↦ []
-        ])
-        []
-
-  pub arms_locals : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (left : ℕ) (outer : Bool)
-      → Arms → List ℕ
-  arms_locals frame stack_limit context plan temporary left outer (otherwise body) =
-      loop_locals frame stack_limit context plan temporary left outer body
-  arms_locals frame stack_limit context plan temporary left outer (arm _ body rest) =
-      loop_locals frame stack_limit context plan temporary left outer body
-      ++ arms_locals frame stack_limit context plan temporary left outer rest
-
-unfoldable pub has_local : ℕ → List ℕ → Bool
-has_local _ [] = false
-has_local i (j ∷ rest) = eqb i j || has_local i rest
-
--- The homes among `found` whose locals are `used`, numbered again from `index` on.
-unfoldable pub keep_used : List ℕ → (index : ℕ) → List Promoted → List Promoted
-keep_used _ _ [] = []
-keep_used used index (p ∷ rest) =
-    cond (has_local p.index used)
-      (record p { index = index } ∷ keep_used used (suc index) rest)
-      (keep_used used index rest)
-
--- Whether a statement in some loop is not direct and not on its way to a trap (`inside` says whether
--- the body is in a loop).
-unfoldable mutual
-  pub loops_costly : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (inside : Bool) → Body → Bool
-  loops_costly _ _ _ _ _ _ skip = false
-  loops_costly frame stack_limit context plan temporary inside (then_body first rest) =
-      loops_statement frame stack_limit context plan temporary inside first rest
-      || loops_costly frame stack_limit context plan temporary inside rest
-
-  pub loops_statement : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (inside : Bool)
-      → Statement → (rest : Body) → Bool
-  loops_statement frame stack_limit context plan temporary inside (with_storage _ _ body) _ =
-      loops_costly frame stack_limit context plan temporary inside body
-  loops_statement frame stack_limit context plan temporary inside (Statement.cond _ on_true on_false) _ =
-      loops_costly frame stack_limit context plan temporary inside on_true
-      || loops_costly frame stack_limit context plan temporary inside on_false
-  loops_statement frame stack_limit context plan temporary inside (switch _ arms) _ =
-      loops_arms frame stack_limit context plan temporary inside arms
-  loops_statement frame stack_limit context plan temporary inside (block body) _ =
-      loops_costly frame stack_limit context plan temporary inside body
-  loops_statement frame stack_limit context plan temporary _ (loop body) _ =
-      loops_costly frame stack_limit context plan temporary true body
-  loops_statement _ _ _ _ _ _ (assign _ (intrinsic (system_call _) _)) _ = false
-  loops_statement frame stack_limit context plan temporary inside statement rest =
-      inside && not (is_cold rest) && not (is_direct frame stack_limit context plan temporary statement)
-
-  pub loops_arms : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (inside : Bool) → Arms → Bool
-  loops_arms frame stack_limit context plan temporary inside (otherwise body) =
-      loops_costly frame stack_limit context plan temporary inside body
-  loops_arms frame stack_limit context plan temporary inside (arm _ body rest) =
-      loops_costly frame stack_limit context plan temporary inside body
-      || loops_arms frame stack_limit context plan temporary inside rest
-
--- The locals that the direct statements in every loop use (`inside` as in `loops_costly`).
-unfoldable mutual
-  pub inner_locals : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (inside : Bool) → Body
-      → List ℕ
-  inner_locals _ _ _ _ _ _ skip = []
-  inner_locals frame stack_limit context plan temporary inside (then_body first rest) =
-      inner_statement frame stack_limit context plan temporary inside first
-      ++ inner_locals frame stack_limit context plan temporary inside rest
-
-  pub inner_statement : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (inside : Bool)
-      → Statement → List ℕ
-  inner_statement frame stack_limit context plan temporary inside (with_storage _ _ body) =
-      inner_locals frame stack_limit context plan temporary inside body
-  inner_statement frame stack_limit context plan temporary inside (Statement.cond _ on_true on_false) =
-      inner_locals frame stack_limit context plan temporary inside on_true
-      ++ inner_locals frame stack_limit context plan temporary inside on_false
-  inner_statement frame stack_limit context plan temporary inside (switch _ arms) =
-      inner_arms frame stack_limit context plan temporary inside arms
-  inner_statement frame stack_limit context plan temporary inside (block body) =
-      inner_locals frame stack_limit context plan temporary inside body
-  inner_statement frame stack_limit context plan temporary _ (loop body) =
-      inner_locals frame stack_limit context plan temporary true body
-  inner_statement frame stack_limit context plan temporary inside statement =
-      cond inside
-        (elim (direct_code frame stack_limit context plan temporary statement) [
-          | some code ↦ code_locals code
-          | none ↦ []
-        ])
-        []
-
-  pub inner_arms : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → (inside : Bool) → Arms
-      → List ℕ
-  inner_arms frame stack_limit context plan temporary inside (otherwise body) =
-      inner_locals frame stack_limit context plan temporary inside body
-  inner_arms frame stack_limit context plan temporary inside (arm _ body rest) =
-      inner_locals frame stack_limit context plan temporary inside body
-      ++ inner_arms frame stack_limit context plan temporary inside rest
-
-unfoldable pub count_of : ℕ → List ℕ → ℕ
-count_of _ [] = 0
-count_of i (j ∷ rest) = cond (eqb i j) (suc (count_of i rest)) (count_of i rest)
-
--- The locals of the homes among `found` that `used` has at least three times.
-unfoldable pub often : List ℕ → List Promoted → List ℕ
-often _ [] = []
-often used (p ∷ rest) = cond (leb 3 (count_of p.index used)) (p.index ∷ often used rest) (often used rest)
-
--- Each statement that is not direct costs a store and a load of every promoted home (a direct call
--- with words keeps them in their locals, `kept_call`, so it counts as direct). The deepest loops
--- decide: the homes stay in the frame if a statement there is not direct, unless it is on its way to
--- a trap or is a system call. Shallower loops run their statements once for many runs of a deeper
--- one, so they may go around, calls with more than four words among them. A body without loops,
--- such as a recursive function's, is its own deepest part.
--- In a body with loops, the homes kept in locals are those that the direct statements of the deepest
--- loops use, and, when no statement in any loop goes around, those of every loop (as a sort's outer
--- loop, around its scans). Homes of the code outside loops are left out: a home costs a store when a
--- result that is not a word goes back, which straight-line code beside a loop (such as an
--- allocator's fast path) does not win back. In a body without loops, the homes that
--- its code uses at least three times, for the same reason. (A choice of the compiler: the code is
--- proved whichever it makes.)
--- (`every`: whether to look at every loop, or only at the deepest.)
-abbrev pub kept_among : Frame → (stack_limit : ℕ) → Context → Plan → (base deepest : ℕ) → Body → (every : Bool)
-    → List Promoted → List Promoted
-kept_among frame stack_limit context plan base deepest body every found =
-    let with_found = record frame { promoted = found } in
-    let temporary = base + length found in
-    cond (costly_body with_found stack_limit context plan temporary deepest body) []
-      (keep_used
-        (cond (eqb deepest 0)
-          (often (loop_locals with_found stack_limit context plan temporary 0 true body) found)
-          (loop_locals with_found stack_limit context plan temporary deepest false body
-            ++ cond (not every || loops_costly with_found stack_limit context plan temporary false body) []
-              (inner_locals with_found stack_limit context plan temporary false body)))
-        base found)
-
--- The homes that the direct statements of the deepest loops use most often (`hottest`).
-unfoldable pub uses_of : ℕ → List ℕ → ℕ
-uses_of _ [] = 0
-uses_of i (j ∷ rest) = cond (eqb i j) (suc (uses_of i rest)) (uses_of i rest)
-
--- The home used most often, of those not `taken` and used at all (the first, of equals).
-unfoldable pub most_used : List ℕ → (taken : List ℕ) → List Promoted → Option Promoted
-most_used _ _ [] = none
-most_used used taken (p ∷ rest) = elim (most_used used taken rest) [
-  | none ↦ cond (has_local p.index taken || eqb (uses_of p.index used) 0) none (some p)
-  | some q ↦ cond (has_local p.index taken || ltb (uses_of p.index used) (uses_of q.index used)) (some q) (some p)
-]
-
-unfoldable pub hottest : List ℕ → (taken : List ℕ) → List Promoted → (left : ℕ) → List ℕ
-hottest _ taken _ zero = taken
-hottest used taken found (suc left) = elim (most_used used taken found) [
-  | none ↦ taken
-  | some p ↦ hottest used (p.index ∷ taken) found left
-]
-
--- The first list, unless it is empty.
-abbrev pub or_else : List Promoted → List Promoted → List Promoted
-or_else [] other = other
-or_else (p ∷ rest) _ = p ∷ rest
-
--- The homes that the choice above keeps, if they are few: of every loop, or else of the deepest loops. Each
--- statement that still goes `around` stores and loads all of them, so they are live throughout the function,
--- and many of them crowd the registers of its loops: then, in a body with loops in loops, the choice among
--- the eight that the deepest loops use most.
-abbrev pub chosen_among : Frame → (stack_limit : ℕ) → Context → Plan → (count locals : ℕ) → Body → (split : Bool)
-    → List Promoted
-chosen_among frame stack_limit context plan count locals body split =
-    let base = first_temporary count in
-    let found = candidates split plan.home base 0 locals [] in
-    let deepest = depth_body body in
-    let few : ℕ = 32 in
-    let all = kept_among frame stack_limit context plan base deepest body true found in
-    cond (leb (length all) few) all (
-      let deep = kept_among frame stack_limit context plan base deepest body false found in
-      cond (leb (length deep) few) deep
-        (or_else
-          (kept_among frame stack_limit context plan base deepest body true
-            (keep_used (hottest (loop_locals (record frame { promoted = found }) stack_limit context plan
-              (base + length found) deepest false body) [] found 8) base found))
-          deep))
-
--- The homes that a function's body keeps in locals, from its first own local on (its temporaries
--- come after them), if they are apart and in the frame; else none.
-abbrev pub promoted_for : Plan → (count : ℕ) → List Promoted → List Promoted
-promoted_for plan count found =
-    let base = first_temporary count in
-    cond (valid found && inside_homes plan.homes_end found && indexed_below (base + length found) found) found []
-
--- Whether the whole body has code with these promoted homes, and there are some.
-abbrev pub has_code_with : Frame → (stack_limit : ℕ) → Context → Plan → (count : ℕ) → Concrete → Body
-    → List Promoted → Bool
-has_code_with _ _ _ _ _ _ _ [] = false
-has_code_with frame stack_limit context plan count result body (p ∷ rest) =
-    elim (run_body (record frame { promoted = p ∷ rest }) stack_limit context plan
-        (first_temporary count + length (p ∷ rest)) result body plan.homes_end 0 []) [
-      | some _ ↦ true
-      | none ↦ false
-    ]
-
--- Pairs split in two only if the whole body has code with them; else whole homes only.
-abbrev pub chosen_homes : Frame → (stack_limit : ℕ) → Context → Plan → (count locals : ℕ) → Concrete → Body
-    → List Promoted
-chosen_homes frame stack_limit context plan count locals result body =
-    let split = chosen_among frame stack_limit context plan count locals body true in
-    cond (has_code_with frame stack_limit context plan count result body (promoted_for plan count split)) split
-      (chosen_among frame stack_limit context plan count locals body false)
-
--- ---- The function
-
--- The place in the frame of the result's address, as a promoted home: its local is a parameter.
-abbrev pub result_home : Promoted
-result_home = record { depth = result_depth; index = result_local; width = Bits64; float = false }
-
--- The places of the `count` words from `index` on, as promoted homes: their locals are parameters.
-unfoldable pub entry_words : (index count : ℕ) → List Promoted
-entry_words _ zero = []
-entry_words index (suc count) =
-    record { depth = spare_depth index; index = argument_local index; width = Bits64; float = false }
-      ∷ entry_words (suc index) count
-
--- With the result's address's place, if it is `kept` in its local.
-abbrev pub with_address : (kept : Bool) → List Promoted → List Promoted
-with_address kept homes = cond kept (result_home ∷ homes) homes
-
--- Whether the homes' locals are those from `index` on, in order.
-unfoldable pub numbered_from : (index : ℕ) → List Promoted → Bool
-numbered_from _ [] = true
-numbered_from index (p ∷ rest) = eqb p.index index && numbered_from (suc index) rest
-
--- The function, with `own` the body's homes in locals of the function's own, if it has code so. In the
--- prologue the words' places are homes too; the body, which never reads them, is without. A result (of
--- `bytes` bytes) that the two words don't hold needs its address: it is a home as well, in its parameter,
--- if it is `kept`; else the prologue stores it.
-unfoldable pub compiled_with : Frame → (stack_limit : ℕ) → Context → Plan → (count : ℕ) → (result : Concrete) (bytes : ℕ)
-    → Body → (own : List Promoted) → (kept : Bool) → Option W.Function
-compiled_with frame stack_limit context plan count result bytes body own kept =
-    let homes = with_address kept (entry_words 0 (in_arguments count) ++ own) in
-    let temporary = first_temporary count + length own in
-    cond (valid homes && inside_homes plan.homes_end own && numbered_from (first_temporary count) own)
-      (bind (prologue (record frame { promoted = homes }) stack_limit context plan temporary
-          (not (fits_two_words bytes) && not kept) count) λ enter.
-        bind (run_body (record frame { promoted = with_address kept own }) stack_limit context plan temporary result body
-          plan.homes_end 0 []) λ code.
-        some (record {
-          type = function_type count;
-          locals = promoted_types own ++ words temporaries;
-          body = enter then (code then one W.unreachable)
-        }))
-      none
-
--- Whether the result's address stays in its local: when it is needed, and no statement of the body
--- puts the homes back in the frame around it (`around`), as it would this one too.
-unfoldable pub keeps_address : Frame → (stack_limit : ℕ) → Context → Plan → (count bytes : ℕ) → Body
-    → (own : List Promoted) → Bool
-keeps_address frame stack_limit context plan count bytes body own =
-    not (fits_two_words bytes)
-    && not (loops_costly (record frame { promoted = result_home ∷ own }) stack_limit context plan
-      (first_temporary count + length own) true body)
-
--- ---- Every home in a local
 
 -- How a function's code uses its frame: a part read or written whole, with one width; or bytes reached by
 -- address, or by code that needs them in memory.
@@ -1536,22 +1018,47 @@ apart_from _ _ [] = true
 apart_from depth size ((d, n) ∷ rest) =
     (leb (depth + n) d || leb (d + size) depth) && apart_from depth size rest
 
--- The parts that overlap one before them (`last` is its depth), as bytes to leave in memory, so that neither
--- is kept: bytes used both whole and in pieces, such as an `Option<u32>`'s.
-unfoldable pub overlaps : (last : ℕ) → List (ℕ × Width) → List (ℕ × ℕ) → List (ℕ × ℕ)
+-- A part that a wider one contains goes to that one's local (`Words.in_part`). The parts that no other
+-- contains, from the shallowest, and whether each contains a part used by itself.
+abbrev pub Widest : Type 0
+Widest = List (ℕ × Width × Bool)
+
+abbrev pub is_inside_next : (depth : ℕ) → Width → Widest → Bool
+is_inside_next _ _ [] = false
+is_inside_next depth w ((d, wide, _) ∷ _) = leb (d + byte_count w) (depth + byte_count wide)
+
+abbrev pub next_contains : Widest → Widest
+next_contains [] = []
+next_contains ((d, wide, _) ∷ rest) = (d, wide, true) ∷ rest
+
+unfoldable pub widest : List (ℕ × Width) → Widest
+widest [] = []
+widest ((depth, w) ∷ deeper) =
+    let kept = widest deeper in
+    cond (is_inside_next depth w kept) (next_contains kept) ((depth, w, false) ∷ kept)
+
+-- The parts that overlap one before them (`last` is its depth) but don't contain it, as bytes to leave in
+-- memory, so that neither is kept.
+unfoldable pub overlaps : (last : ℕ) → Widest → List (ℕ × ℕ) → List (ℕ × ℕ)
 overlaps _ [] acc = acc
-overlaps last ((depth, w) ∷ rest) acc =
+overlaps last ((depth, w, _) ∷ rest) acc =
     overlaps depth rest (cond (leb (last + byte_count w) depth) acc ((depth, byte_count w) ∷ acc))
 
+unfoldable pub is_among : ℕ → List ℕ → Bool
+is_among _ [] = false
+is_among n (m ∷ rest) = eqb n m || is_among n rest
+
 -- The parts to keep in locals, from the shallowest: each if it is in the frame's homes and none of the ranges has
--- a byte of it. `index` is the next local.
-unfoldable pub kept_parts : (homes_end : ℕ) (floats : List ℕ) → List (ℕ × ℕ) → (index : ℕ) → List (ℕ × Width)
-    → List Promoted
+-- a byte of it. `index` is the next local. It is an `f64` if a home of that type is there and nothing uses a part
+-- of it by itself.
+unfoldable pub kept_parts : (homes_end : ℕ) (floats : List ℕ) → List (ℕ × ℕ) → (index : ℕ) → Widest → List Promoted
 kept_parts _ _ _ _ [] = []
-kept_parts homes_end floats ranges index ((depth, w) ∷ rest) =
+kept_parts homes_end floats ranges index ((depth, w, contains) ∷ rest) =
     cond (leb (64 + byte_count w) depth && leb depth homes_end && apart_from depth (byte_count w) ranges)
-      (record { depth = depth; index = index; width = w; float = eqb (byte_count w) 8 && has_local depth floats }
-        ∷ kept_parts homes_end floats ranges (suc index) rest)
+      (record {
+          depth = depth; index = index; width = w;
+          float = eqb (byte_count w) 8 && is_among depth floats && not contains;
+        } ∷ kept_parts homes_end floats ranges (suc index) rest)
       (kept_parts homes_end floats ranges index rest)
 
 -- The depths of the `f64` homes.
@@ -1563,52 +1070,70 @@ float_depths home local (suc remaining) = elim (home local) [
       (float_depths home (suc local) remaining)
 ]
 
--- Whether every statement of a body has code with the promoted homes in their locals.
-unfoldable mutual
-  pub all_direct : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → Body → Bool
-  all_direct _ _ _ _ _ skip = true
-  all_direct frame stack_limit context plan temporary (then_body first rest) =
-      statement_direct frame stack_limit context plan temporary first
-      && all_direct frame stack_limit context plan temporary rest
-
-  pub statement_direct : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → Statement → Bool
-  statement_direct frame stack_limit context plan temporary (with_storage _ _ body) =
-      all_direct frame stack_limit context plan temporary body
-  statement_direct frame stack_limit context plan temporary (Statement.cond _ on_true on_false) =
-      all_direct frame stack_limit context plan temporary on_true
-      && all_direct frame stack_limit context plan temporary on_false
-  statement_direct frame stack_limit context plan temporary (switch _ arms) =
-      arms_direct frame stack_limit context plan temporary arms
-  statement_direct frame stack_limit context plan temporary (block body) =
-      all_direct frame stack_limit context plan temporary body
-  statement_direct frame stack_limit context plan temporary (loop body) =
-      all_direct frame stack_limit context plan temporary body
-  statement_direct frame stack_limit context plan temporary statement =
-      is_direct frame stack_limit context plan temporary statement
-
-  pub arms_direct : Frame → (stack_limit : ℕ) → Context → Plan → (temporary : ℕ) → Arms → Bool
-  arms_direct frame stack_limit context plan temporary (otherwise body) =
-      all_direct frame stack_limit context plan temporary body
-  arms_direct frame stack_limit context plan temporary (arm _ body rest) =
-      all_direct frame stack_limit context plan temporary body
-      && arms_direct frame stack_limit context plan temporary rest
-
--- Every part of a home that is only ever used whole, if the whole body has code with them in their locals: then
--- no home is loaded or stored but where the program does it. Else, as long as some statement goes `around`, the
--- choice above. (Both are choices of the compiler: the code is proved whichever it makes.)
-abbrev pub best_homes : Frame → (stack_limit : ℕ) → Context → Plan → (count locals : ℕ) → Concrete → (bytes : ℕ) → Body
-    → List Promoted
-best_homes frame stack_limit context plan count locals result bytes body =
+-- Every part of a home that is only ever used whole: so no home is loaded or stored but where the program does it.
+-- (A choice of the compiler: the code is proved whichever it makes.)
+abbrev pub chosen_homes : Frame → (stack_limit : ℕ) → Context → Plan → (count locals bytes : ℕ) → Body → List Promoted
+chosen_homes frame stack_limit context plan count locals bytes body =
     let uses = body_uses frame stack_limit context plan bytes body
       (parameter_uses frame stack_limit context plan bytes count []) in
-    let parts = in_order (parts_of uses leaf) [] in
-    let all = kept_parts plan.homes_end (float_depths plan.home 0 locals) (overlaps 0 parts (ranges_of uses []))
-      (first_temporary count) parts in
-    cond (all_direct (record frame { promoted = with_address (not (fits_two_words bytes)) all }) stack_limit context plan
-        (first_temporary count + length all) body)
-      all (chosen_homes frame stack_limit context plan count locals result body)
+    let parts = widest (in_order (parts_of uses leaf) []) in
+    kept_parts plan.homes_end (float_depths plan.home 0 locals) (overlaps 0 parts (ranges_of uses []))
+      (first_temporary count) parts
 
--- With the homes that the choice above keeps in locals, if the function has code with them; else with none.
+-- ---- The function
+
+-- The place in the frame of the result's address, as a promoted home: its local is a parameter.
+abbrev pub result_home : Promoted
+result_home = record { depth = result_depth; index = result_local; width = Bits64; float = false }
+
+-- The places of the `count` words from `index` on, as promoted homes: their locals are parameters.
+unfoldable pub entry_words : (index count : ℕ) → List Promoted
+entry_words _ zero = []
+entry_words index (suc count) =
+    record { depth = spare_depth index; index = argument_local index; width = Bits64; float = false }
+      ∷ entry_words (suc index) count
+
+-- With the result's address's place, if it is `kept` in its local.
+abbrev pub with_address : (kept : Bool) → List Promoted → List Promoted
+with_address kept homes = cond kept (result_home ∷ homes) homes
+
+-- Whether the homes' locals are those from `index` on, in order.
+unfoldable pub numbered_from : (index : ℕ) → List Promoted → Bool
+numbered_from _ [] = true
+numbered_from index (p ∷ rest) = eqb p.index index && numbered_from (suc index) rest
+
+-- The function, with `own` the body's homes in locals of the function's own, if it has code so. In the
+-- prologue the words' places are homes too; the body, which never reads them, is without. A result (of
+-- `bytes` bytes) that the two words don't hold needs its address: it is a home as well, in its parameter,
+-- if it is `kept`; else the prologue stores it.
+unfoldable pub compiled_with : Frame → (stack_limit : ℕ) → Context → Plan → (count : ℕ) → (result : Concrete) (bytes : ℕ)
+    → Body → (own : List Promoted) → (kept : Bool) → Option W.Function
+compiled_with frame stack_limit context plan count result bytes body own kept =
+    let homes = with_address kept (entry_words 0 (in_arguments count) ++ own) in
+    let temporary = first_temporary count + length own in
+    cond (valid homes && inside_homes plan.homes_end own && numbered_from (first_temporary count) own)
+      (bind (prologue (record frame { promoted = homes }) stack_limit context plan temporary
+          (not (fits_two_words bytes) && not kept) count) λ enter.
+        bind (run_body (record frame { promoted = with_address kept own }) stack_limit context plan temporary result body
+          plan.homes_end 0 []) λ code.
+        some (record {
+          type = function_type count;
+          locals = promoted_types own ++ words temporaries;
+          body = enter then (code then one W.unreachable)
+        }))
+      none
+
+-- With these homes in locals, and the result's address if it is needed, if every statement has code with them;
+-- else with none. (Proved for any homes.)
+unfoldable pub compiled_or_plain : Frame → (stack_limit : ℕ) → Context → Plan → (count : ℕ) → (result : Concrete)
+    (bytes : ℕ) → Body → (own : List Promoted) → Option W.Function
+compiled_or_plain frame stack_limit context plan count result bytes body own =
+    elim (compiled_with frame stack_limit context plan count result bytes body own (not (fits_two_words bytes))) [
+      | some it ↦ some it
+      | none ↦ compiled_with frame stack_limit context plan count result bytes body [] false
+    ]
+
+-- With the homes that the choice above keeps in locals.
 unfoldable pub compiled_in : Frame → (stack_limit : ℕ) → Declarations → Context → Function → Option W.Function
 compiled_in frame stack_limit declarations context f = do
     _ ← only_if (all is_some context.environment) tt
@@ -1616,13 +1141,8 @@ compiled_in frame stack_limit declarations context f = do
     bytes ← size declarations result
     plan ← plan_for context f
     let count = length f.parameters
-    let own = promoted_for plan count
-      (best_homes frame stack_limit context plan count (length (local_types f)) result bytes f.body)
-    elim (compiled_with frame stack_limit context plan count result bytes f.body own
-        (keeps_address frame stack_limit context plan count bytes f.body own)) [
-      | some it ↦ some it
-      | none ↦ compiled_with frame stack_limit context plan count result bytes f.body [] false
-    ]
+    compiled_or_plain frame stack_limit context plan count result bytes f.body
+      (chosen_homes frame stack_limit context plan count (length (local_types f)) bytes f.body)
 
 unfoldable pub function_code :
     Frame → (stack_limit : ℕ) → Declarations → (functions : FunctionId → Option Function) → Callee

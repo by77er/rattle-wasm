@@ -70,14 +70,6 @@ halves_framed plan (copy local) words found =
       (part_framed home.depth (min home.size 8), part_framed (home.depth - 8) (home.size - 8))
 halves_framed _ (constant _ _) words found = rw (← some-injective _ _ found) (refl, refl)
 
-pub argument_framed : (context : Context) (plan : Plan) (a : Operand) (word : Word)
-    → argument_word context plan a ≡ some word → framed word ≡ true
-unfolding argument_word
-argument_framed context plan a word found =
-    let (_, _, r) = bind_found (as_word context plan a) _ found in
-    let (words, are_words, same) = bind_found (halves_of plan a) (λ halves. some halves.0) r in
-    rw (← some-injective _ _ same) (halves_framed plan a words are_words).0
-
 -- A part of at most 8 bytes is read whole.
 pub part_covers : (n : ℕ) → n ≤ 8 → n ≤ byte_count (part_width n)
 part_covers n small = by_width (width_for n) refl

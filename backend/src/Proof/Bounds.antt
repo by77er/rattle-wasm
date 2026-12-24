@@ -1,0 +1,194 @@
+-- What the code knows of a word before it runs is so: its value is never more than `Words.most_of`, a choice that
+-- `Words.is_niche` finds is one between 0 and 1, and `Words.power_from` finds a power of two.
+
+from Prim.Native.Nat use bit_or, bit_xor, max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt
+from Rattle.assembler.specs.Machine use bit, bit_count, byte_count, load as read
+from RattleFunction.Proofs.Blocks use by_test
+from RattleLemmas.Proofs.Bits.Counting use count_leading_zeros-le, count_trailing_zeros-le
+from RattleLemmas.Proofs.Numbers use div-le-div
+from RattleMini.Words use
+    Word, above, add, and, below, binary, choose, divide, is_below, is_equal, is_less, leading_zeros, load, multiply,
+    number, or, remainder, shift_right, subtract, trailing_zeros, unary, xor, zero_extend
+from RattleMiniProof.Machine.Meaning use CanCompute, Frame, Rights, value
+from RattleMiniProof.Machine.Scene use Fits
+from RattleMiniProof.Machine.Words use value_is_word
+from WasmBackend.Words use fits_in, is_niche, mask, most_of, power_from, same_width, same_word, whole_bits
+from native.Bits use bit_and-le_left, bit_and-le_right, bit_or-lt-two-pow, bit_xor-lt-two-pow
+from native.Bool use eqb, eqb-eq-true_iff, leb, ltb
+from native.Nat use div-le_self, le-max_left, le-max_right, le-min, mod-le, mod-lt, mul-le-mul
+from std.Bool use Bool, cond, false, not, true
+from std.Option use some, some-injective
+from std.Path use ap, ap₂, refl, subst, ◌≡◌
+
+-- The most that a word of this width can be, as a power of two.
+pub mask_is : (w : Width) → mask w + 1 ≡ 2 ^ bit_count w
+mask_is Bits8 = refl
+mask_is Bits16 = refl
+mask_is Bits32 = refl
+mask_is Bits64 = refl
+
+read_most : (w : Width) (a : ℕ) (bytes : ℕ → ℕ) → read (byte_count w) a bytes ≤ mask w
+read_most Bits8 a bytes = omega only (load-lt 1 a bytes)
+read_most Bits16 a bytes = omega only (load-lt 2 a bytes)
+read_most Bits32 a bytes = omega only (load-lt 4 a bytes)
+read_most Bits64 a bytes = omega only (load-lt 8 a bytes)
+
+-- A number that is read with a width fits in it.
+pub read_fits : (w : Width) (a : ℕ) (bytes : ℕ → ℕ) → read (byte_count w) a bytes < 2 ^ bit_count w
+read_fits w a bytes = omega only (read_most w a bytes, mask_is w)
+
+low_most : (w : Width) (v : ℕ) → v % 2 ^ bit_count w ≤ mask w
+low_most Bits8 v = let r : v % 2 ^ 8 < 2 ^ 8 = mod-lt v (omega only) in omega only r
+low_most Bits16 v = let r : v % 2 ^ 16 < 2 ^ 16 = mod-lt v (omega only) in omega only r
+low_most Bits32 v = let r : v % 2 ^ 32 < 2 ^ 32 = mod-lt v (omega only) in omega only r
+low_most Bits64 v = let r : v % 2 ^ 64 < 2 ^ 64 = mod-lt v (omega only) in omega only r
+
+test_most : (b : Bool) → bit b ≤ 1
+test_most true = omega only
+test_most false = omega only
+
+-- What keeps two numbers below a power of two that both are below keeps them below the bits that
+-- `whole_bits` counts.
+together : (f : ℕ → ℕ → ℕ) → ((k a b : ℕ) → a < 2 ^ k → b < 2 ^ k → f a b < 2 ^ k)
+    → (a b m n : ℕ) → a ≤ m → b ≤ n → a < 2 ^ 64 → b < 2 ^ 64 → f a b ≤ whole_bits (max m n)
+together f keeps a b m n a_most b_most a_word b_word =
+    let left : a ≤ max m n = omega only (a_most, le-max_left m n) in
+    let right : b ≤ max m n = omega only (b_most, le-max_right m n) in
+    let at : (k : ℕ) → max m n < 2 ^ k → f a b < 2 ^ k =
+      λ k below. keeps k a b (omega only (left, below)) (omega only (right, below)) in
+    by_test (leb (max m n) 1)
+      (λ one. let below : max m n < 2 ^ 1 = grind_qf only one in rw one (omega only (at 1 below)))
+      λ no1. by_test (leb (max m n) (mask Bits8))
+        (λ byte. let below : max m n < 2 ^ 8 = grind_qf only byte in rw (no1, byte) (omega only (at 8 below)))
+        λ no8. by_test (leb (max m n) (mask Bits16))
+          (λ two. let below : max m n < 2 ^ 16 = grind_qf only two in rw (no1, no8, two) (omega only (at 16 below)))
+          λ no16. by_test (leb (max m n) (mask Bits32))
+            (λ four.
+              let below : max m n < 2 ^ 32 = grind_qf only four in rw (no1, no8, no16, four) (omega only (at 32 below)))
+            λ no32. rw (no1, no8, no16, no32) (omega only (keeps 64 a b a_word b_word))
+
+-- ---- Words written the same way
+
+pub same_width_is : (a b : Width) → same_width a b ≡ true → a ≡ b
+same_width_is Bits8 Bits8 _ = refl
+same_width_is Bits16 Bits16 _ = refl
+same_width_is Bits32 Bits32 _ = refl
+same_width_is Bits64 Bits64 _ = refl
+same_width_is Bits8 Bits16 never = absurd (cc only never)
+same_width_is Bits8 Bits32 never = absurd (cc only never)
+same_width_is Bits8 Bits64 never = absurd (cc only never)
+same_width_is Bits16 Bits8 never = absurd (cc only never)
+same_width_is Bits16 Bits32 never = absurd (cc only never)
+same_width_is Bits16 Bits64 never = absurd (cc only never)
+same_width_is Bits32 Bits8 never = absurd (cc only never)
+same_width_is Bits32 Bits16 never = absurd (cc only never)
+same_width_is Bits32 Bits64 never = absurd (cc only never)
+same_width_is Bits64 Bits8 never = absurd (cc only never)
+same_width_is Bits64 Bits16 never = absurd (cc only never)
+same_width_is Bits64 Bits32 never = absurd (cc only never)
+
+same_words : (a b : Word) → same_word a b ≡ true → a ≡ b
+unfolding same_word
+same_words (number m) (number n) same = ap number ((eqb-eq-true_iff m n).0 same)
+same_words (below m) (below n) same = ap below ((eqb-eq-true_iff m n).0 same)
+same_words (above m) (above n) same = ap above ((eqb-eq-true_iff m n).0 same)
+same_words (load v a) (load w b) same =
+    ap₂ load (same_width_is v w (grind_qf only same)) (same_words a b (grind_qf only same))
+same_words (binary add a b) (binary add c d) same =
+    ap₂ (binary add) (same_words a c (grind_qf only same)) (same_words b d (grind_qf only same))
+same_words (binary subtract a b) (binary subtract c d) same =
+    ap₂ (binary subtract) (same_words a c (grind_qf only same)) (same_words b d (grind_qf only same))
+same_words _ _ never = absurd (cc only never)
+
+-- A niche: the test is whether the word is below 1, and the other choice is 1.
+pub niche_is : (test a b : Word) → is_niche test a b ≡ true
+    → (test ≡ binary is_below a (number 1)) × (b ≡ number 1)
+niche_is (binary is_below c (number (suc zero))) a (number (suc zero)) same =
+    (ap (λ w. binary is_below w (number 1)) (same_words c a same), refl)
+niche_is _ _ _ never = absurd (cc only never)
+
+pub niche_value : (n : ℕ) → cond (not (eqb n 0)) 1 0 ≡ cond (eqb (bit (ltb n 1)) 0) 1 n
+niche_value n =
+    by_test (eqb n 0)
+      (λ zero. let is_zero : n ≡ 0 = grind_qf only zero in rw is_zero refl)
+      λ other. let not_less : ltb n 1 ≡ false = grind_qf only other in rw (other, not_less) refl
+
+-- ---- Powers of two
+
+pub power_is : (fuel k n e : ℕ) → power_from fuel k n ≡ some e → (n ≡ 2 ^ e) × (e < k + fuel)
+unfolding power_from
+power_is zero _ _ _ never = absurd (cc only never)
+power_is (suc fuel) k n e found =
+    by_test (eqb n (2 ^ k))
+      (λ yes.
+        let same : k ≡ e = some-injective _ _ (rw yes at found) in
+        let is_power : n ≡ 2 ^ k = (eqb-eq-true_iff n (2 ^ k)).0 yes in
+        (subst (λ x. n ≡ 2 ^ x) same is_power, omega only same))
+      λ no.
+        let (is_power, less) = power_is fuel (suc k) n e (rw no at found) in
+        (is_power, omega only less)
+
+-- ---- The most that a word can be
+
+mod _ {frame : Frame} {rights : Rights} {bytes : ℕ → ℕ} (fits : Fits frame) where
+  is_word : (a : Word) → CanCompute frame rights bytes a → value frame bytes a < 2 ^ 64
+  is_word a can = value_is_word {rights = rights} {bytes = bytes} fits a can
+
+  pub value_most : (a : Word) → CanCompute frame rights bytes a → value frame bytes a ≤ most_of a
+  unfolding value CanCompute most_of
+  value_most (number n) _ = omega only
+  value_most (load w a) _ = read_most w (value frame bytes a) bytes
+  value_most (unary (zero_extend w) a) can =
+      le-min (omega only (mod-le (value frame bytes a) (2 ^ bit_count w), value_most a can))
+        (low_most w (value frame bytes a))
+  value_most (unary leading_zeros a) _ = count_leading_zeros-le 64 (value frame bytes a)
+  value_most (unary trailing_zeros a) _ = count_trailing_zeros-le 64 (value frame bytes a)
+  value_most (binary add a b) can =
+      let whole = mod-le (value frame bytes a + value frame bytes b) (2 ^ 64) in
+      le-min (omega only (whole, value_most a can.0, value_most b can.1)) (low_most Bits64 _)
+  value_most (binary multiply a b) can =
+      let whole = mod-le (value frame bytes a * value frame bytes b) (2 ^ 64) in
+      let product = mul-le-mul (value_most a can.0) (value_most b can.1) in
+      le-min (omega only (whole, product)) (low_most Bits64 _)
+  value_most (binary divide a b) can =
+      omega only (div-le_self (value frame bytes a) (value frame bytes b), value_most a can.0)
+  value_most (binary remainder a (number (suc n))) can =
+      let less = mod-lt (value frame bytes a) {m = suc n % 2 ^ 64} can.2 in
+      let small : suc n % 2 ^ 64 ≤ suc n = mod-le (suc n) (2 ^ 64) in
+      le-min (omega only (mod-le (value frame bytes a) (suc n % 2 ^ 64), value_most a can.0)) (omega only (less, small))
+  value_most (binary remainder a b) can =
+      le-min (omega only (mod-le (value frame bytes a) (value frame bytes b), value_most a can.0))
+        (omega only (mod-le (value frame bytes a) (value frame bytes b), is_word a can.0))
+  value_most (binary and a b) can =
+      le-min (omega only (bit_and-le_left (value frame bytes a) (value frame bytes b), value_most a can.0))
+        (omega only (bit_and-le_right (value frame bytes a) (value frame bytes b), value_most b can.1))
+  value_most (binary or a b) can =
+      together bit_or bit_or-lt-two-pow _ _ _ _ (value_most a can.0) (value_most b can.1) (is_word a can.0) (is_word b can.1)
+  value_most (binary xor a b) can =
+      together bit_xor bit_xor-lt-two-pow _ _ _ _ (value_most a can.0) (value_most b can.1) (is_word a can.0) (is_word b can.1)
+  value_most (binary shift_right a (number n)) can =
+      let same : n % 2 ^ 64 % 64 ≡ n % 64 = omega only in
+      rw same (div-le-div (2 ^ (n % 64)) (value_most a can.0))
+  value_most (binary shift_right a b) can =
+      omega only (div-le_self (value frame bytes a) (2 ^ (value frame bytes b % 64)), value_most a can.0)
+  value_most (binary is_equal a b) _ = test_most _
+  value_most (binary is_below a b) _ = test_most _
+  value_most (binary is_less a b) _ = test_most _
+  value_most (choose test a b) can =
+      by_test (eqb (value frame bytes test) 0)
+        (λ zero.
+          let is_zero : value frame bytes test ≡ 0 = grind_qf only zero in
+          rw zero (omega only (value_most b (can.2 is_zero), le-max_right (most_of a) (most_of b))))
+        λ other.
+          let not_zero : ¬ (value frame bytes test ≡ 0) = grind_qf only other in
+          rw other (omega only (value_most a (can.1 not_zero), le-max_left (most_of a) (most_of b)))
+  value_most a can = omega only (is_word a can)
+
+  -- A word that is known to fit is its own low part.
+  pub fitting : (w : Width) (a : Word) → CanCompute frame rights bytes a → fits_in w a ≡ true
+      → value frame bytes a < 2 ^ bit_count w
+  fitting w a can known =
+      let below : most_of a ≤ mask w = grind_qf only known in
+      omega only (value_most a can, below, mask_is w)

@@ -1,7 +1,7 @@
 -- A compiled function's prologue, whole: it stops the program when the frame doesn't fit above the
 -- stack's limit, and otherwise leaves the outermost frame standing, every argument in its home.
 
-from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from RattleDenotation.Context use have_types
 from RattleDenotation.Operations use Invocation
@@ -75,11 +75,6 @@ pub length_types : (promoted : List Promoted) → length (B.promoted_types promo
 unfolding B.promoted_types
 length_types [] = refl
 length_types (_ ∷ rest) = omega only (length_types rest)
-
-pub take_length : {A : Type 0} (n : ℕ) (l : List A) → length (take n l) ≡ min n (length l)
-take_length zero _ = omega only
-take_length (suc n) [] = omega only
-take_length (suc n) (_ ∷ l) = omega only (take_length n l)
 
 -- A word among the first four is the local after the frame pointer and the result's address.
 pub word_local : (a b : W.Value) (words pad : List ℕ) (zeros : List W.Value) (index w : ℕ)

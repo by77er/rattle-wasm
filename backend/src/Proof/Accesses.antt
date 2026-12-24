@@ -22,7 +22,7 @@ use RattleLanguage.MemoryOp as Mir
 from RattleLanguage.Options use any, is_some
 from RattleLanguage.Target use Target
 from RattleLanguage.Value use BlockId, Byte, Pointer
-from RattleMemory.Memory use Block, Memory, access, block_id, load_bytes, store_bytes, write_block
+from RattleMemory.Memory use Block, Memory, access, load_bytes, store_bytes, write_block
 from RattleMemory.Proofs.Memory use IfDone
 from RattleMemory.Result use Result, done, impossible, require, undefined, ◌>>=◌, ◌>>◌
 from RattleMini.Frames use image_depth, result_depth
@@ -43,7 +43,7 @@ from Rattle.assembler.specs.Machine use byte_count
 from WasmBackend.Proof.WordCode use Clear, outside
 from WasmBackend.Words use Promoted, inside_frame
 from native.List use get_elem?, set
-from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none-ne-some, some, some-injective
 from std.List use List, ◌∷◌, []

@@ -5,7 +5,7 @@
 -- `call (first_own + index)`, `index` being the item's place. What the link step puts at that index
 -- (`Linked`) is stated here, to be proved with the link step. Given it, the call runs that function
 -- with the six words on the stack as its parameters. Calls through a pointer, a table or a method
--- stay a stated assumption (`Calling`'s other cases).
+-- are proved in `Indirect` (`Others`).
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
 from RattleDenotation.Context use Context

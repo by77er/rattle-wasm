@@ -116,27 +116,6 @@ mod _ (h : Host) (m : Module) where
           subst (λ code. PassGoes fuel (run h m fuel s vs code) s s₂ vs₂ rest) (sym (then-then a b rest))
             (go rest fuel (first.goes (b then rest) fuel))
 
-  -- Code that may call the host, then code that keeps the history.
-  pub passes_leads : {s s₁ s₂ : State} {vs vs₁ vs₂ : Stack} {a b : Code}
-      → Passes s vs a s₁ vs₁
-      → Leads s₁ vs₁ b s₂ vs₂
-      → Passes s vs (a then b) s₂ vs₂
-  passes_leads {s} {s₁} {s₂} {vs} {vs₁} {vs₂} {a} {b} first second = record { goes = joined }
-    where
-      go : (rest : Code) (fuel : ℕ) {o : Outcome} → PassGoes fuel o s s₁ vs₁ (b then rest)
-          → PassGoes fuel o s s₂ vs₂ rest
-      go rest fuel (inl (t, is, inl same)) = inl (t, is, inl same)
-      go rest fuel (inl (t, is, inr same)) = inl (t, is, inr (same ∙ sym second.keeps))
-      go rest fuel (inr (more, within, is)) = elim (second.goes rest more) [
-        | inl spent ↦ inl (spent.0, is ∙ spent.1, inr spent.2)
-        | inr (more', within', is') ↦ inr (more', omega only (within, within'), is ∙ is')
-      ]
-
-      joined : (rest : Code) (fuel : ℕ) → PassGoes fuel (run h m fuel s vs ((a then b) then rest)) s s₂ vs₂ rest
-      joined rest fuel =
-          subst (λ code. PassGoes fuel (run h m fuel s vs code) s s₂ vs₂ rest) (sym (then-then a b rest))
-            (go rest fuel (first.goes (b then rest) fuel))
-
   -- ---- Instructions with a body
 
   -- What is left to do once an instruction has given its outcome.

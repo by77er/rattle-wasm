@@ -20,11 +20,10 @@ from RattleMini.Objects use Object, as_integer, object, set, size
 use RattleMini.Operands as Operands
 from RattleMini.Operands use write
 from RattleMini.Statements.Calls use
-    Laid, Passed, a_number, address_at, as_word, is_word, lay, word_at
+    Laid, Passed, address_at, as_word, is_word, lay
 from RattleMini.Words use Command, below, ◌⨾◌
 from WasmBackend.Proof.Framed use number_framed, set_framed
 from WasmBackend.Words use framed_command, is_framed
-from RattleMiniProof.Activation.Changes use same_load
 from RattleMiniProof.Invariant use Heap
 from RattleMiniProof.Machine.Meaning use CanCompute, CanRun, after, value as value_of
 from RattleMiniProof.Objects.Typing use is_of_type, size_of_value
@@ -56,15 +55,6 @@ mod _ (this : Activation) where
   abbrev pub SameAbove : (new old : ℕ → ℕ) → Type 0
   SameAbove new old =
       (address : ℕ) → frame_pointer this ≤ address + this.plan.limit → new address ≡ old address
-
-  pub same_word : {new old : ℕ → ℕ} (it : Passed)
-      → IsInside this it
-      → SameAbove new old
-      → word_for this new it ≡ word_for this old it
-  same_word {new} {old} (word_at _) inside same =
-      same_load 8 _ new old λ a low _. same a (omega only (low, inside, (is_ordered this).has_plan))
-  same_word (address_at _) _ _ = refl
-  same_word (a_number _) _ _ = refl
 
 mod _ (this : Activation) (scope : Scope this) (memory : Memory) where
   pub record IsBehind (bytes : ℕ → ℕ) (value : Value) (address : ℕ) : Type 0 where
@@ -102,17 +92,6 @@ mod _ (this : Activation) (scope : Scope this) (memory : Memory) where
     is_ours = it.is_ours;
     holds = holds_moves _ it.holds λ _ _. same _ (omega only it.is_inside);
   }
-
-  pub still_passed : {new old : ℕ → ℕ} (values : List Value) (passed : List Passed)
-      → SameAbove this new old
-      → ArePassed old values passed
-      → ArePassed new values passed
-  still_passed [] [] _ _ = tt
-  still_passed (value ∷ values) (it ∷ rest) same ((inside, stands), others) = ((inside,
-        rw (same_word this it inside same) (still_stands _ value _ same stands)),
-      still_passed values rest same others)
-  still_passed [] (_ ∷ _) _ never = absurd never
-  still_passed (_ ∷ _) [] _ never = absurd never
 
 mod _ (this : Activation) where
   -- `lay`, by how the first operand goes.

@@ -3,6 +3,8 @@
 pub mod Kept
 pub mod Runs
 pub mod Arithmetic
+pub mod Bounds
+pub mod Parts
 pub mod WordCode
 pub mod Commands
 pub mod Promoting
@@ -39,7 +41,6 @@ pub mod Bare
 pub mod Returning
 pub mod Spills
 pub mod PutBack
-pub mod Spilling
 pub mod Returned
 pub mod HostCalls
 pub mod Calls

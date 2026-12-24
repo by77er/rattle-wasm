@@ -15,11 +15,10 @@ from RattleDenotation.Context use Context, concrete, has_type, type_layout
 from RattleDenotation.Expressions use Locals, read, scalar_value
 from RattleFunction.Agreement use Encodes
 from RattleIeee.Float use binary32, binary64
-from RattleLanguage.Layout.Scalars use Layout, scalar_layout
 from RattleLanguage.Operators use constant_value
 from RattleLanguage.Options use bind, only_if, repeat
 from RattleLanguage.Proofs.Options use bind_found, only_if_found
-from RattleLanguage.Syntax use Local, Operand, Ty, constant, copy, i128, non_null, raw_pointer, u128
+from RattleLanguage.Syntax use Local, Operand, Ty, constant, copy, i128, raw_pointer, u128
 from RattleLanguage.Target use x86_64
 from RattleLanguage.Types use Concrete, Declarations, maybe_uninit_of, scalar
 from RattleLanguage.Value use Provenance, Value, any_bytes, no_provenance, uninit
@@ -32,18 +31,15 @@ from RattleMini.Words use load as load_word
 from RattleMiniProof.Control.Passing use same_kind, word_is_small
 from RattleMiniProof.Objects.Claims use IsOf
 from RattleMiniProof.Objects.Typing use address_is_word, is_of_type, size_of_value
-from WasmBackend.Bodies use passed_code, passed_word
+from WasmBackend.Bodies use passed_word
 from WasmBackend.Proof.Frame use
-    Activation, Described, HasValue, IsFrame, Scope, Stands, StandsP, encoding_in, frame_pointer, rights_in, scene_of,
-    the_frame
+    Activation, Described, HasValue, IsFrame, Scope, StandsP, encoding_in, frame_pointer, rights_in, scene_of, the_frame
 from WasmBackend.Proof.Promoting use PushesIn, words_run_in
 from WasmBackend.Words use Promoted, access, framed, home_access
-from WasmBackend.Proof.Commands use Pushes, words_run
 from WasmBackend.Proof.Homes use frame_is_readable, is_ordered
 from WasmBackend.Proof.Runs use Leads
 from WasmBackend.Proof.Statements use from_some
-from WasmBackend.Proof.WordCode use Held, Helps, Small, View, code_frame, code_frame_in, memory_when_empty
-from RattleMiniProof.Invariant use Heap
+from WasmBackend.Proof.WordCode use Held, Helps, Small, View, code_frame_in
 from RattleMiniProof.Machine.Meaning use CanCompute, value
 use RattleMachine.History
 from Wasm.Interpreter use Host
@@ -57,23 +53,6 @@ from native.Bool use eqb
 from std.Bool use true
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
-
-scalar_is_small : (ty : Ty) (layout : Layout)
-    → is_word (scalar ty) ≡ true
-    → scalar_layout x86_64 ty ≡ some layout
-    → layout.size ≤ 8
-scalar_is_small (Ty.int u128) _ never _ = absurd (cc only never)
-scalar_is_small (Ty.int i128) _ never _ = absurd (cc only never)
-scalar_is_small (Ty.int _) _ _ found = rw (← some-injective _ _ found) omega
-scalar_is_small (Ty.float binary32) _ _ found = rw (← some-injective _ _ found) omega
-scalar_is_small (Ty.float binary64) _ _ found = rw (← some-injective _ _ found) omega
-scalar_is_small (Ty.maybe_nan binary32) _ _ found = rw (← some-injective _ _ found) omega
-scalar_is_small (Ty.maybe_nan binary64) _ _ found = rw (← some-injective _ _ found) omega
-scalar_is_small Ty.unit _ _ found = rw (← some-injective _ _ found) omega
-scalar_is_small Ty.bool _ _ found = rw (← some-injective _ _ found) omega
-scalar_is_small raw_pointer _ _ found = rw (← some-injective _ _ found) omega
-scalar_is_small non_null _ _ found = rw (← some-injective _ _ found) omega
-scalar_is_small _ _ _ found = absurd (cc only found)
 
 mod _ (declarations : Declarations) (is_for_x86 : declarations.target ≡ x86_64)
     (Describes : Provenance → Type 0) (memory : Memory) where
@@ -163,21 +142,6 @@ word_of (word_at depth) = load_word Bits64 (below depth)
 word_of (address_at depth) = below depth
 word_of (a_number n) = number n
 
-pub passed_is_word : (frame : Frame) (stack_limit : ℕ) (it : Passed) → frame.promoted ≡ []
-    → word_code frame (word_of it) ≡ some (passed_code frame stack_limit it)
-unfolding word_code
-passed_is_word frame _ (word_at depth) empty = rw (memory_when_empty frame empty (below depth) Bits64) refl
-passed_is_word _ _ (address_at _) _ = refl
-passed_is_word _ _ (a_number _) _ = refl
-
--- With no promoted home, a passed word is as it was.
-pub passed_word_empty : (frame : Frame) (stack_limit : ℕ) (it : Passed) → frame.promoted ≡ []
-    → passed_word frame stack_limit it ≡ some (passed_code frame stack_limit it)
-unfolding WasmBackend.Words.home_access
-passed_word_empty frame _ (word_at depth) empty = rw empty refl
-passed_word_empty frame _ (address_at _) empty = rw empty refl
-passed_word_empty _ _ (a_number _) _ = refl
-
 mod _ (this : Activation) where
   pub context_is_for_x86 : this.context.declarations.target ≡ x86_64
   context_is_for_x86 = rw this.same_declarations this.is_for_x86
@@ -245,40 +209,6 @@ mod _ (this : Activation) where
         constant_holds this.context (Described this) memory ty bits own value context_is_for_x86
           is_own is is_read in
       rw (← same) (tt, holds, same_kind this.context.declarations value _ is_typed ∙ is)
-
-mod _ (h : Host) (m : Module) (this : Activation) (helps : Helps h m) where
-  -- The code for a passed word pushes it.
-  pub pushes_passed : {scope : Scope this} {touched : List History.Access} {t : ℕ} {memory : Memory}
-      {locals : Locals} {s : State}
-      (st : Stands this scope touched t memory locals s) (stack_limit : ℕ) (it : Passed)
-      → IsInside this it
-      → (vs : Stack)
-      → Leads h m s vs (passed_code (code_frame (the_frame this)) stack_limit it) s
-          (i64_of (word_for this st.bytes it) ∷ vs)
-  unfolding CanCompute value
-  pushes_passed {touched} {memory} {s} st stack_limit it inside vs =
-      let hp : Heap = record { memory = memory; touched = touched } in
-      let rights = rights_in this hp in
-      let pushes =
-        from_some {P = Pushes h m (the_frame this) this.fits rights helps (word_of it)}
-          (word_code (code_frame (the_frame this)) (word_of it)) (passed_is_word _ stack_limit it refl)
-          (words_run h m (the_frame this) this.fits rights helps (word_of it)) in
-      let found = by_passed it inside in
-      rw (← found.1) (pushes st.bytes st.well_formed.has_bytes s st.shows found.0 vs)
-    where
-      by_passed : (it : Passed) → IsInside this it
-          → CanCompute (the_frame this) (rights_in this (record { memory = memory; touched = touched }))
-              st.bytes (word_of it)
-            × (value (the_frame this) st.bytes (word_of it) ≡ word_for this st.bytes it)
-      by_passed (word_at depth) inside =
-          let order = is_ordered this in
-          ((omega only (inside, order.has_frame, order.has_plan),
-              frame_is_readable st.frame.is_laid_out st.well_formed
-                (record { memory = memory; touched = touched }) refl _ 8
-                λ a low high. inl (inl (omega only (inside, low, high, order.has_frame, order.has_plan)))),
-            refl)
-      by_passed (address_at depth) inside = let order = is_ordered this in (omega only (inside, order.has_frame, order.has_plan), refl)
-      by_passed (a_number n) _ = (tt, refl)
 
 -- ---- With promoted homes
 

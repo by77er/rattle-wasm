@@ -154,7 +154,7 @@ from WasmBackend.Proof.Moves use if_found, no_action, regrouped, unless_fault
 from WasmBackend.Proof.Reading use local_found
 from WasmBackend.Proof.Steps use sets_home
 from WasmBackend.Proof.Atomics use fence_done
-from WasmBackend.Proof.WordCode use code_frame
+from WasmBackend.Proof.WordCode use code_frame_in
 use WasmBackend.Bodies as B
 
 -- ## MIR's request, with one thread
@@ -1324,7 +1324,7 @@ at_width plain clear x low high = clear x low (omega only (high, plain.facts.has
 
 mod _ (target : Target) (this : Activation) (scope : Scope this) (stack_limit t : ℕ) where
   abbrev cf : WasmBackend.Words.Frame
-  cf = code_frame (the_frame this)
+  cf = code_frame_in this.promoted (the_frame this)
 
   abbrev pub Statement : Local → Intrinsic → List Operand → Locals → Computation
   Statement to name operands locals =

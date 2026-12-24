@@ -178,18 +178,18 @@ From `bench/RESULTS.md`: six compute-bound programs in plain Rattle, whose helpe
 proves never to panic and whose arithmetic it proves free of overflow, so it compiles to bare instructions.
 Each is built from the MIR that the verdict verified, with `OPTIMIZE=1`, and timed against the same program
 in Rust release (`opt-level=3`, LTO, Binaryen's `wasm-opt -O3`). Wall time of the whole process at
-v0.1.5, the best of 7 runs that took turns, in seconds:
+v0.1.6, the best of 9 runs that took turns, in seconds:
 
 | | Rust release, Wasmtime | **ours, Wasmtime** | ours / Rust | Rust release, Node | **ours, Node** | ours / Rust |
 |---|---|---|---|---|---|---|
-| collatz | 0.699 | **0.793** | 1.13× | 1.285 | **1.077** | 0.84× |
-| fib | 0.578 | **0.602** | 1.04× | 0.352 | **0.663** | 1.88× |
-| sieve | 0.440 | **0.584** | 1.33× | 1.037 | **0.606** | 0.58× |
-| sort | 0.599 | **0.725** | 1.21× | 0.637 | **0.916** | 1.44× |
-| mandel | 0.510 | **0.577** | 1.13× | 0.696 | **0.995** | 1.43× |
-| trees | 0.455 | **0.508** | 1.12× | 0.468 | **0.560** | 1.20× |
+| collatz | 0.678 | **0.670** | 0.99× | 1.250 | **1.025** | 0.82× |
+| fib | 0.499 | **0.492** | 0.99× | 0.308 | **0.592** | 1.92× |
+| sieve | 0.415 | **0.478** | 1.15× | 0.925 | **0.548** | 0.59× |
+| sort | 0.569 | **0.682** | 1.20× | 0.619 | **0.874** | 1.41× |
+| mandel | 0.502 | **0.564** | 1.12× | 0.688 | **0.928** | 1.35× |
+| trees | 0.441 | **0.395** | 0.90× | 0.450 | **0.492** | 1.09× |
 
-- Ours takes 1.0 to 1.3 times as long as Rust release in Wasmtime, and 0.6 to 1.9 times in Node. The PC
+- Ours takes 0.9 to 1.2 times as long as Rust release in Wasmtime, and 0.6 to 1.9 times in Node. The PC
   was in use, so differences of a few percent are noise.
 - What is proved is that they don't panic or overflow, and that the module keeps the claim that Rattle
   verified; that the output is right is checked by running them in x86-64, Node, Wasmtime, workerd and

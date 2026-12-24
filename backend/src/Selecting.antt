@@ -1,14 +1,14 @@
 -- An `if` whose arms only compute, as `select`.
 --
 -- A branch that the processor can't foresee costs more than a few operations. So where the code of
--- both arms only computes on the stack and sets locals, with operations that can't trap, and there
--- is little of it, the code computes what each local that they set holds after either arm, picks one
--- of the two with `select`, and then sets them all. MIR can't say this: an arm that it does not take
--- may overflow, which is a fault, while WebAssembly's arithmetic wraps.
+-- both arms only computes on the stack and sets locals, with operations that can't trap, and there is
+-- little of it, the code computes what each local that they set holds after either arm, picks one of
+-- the two with `select`, and then sets them all. MIR can't say this: an arm that it does not take may
+-- overflow, which is a fault, while WebAssembly's arithmetic wraps.
 --
 -- `effects` runs an arm's code with code in place of values: each value on its stack, and each local
 -- that it sets, is code that pushes the value from the locals before the `if`. It knows the type of
--- each, so what it gives runs for both arms, whichever MIR takes. `Proof.Selecting` proves it.
+-- each, so that code runs whichever arm MIR takes. `Proof.Selecting` proves the `if` right.
 
 from Prim.Native.Nat use suc, zero, ℕ
 from RattleLanguage.Options use any, bind, only_if, ◌>>=◌
@@ -27,7 +27,7 @@ abbrev pub held_type : (float : Bool) → ValueTy
 held_type false = int W.i64
 held_type true = float W.f64
 
--- The type of a local that the code of a body may use between statements: the frame pointer's, or a
+-- The type of a local that a body's code may use between statements: the frame pointer's, or a
 -- promoted home's.
 unfoldable pub local_type : List Promoted → ℕ → Option ValueTy
 local_type [] x = only_if (eqb x frame_pointer) (int W.i64)
@@ -35,11 +35,11 @@ local_type (p ∷ rest) x = cond (eqb x p.index) (some (held_type p.float)) (loc
 
 -- ---- An arm's effects
 
--- A value, as its type and code that pushes it.
+-- A value: its type, and code that pushes it.
 abbrev pub Pushed : Type 0
 Pushed = ValueTy × Code
 
--- What some locals hold, the latest first: each as code that pushes it.
+-- The locals that are set, the latest first, each with code that pushes what it holds.
 abbrev pub Setting : Type 0
 Setting = List (ℕ × Code)
 
@@ -56,7 +56,7 @@ abbrev pub is_divisor : Code → Bool
 is_divisor (W.const (i64_of n) ⨾ done) = not (eqb n 0)
 is_divisor _ = false
 
--- The operation never traps with what `b` pushes on the right.
+-- The operation never traps with what `b` pushes on its right.
 abbrev pub never_traps : W.BinaryOp → (b : Code) → Bool
 never_traps (W.div W.unsigned) b = is_divisor b
 never_traps (W.rem W.unsigned) b = is_divisor b
@@ -64,19 +64,18 @@ never_traps (W.div W.signed) _ = false
 never_traps (W.rem W.signed) _ = false
 never_traps _ _ = true
 
--- One instruction, on code in place of values; `none` if it does anything but compute, or could trap.
-abbrev pub effect : (types : ℕ → Option ValueTy) → Instr → List Pushed → Setting → Option (List Pushed × Setting)
+-- One instruction, on code in place of values. `none` if it does more than compute, or could trap.
+abbrev pub effect : (types : ℕ → Option ValueTy) → Instr → List Pushed → Setting
+    → Option (List Pushed × Setting)
 effect _ (W.const v) stack now = some ((ty_of v, one (W.const v)) ∷ stack, now)
+effect _ W.drop (_ ∷ stack) now = some (stack, now)
 effect types (W.local_get x) stack now = bind (types x) λ ty. some ((ty, value_in now x) ∷ stack, now)
 effect types (W.local_set x) ((ty, a) ∷ stack) now =
     bind (types x) λ own. only_if (same_ty own ty) (stack, (x, a) ∷ now)
 effect _ (W.unary W.i64 op) ((int W.i64, a) ∷ stack) now =
     some ((int W.i64, a then one (W.unary W.i64 op)) ∷ stack, now)
-effect _ (W.binary W.i64 op) ((int W.i64, b) ∷ (int W.i64, a) ∷ stack) now =
-    only_if (never_traps op b) ((int W.i64, a then (b then one (W.binary W.i64 op))) ∷ stack, now)
-effect _ (W.compare W.i64 op) ((int W.i64, b) ∷ (int W.i64, a) ∷ stack) now =
-    some ((int W.i32, a then (b then one (W.compare W.i64 op))) ∷ stack, now)
-effect _ (W.eqz W.i64) ((int W.i64, a) ∷ stack) now = some ((int W.i32, a then one (W.eqz W.i64)) ∷ stack, now)
+effect _ (W.eqz W.i64) ((int W.i64, a) ∷ stack) now =
+    some ((int W.i32, a then one (W.eqz W.i64)) ∷ stack, now)
 effect _ (W.change (W.extend_i32 sign)) ((int W.i32, a) ∷ stack) now =
     some ((int W.i64, a then one (W.change (W.extend_i32 sign))) ∷ stack, now)
 effect _ (W.change (W.extend_low W.i64 w)) ((int W.i64, a) ∷ stack) now =
@@ -85,9 +84,13 @@ effect _ (W.change (W.to_int W.f64)) ((float W.f64, a) ∷ stack) now =
     some ((int W.i64, a then one (W.change (W.to_int W.f64))) ∷ stack, now)
 effect _ (W.change (W.to_float W.f64)) ((int W.i64, a) ∷ stack) now =
     some ((float W.f64, a then one (W.change (W.to_float W.f64))) ∷ stack, now)
+effect _ (W.compare W.i64 op) ((int W.i64, b) ∷ (int W.i64, a) ∷ stack) now =
+    some ((int W.i32, a then (b then one (W.compare W.i64 op))) ∷ stack, now)
+effect _ (W.binary W.i64 op) ((int W.i64, b) ∷ (int W.i64, a) ∷ stack) now =
+    only_if (never_traps op b) ((int W.i64, a then (b then one (W.binary W.i64 op))) ∷ stack, now)
 effect _ _ _ _ = none
 
--- What the code leaves in each local that it sets, if it leaves the stack empty.
+-- What code leaves in each local that it sets, if it leaves nothing on the stack.
 unfoldable pub effects : (types : ℕ → Option ValueTy) → Code → List Pushed → Setting → Option Setting
 effects _ done [] now = some now
 effects _ done (_ ∷ _) _ = none
@@ -100,12 +103,15 @@ unfoldable pub all_set : Setting → (seen : List ℕ) → List ℕ
 all_set [] seen = seen
 all_set ((x, _) ∷ rest) seen = all_set rest (cond (any (eqb x) seen) seen (x ∷ seen))
 
--- For each local, its value after either arm and the pick; then, once all are on the stack, the sets.
-unfoldable pub selects : (test : Code) (on_true on_false : Setting) → List ℕ → Code
-selects _ _ _ [] = done
-selects test on_true on_false (x ∷ rest) =
-    value_in on_false x then (value_in on_true x then (test then
-      W.eqz W.i64 ⨾ W.select ⨾ (selects test on_true on_false rest then one (W.local_set x))))
+-- What a local holds after the `if`.
+abbrev pub pick_code : (test : Code) (on_true on_false : Setting) → ℕ → Code
+pick_code test on_true on_false x =
+    value_in on_false x then (value_in on_true x then (test then W.eqz W.i64 ⨾ W.select ⨾ done))
+
+-- Sets each local to what its code pushes. All of the values are on the stack before the first is set.
+unfoldable pub set_all : (ℕ → Code) → List ℕ → Code
+set_all _ [] = done
+set_all code (x ∷ rest) = code x then (set_all code rest then one (W.local_set x))
 
 unfoldable pub steps : Code → ℕ
 steps done = 0
@@ -117,15 +123,15 @@ is_short _ done = true
 is_short zero (_ ⨾ _) = false
 is_short (suc n) (_ ⨾ rest) = is_short n rest
 
--- How many operations the code does. A constant or a local costs next to nothing.
+-- How many operations the code has. A constant or a local costs next to nothing.
 unfoldable pub cost : Code → ℕ
 cost done = 0
 cost (W.const _ ⨾ rest) = cost rest
 cost (W.local_get _ ⨾ rest) = cost rest
 cost (_ ⨾ rest) = suc (cost rest)
 
--- An arm with more instructions than this is not tried: its effects could take long to find, since
--- a value that is used twice is there twice.
+-- A longer arm is not tried. Finding its effects could take long: a value that is used twice is there
+-- twice.
 abbrev pub longest_arm : ℕ
 longest_arm = 24
 
@@ -133,19 +139,20 @@ longest_arm = 24
 abbrev pub most_cost : ℕ
 most_cost = 10
 
--- A test that is a local, as MIR's are where homes are promoted: it is read once for each select.
+-- The test is a local, as MIR's are where their homes are promoted. Each local's pick reads it.
 abbrev pub is_local : Code → Bool
 is_local (W.local_get _ ⨾ done) = true
 is_local _ = false
 
--- The code of an `if` on `test`, not 0 for `on_true`, with selects; if its arms allow it and it is worth it.
--- It is at least as long as either arm, which the proof needs: a run of it has the fuel for the arm.
+-- The code of an `if` with selects, if its arms allow it and it is worth it. `on_true` is for a test
+-- other than 0. The code is no shorter than either arm, so that a run of it has the fuel for the arm:
+-- the proof needs that, and only an arm that computes something for nothing could be longer.
 abbrev pub select_code : (types : ℕ → Option ValueTy) → (test on_true on_false : Code) → Option Code
 select_code types test on_true on_false = do
   _ ← only_if (is_local test && (is_short longest_arm on_true && is_short longest_arm on_false)) tt
   a ← effects types on_true [] []
   b ← effects types on_false [] []
-  let code = selects test a b (all_set a (all_set b []))
+  let code = set_all (pick_code test a b) (all_set a (all_set b []))
   only_if (leb (cost code) most_cost && (leb (steps on_true) (steps code) && leb (steps on_false) (steps code))) code
 
 abbrev pub branch_code : List Promoted → (test on_true on_false : Code) → Code

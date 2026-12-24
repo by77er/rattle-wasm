@@ -10,7 +10,7 @@
 -- and `IsWellFormed` carried through (`Stack`).
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.x64_refinement.specs.Convention use Holds, bytes_from, type_size, word_bytes
+from Rattle.x64_refinement.specs.Convention use bytes_from, type_size, word_bytes
 from Rattle.x64_refinement.specs.Lemmas.Values use holds_weaken
 from RattleDenotation.Context use Context, concrete, performs, type_layout
 use RattleDenotation.Denotation as Den
@@ -18,38 +18,36 @@ use RattleDenotation.Expressions as Mir
 from RattleDenotation.Denotation use Flow, or_fault, run_action, write
 from RattleDenotation.Expressions use Locals
 from RattleDenotation.Operations use on_memory
-from RattleFunction.Agreement use IsWellFormed, block_is, has_byte, is_real, lies_on
-from RattleFunction.Proofs.Blocks use by_equality, by_test, free_is_possible, unknown_block
+from RattleFunction.Agreement use block_is, has_byte, is_real, lies_on
+from RattleFunction.Proofs.Blocks use by_equality, by_test, free_is_possible
 from RattleFunction.Proofs.Frame use
     Grows, InFrame, Slots, or_else, own_view, stays_encoded, with_slot, with_slot_elsewhere,
     with_slot_here
 from WasmBackend.Proof.Exposed use ExposedAreReal, fresh_keeps_real, set_keeps_real
 from WasmBackend.Proof.Areas use Ready, ready_added, ready_set
 from RattleFunction.Proofs.Moves use frame_after_allocation, frame_after_free, mapped_done
-from RattleFunction.Operations use perform_local
 from RattleLanguage.Bytes use Range, end_of, in_range, overlap, range
 from RattleLanguage.Layout use Layout, layout_of
 from RattleLanguage.MemoryOp use allocate_stack, free_stack
 from RattleLanguage.Options use all, any, bind, only_if
 from RattleLanguage.Proofs.Options use bind_found, only_if_found
-from RattleLanguage.Syntax use Body, StaticId, Ty, local_types, with_storage
+from RattleLanguage.Syntax use Body, Ty, local_types, with_storage
 from RattleLanguage.Target use Target, x86_64
 from RattleLanguage.Types use Concrete
 from RattleLanguage.Value use BlockId, Pointer, Value, ptr, uninit, unit
 from RattleMemory.Memory use
-    Block, Memory, allocate, deallocate, has_address, holds_static, is_clear_of, is_stack, new_block,
-    perform_memory, pointer_into, stack
-from RattleMemory.Result use Result, done, impossible, undefined
+    Block, Memory, allocate, deallocate, has_address, is_clear_of, is_stack, new_block, perform_memory, pointer_into,
+    stack
+from RattleMemory.Result use done, impossible, undefined
 from RattleMini.Control use round_up, storage_at
-from RattleMini.Frames use Home
 from RattleMini.Numbers use of_word
 from RattleMini.Objects use alignment, object, set, size
-from RattleMini.Words use Command, Word, below, binary, number, remainder, subtract
+from RattleMini.Words use Word, below, binary, number, remainder, subtract
 from RattleMiniProof.Invariant use Heap
 from RattleMiniProof.Machine.Meaning use CanCompute, Frame, Rights, value
 from RattleMiniProof.Objects.Layouts use alignment_found, size_found
 from RattleTrees.Proofs.Tree use root-node
-from RattleTrees.Tree use Tree, node, pure, ◌>>=◌
+from RattleTrees.Tree use pure, ◌>>=◌
 from Wasm.Interpreter use Host, Outcome, run
 from Wasm.Step use Stack, State
 from Wasm.Syntax use Code, Module, ◌then◌
@@ -58,43 +56,39 @@ use WasmBackend.Bodies as B
 from WasmBackend.Bodies use fits_two_words, run_body, run_statement
 from WasmBackend.Proof.Assigning use IsOwed, Poised, WritesHome, is_owed, scene_at
 from WasmBackend.Proof.Claims use sets_home
-from WasmBackend.Proof.Commands use reshow
 from WasmBackend.Proof.HostHistory use heard_after, seen_after
 from WasmBackend.Proof.Control use
-    After, Follows, Matches, goes_on, hands_back, leaves, may_fault, prefixed, returns, spent,
-    stops, strays, halts
+    After, Follows, goes_on, hands_back, leaves, may_fault, prefixed, spent, stops, strays, halts
 from WasmBackend.Proof.Convention use HoldsIn, Shown
-from WasmBackend.Proof.Frame use
-    Activation, Described, IsFrame, Scope, Stands, frame_pointer, is_readable_in, scene_of,
-    the_frame
-from WasmBackend.Proof.Homes use home_facts, still_has_value
+from WasmBackend.Proof.Frame use Activation, Described, Scope, is_readable_in, scene_of, the_frame
+from WasmBackend.Proof.Homes use still_has_value
 from WasmBackend.Proof.Moves use Computation
 from WasmBackend.Proof.Reaches use
     Now, Platform, Trace, now_of, Answers, Reaches, aborts-bind, faulted, faults, faults-bind, misuses, reaches-bind, remembers,
     returned, stops-bind, pauses, pauses-bind
-from WasmBackend.Proof.Returning use Gives, Returned
+from WasmBackend.Proof.Returning use Gives
 from WasmBackend.Proof.Stack use
     Shrinks, added_formed, all_at, append_nil, clear_misses, is_found, killed_shrinks, readable_before,
     readable_was_private, shrunk_formed
 from WasmBackend.Proof.Statements use from_some
 from WasmBackend.Proof.Steps use gives_word
-from WasmBackend.Proof.Structure use ProvesQ, ProvesBodyQ, cframeQ
-from WasmBackend.Proof.WordCode use Helps, Shows, code_frame
-from WasmBackend.Words use Promoted, command_code, valid
+from WasmBackend.Proof.Structure use Proves, ProvesBody, cframe
+from WasmBackend.Proof.WordCode use Helps, Shows
+from WasmBackend.Words use Promoted, command_code
 from WasmBackend.Proof.Framed use set_framed, storage_framed
 from WasmBackend.Proof.Promoting use DoesIn, commands_run_in, held_kept_in
 from WasmBackend.Proof.WordCode use ShowsIn, View, code_frame_in, held_in, shows_in, small_in, view_in
-from WasmBackend.Proof.Frame use StandsP
+from WasmBackend.Proof.Frame use StandsIn
 from WasmCompiler.Correct use then-then
 from native.Bool use eqb, leb, ltb
-from native.List use get_elem?, length
+from native.List use get_elem?
 from native.Nat use
     add-mul-mod_self_right, div-add-mod', dvd_of_mod-eq-zero, mod-lt, mod-mod_of_dvd, mul-mod_left,
     zero-mod
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
-from std.List use List, [], ◌++◌, ◌∷◌
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Option use Option, none, some, some-injective
 from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ## Where the block goes (the bootstrap's)
@@ -346,13 +340,12 @@ moved_result {this} grows false it = holds_later {this = this} grows it
 
 mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation)
     (touched : List History.Access) (t : ℕ) (helps : Helps h wasm) (limit stack_limit : ℕ)
-    (result : Concrete) (is_x86 : platform.target ≡ x86_64) (promoted : List Promoted)
-    (promoted_valid : valid promoted ≡ true) where
+    (result : Concrete) (is_x86 : platform.target ≡ x86_64) where
   abbrev target : Target
   target = platform.target
 
   abbrev Fits : Scope this → Memory → Locals → State → Type 0
-  Fits scope = StandsP this promoted scope touched t
+  Fits scope = StandsIn this scope touched t
 
   abbrev ThenIn : Scope this → (ℕ → ℕ) → Now → Computation → Stack → Code → Outcome → Type 0
   ThenIn scope = After h wasm platform answers (Fits scope) (Gives this result scope) limit
@@ -468,7 +461,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                   λ _ _ _. refl;
           };
           seen = st.seen;
-          shows = shows_within_in {this = this} {promoted = promoted} {hp = record { memory = m2; touched = st.seen }}
+          shows = shows_within_in {this = this} {promoted = this.promoted} {hp = record { memory = m2; touched = st.seen }}
               {later = record { memory = m3; touched = st.seen }} (readable_before this.setting shrinks)
               st.shows;
           room = st.room;
@@ -536,13 +529,13 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   -- in a scope that has the block; MIR allocates it there, writes the local, runs the body and frees
   -- it.
   pub storage_ok : (pointer : ℕ) (ty : Ty) (body : Body)
-      → ProvesBodyQ h wasm platform answers this touched t (Gives this result) limit stack_limit result promoted
+      → ProvesBody h wasm platform answers this touched t (Gives this result) limit stack_limit result
           body
-      → ProvesQ h wasm platform answers this touched t (Gives this result) limit stack_limit result promoted
+      → Proves h wasm platform answers this touched t (Gives this result) limit stack_limit result
           (with_storage pointer ty body)
   unfolding run_statement B.begin_storage
   storage_ok pointer ty body body_ok scope top depth exits labels code matches at_top found =
-      let c = cframeQ h wasm platform answers this touched t (Gives this result) limit stack_limit result promoted in
+      let c = cframe h wasm platform answers this touched t (Gives this result) limit stack_limit result in
       let declarations = this.context.declarations in
       let (begun, is_begun, r1) =
         bind_found (B.begin_storage c stack_limit this.context this.plan t pointer ty top) _ found in
@@ -722,17 +715,17 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                 is_owed now pointer home command (ptr the_pointer) changed is_home written writes in
               let rights = WasmBackend.Proof.Frame.rights_in this hp in
               let does_c =
-                from_some {P = DoesIn h wasm (the_frame this) this.fits rights helps promoted command t}
-                  (command_code (code_frame_in promoted (the_frame this)) t command) is_command
-                  (commands_run_in h wasm (the_frame this) this.fits rights helps promoted promoted_valid t command
+                from_some {P = DoesIn h wasm (the_frame this) this.fits rights helps this.promoted command t}
+                  (command_code (code_frame_in this.promoted (the_frame this)) t command) is_command
+                  (commands_run_in h wasm (the_frame this) this.fits rights helps this.promoted this.promoted_valid t command
                     (set_framed (object (below home.depth) home.type) (of_word at.1) command sets refl
                       (rw (storage_framed this.context top bytes align) refl))) in
               let did =
                 does_c st.bytes st.well_formed.has_bytes owed.can_run s
-                  (views_within {this = this} {promoted = promoted} {hp = record { memory = before; touched = st.seen }}
-                    {later = hp} fewer (view_in promoted st.shows))
-                  (held_kept_in promoted refl refl (held_in promoted st.shows))
-                  (small_in promoted st.shows) st.room vs in
+                  (views_within {this = this} {promoted = this.promoted} {hp = record { memory = before; touched = st.seen }}
+                    {later = hp} fewer (view_in this.promoted st.shows))
+                  (held_kept_in this.promoted refl refl (held_in this.promoted st.shows))
+                  (small_in this.promoted st.shows) st.room vs in
               elim (did.leads.goes (inner_code then rest) fuel) [
                 | inl ran_out ↦
                     spent pauses
@@ -745,7 +738,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                       well_formed = owed.well_formed;
                       frame = owed.gives;
                       seen = st.seen;
-                      shows = shows_in promoted {s = did.state}
+                      shows = shows_in this.promoted {s = did.state}
                         (record {
                           pointer = did.view.pointer;
                           small = did.view.small;
@@ -753,7 +746,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                           writable = did.view.writable;
                           has_bytes = did.view.has_bytes;
                         })
-                        (held_kept_in promoted refl refl did.held)
+                        (held_kept_in this.promoted refl refl did.held)
                         did.small;
                       room = did.room;
                     } in

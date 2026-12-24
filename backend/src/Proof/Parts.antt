@@ -1,0 +1,249 @@
+-- Some bytes in the middle of a number: what the code gets by shifting and masking is what reading those bytes
+-- gives, and what it gets by joining others in their place is what a store of them leaves.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt, low_bytes-suc
+from Rattle.assembler.specs.Machine use bit_count, byte_count, load as read, stored
+from RattleFunction.Proofs.Blocks use by_test
+from RattleMiniProof.Control.Passing use stored_elsewhere
+from native.Bits use
+    bit_and-bit_not-add, bit_and-div-two-pow, bit_and-mod-two-pow, bit_and-two-pow-sub-one, bit_and-zero, bit_not,
+    bit_not_of_lt, bit_or-div-two-pow, bit_or-mod-two-pow, bit_or_comm, mul-two-pow-bit_or, mul-two-pow-lt-two-pow,
+    two-pow-pos, zero-bit_or
+from native.Bool use eqb
+from native.Nat use
+    add-mul-div_left, add-mul-mod_self_left, div-eq_of_lt, mod-add-div, mod-eq_of_lt, mod-lt, mod-mod, mod-one,
+    mul-add, mul-div_left, mul-mod_left, mul_assoc, mul_comm, one-le-pow, pow-add, pow-suc
+from std.Bool use false
+from std.Logic use inl, inr
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Bytes
+
+pub at_most_8 : (w : Width) → byte_count w ≤ 8
+at_most_8 Bits8 = omega
+at_most_8 Bits16 = omega
+at_most_8 Bits32 = omega
+at_most_8 Bits64 = omega
+
+pub bits_are : (w : Width) → bit_count w ≡ 8 * byte_count w
+bits_are Bits8 = refl
+bits_are Bits16 = refl
+bits_are Bits32 = refl
+bits_are Bits64 = refl
+
+pub bits_positive : (w : Width) → 0 < bit_count w
+bits_positive Bits8 = omega
+bits_positive Bits16 = omega
+bits_positive Bits32 = omega
+bits_positive Bits64 = omega
+
+pub powers : (w : Width) → 2 ^ bit_count w ≡ 256 ^ byte_count w
+powers Bits8 = refl
+powers Bits16 = refl
+powers Bits32 = refl
+powers Bits64 = refl
+
+pub load_same : (count address : ℕ) (f g : ℕ → ℕ)
+    → ((x : ℕ) → address ≤ x → x < address + count → f x ≡ g x)
+    → read count address f ≡ read count address g
+unfolding read
+load_same zero _ _ _ _ = refl
+load_same (suc count) address f g same =
+    let here : f address ≡ g address = same address (omega only) (omega only) in
+    let later : read count (address + 1) f ≡ read count (address + 1) g =
+      load_same count (address + 1) f g λ x low high. same x (omega only low) (omega only high) in
+    rw (here, later) refl
+
+mod_step : (v k : ℕ) → 0 < k → v % 256 + 256 * (v / 256 % k) ≡ v % (256 * k)
+mod_step v k positive =
+    let split1 : v % 256 + 256 * (v / 256) ≡ v = mod-add-div v 256 in
+    let split2 : v / 256 % k + k * (v / 256 / k) ≡ v / 256 = mod-add-div (v / 256) k in
+    let assoc : 256 * k * (v / 256 / k) ≡ 256 * (k * (v / 256 / k)) = mul_assoc 256 k (v / 256 / k) in
+    let whole : v ≡ v % 256 + 256 * (v / 256 % k) + 256 * k * (v / 256 / k) =
+      omega only (split1, split2, assoc) in
+    let low : v % 256 < 256 = mod-lt v (omega only) in
+    let rest : v / 256 % k < k = mod-lt (v / 256) positive in
+    let small : v % 256 + 256 * (v / 256 % k) < 256 * k = omega only (low, rest) in
+    sym (ap (λ n. n % (256 * k)) whole
+      ∙ add-mul-mod_self_left (v % 256 + 256 * (v / 256 % k)) (256 * k) (v / 256 / k)
+      ∙ mod-eq_of_lt small)
+
+-- What a store leaves in its bytes is the stored word's low bytes.
+pub read_stored : (count address word : ℕ) (bytes : ℕ → ℕ)
+    → read count address (stored count address word bytes) ≡ word % 256 ^ count
+unfolding read stored
+read_stored zero _ word _ = sym (mod-one word)
+read_stored (suc count) address word bytes =
+    let here : stored (suc count) address word bytes address ≡ word % 256 =
+      by_test (eqb address address) (λ yes. rw yes refl) λ no. absurd (grind_qf only no) in
+    let later : read count (address + 1) (stored (suc count) address word bytes)
+        ≡ read count (address + 1) (stored count (address + 1) (word / 256) bytes) =
+      load_same count (address + 1) _ _ λ x low _.
+        let other : eqb x address ≡ false = grind_qf only low in rw other refl in
+    let positive : 0 < 256 ^ count = one-le-pow count 256 (omega only) in
+    let power : 256 * 256 ^ count ≡ 256 ^ suc count = sym (pow-suc 256 count ∙ mul_comm (256 ^ count) 256) in
+    rw (here, later, read_stored count (address + 1) (word / 256) bytes, mod-mod word 256)
+      (mod_step word (256 ^ count) positive ∙ ap (λ n. word % n) power)
+
+-- A number that is read, as its low bytes and the rest.
+pub read_split : (n k a : ℕ) (bytes : ℕ → ℕ)
+    → read (n + k) a bytes ≡ read n a bytes + 256 ^ n * read k (a + n) bytes
+unfolding read
+read_split zero k a bytes =
+    let count : 0 + k ≡ k = omega only in
+    let at : a ≡ a + 0 = omega only in
+    ap (λ m. read m a bytes) count ∙ ap (λ b. read k b bytes) at ∙ omega only
+read_split (suc n) k a bytes =
+    let count : suc n + k ≡ suc (n + k) = omega only in
+    let r : ℕ = read k (a + 1 + n) bytes in
+    let at : a + 1 + n ≡ a + suc n = omega only in
+    let deeper : 256 * (256 ^ n * r) ≡ 256 ^ suc n * r =
+      sym (mul_assoc 256 (256 ^ n) r) ∙ ap (λ p. p * r) (mul_comm 256 (256 ^ n) ∙ sym (pow-suc 256 n)) in
+    let later : read (n + k) (a + 1) bytes ≡ read n (a + 1) bytes + 256 ^ n * r = read_split n k (a + 1) bytes in
+    ap (λ m. read m a bytes) count
+    ∙ omega only (later, deeper)
+    ∙ ap (λ b. bytes a % 256 + 256 * read n (a + 1) bytes + 256 ^ suc n * read k b bytes) at
+
+-- The low bytes of a number that is read are the number that fewer bytes make.
+pub read_low : (n m a : ℕ) (bytes : ℕ → ℕ) → n ≤ m → read m a bytes % 256 ^ n ≡ read n a bytes
+unfolding read
+read_low zero m a bytes _ = mod-one _
+read_low (suc _) zero _ _ never = absurd (omega only never)
+read_low (suc n) (suc m) a bytes le =
+    let r : ℕ = read m (a + 1) bytes in
+    let v : ℕ = bytes a % 256 + 256 * r in
+    let low : v % 256 ≡ bytes a % 256 = omega only in
+    let high : v / 256 ≡ r = omega only in
+    low_bytes-suc n v
+    ∙ ap₂ (λ x y. x + 256 * (y % 256 ^ n)) low high
+    ∙ ap (λ y. bytes a % 256 + 256 * y) (read_low n m (a + 1) bytes (omega only le))
+
+-- ---- Bytes in the middle
+
+pub bytes_power : (at : ℕ) → 2 ^ (8 * at) ≡ 256 ^ at
+bytes_power zero = refl
+bytes_power (suc at) =
+    let split : 8 * suc at ≡ 8 * at + 8 = omega only in
+    ap (λ e. 2 ^ e) split ∙ pow-add 2 (8 * at) 8 ∙ ap (λ p. p * 256) (bytes_power at) ∙ sym (pow-suc 256 at)
+
+-- A number that is read, from its byte `at` on: the same as reading there.
+pub read_above : (at n a : ℕ) (bytes : ℕ → ℕ) → read (at + n) a bytes / 256 ^ at ≡ read n (a + at) bytes
+read_above at n a bytes =
+    ap (λ x. x / 256 ^ at) (read_split at n a bytes)
+    ∙ add-mul-div_left (read at a bytes) (read n (a + at) bytes) (one-le-pow at 256 (omega only))
+    ∙ ap (λ x. x + read n (a + at) bytes) (div-eq_of_lt (load-lt at a bytes))
+    ∙ omega only
+
+pub read_part : (n at m a : ℕ) (bytes : ℕ → ℕ) → at + n ≤ m
+    → read m a bytes / 256 ^ at % 256 ^ n ≡ read n (a + at) bytes
+read_part n at m a bytes inside =
+    let whole : m ≡ at + (m - at) = omega only inside in
+    ap (λ k. read k a bytes / 256 ^ at % 256 ^ n) whole
+    ∙ ap (λ x. x % 256 ^ n) (read_above at (m - at) a bytes)
+    ∙ read_low n (m - at) (a + at) bytes (omega only inside)
+
+-- The number whose bits from `shift` on are another's low `bits`, and else its own.
+abbrev pub part_replaced : (bits shift new old : ℕ) → ℕ
+part_replaced bits shift new old =
+    old % 2 ^ shift + 2 ^ shift * (new % 2 ^ bits + old / 2 ^ shift / 2 ^ bits * 2 ^ bits)
+
+-- The first bytes of a number, when some of them are stored.
+read_low_stored : (n k a word : ℕ) (bytes : ℕ → ℕ)
+    → read (n + k) a (stored n a word bytes)
+      ≡ word % 256 ^ n + read (n + k) a bytes / 256 ^ n * 256 ^ n
+read_low_stored n k a word bytes =
+    let new : ℕ → ℕ = stored n a word bytes in
+    let same_high : read k (a + n) new ≡ read k (a + n) bytes =
+      load_same k (a + n) new bytes λ x low _. stored_elsewhere n a word bytes x (inr low) in
+    read_split n k a new
+    ∙ ap₂ (λ x y. x + 256 ^ n * y) (read_stored n a word bytes) (same_high ∙ sym (read_above n k a bytes))
+    ∙ ap (λ q. word % 256 ^ n + q) (mul_comm (256 ^ n) (read (n + k) a bytes / 256 ^ n))
+
+-- The bytes of a number, when some in its middle are stored.
+pub read_part_stored : (w : Width) (at m a word : ℕ) (bytes : ℕ → ℕ) → at + byte_count w ≤ m
+    → read m a (stored (byte_count w) (a + at) word bytes) ≡ part_replaced (bit_count w) (8 * at) word (read m a bytes)
+read_part_stored w at m a word bytes inside =
+    let n : ℕ = byte_count w in
+    let k : ℕ = m - at - n in
+    let new : ℕ → ℕ = stored n (a + at) word bytes in
+    let whole : m ≡ at + (n + k) = omega only inside in
+    let same_low : read at a new ≡ read at a bytes =
+      load_same at a new bytes λ x _ high. stored_elsewhere n (a + at) word bytes x (inl high) in
+    let low : read (at + (n + k)) a bytes % 256 ^ at ≡ read at a bytes =
+      read_low at (at + (n + k)) a bytes (omega only) in
+    ap (λ c. read c a new) whole
+    ∙ read_split at (n + k) a new
+    ∙ ap₂ (λ x y. x + 256 ^ at * y) (same_low ∙ sym low)
+        (read_low_stored n k (a + at) word bytes
+          ∙ ap (λ x. word % 256 ^ n + x / 256 ^ n * 256 ^ n) (sym (read_above at (n + k) a bytes)))
+    ∙ ap₂ (λ p b.
+        read (at + (n + k)) a bytes % p
+        + p * (word % b + read (at + (n + k)) a bytes / p / b * b)) (sym (bytes_power at)) (sym (powers w))
+    ∙ ap (λ c. part_replaced (bit_count w) (8 * at) word (read c a bytes)) (sym whole)
+
+-- ---- Bits in the middle
+
+-- Masking bits in the middle.
+mid_bits : (bits shift n : ℕ)
+    → bit_and n ((2 ^ bits - 1) * 2 ^ shift) ≡ 2 ^ shift * (n / 2 ^ shift % 2 ^ bits)
+mid_bits bits shift n =
+    let S : ℕ = 2 ^ shift in
+    let M : ℕ = (2 ^ bits - 1) * 2 ^ shift in
+    let positive : 0 < S = two-pow-pos shift in
+    let high : bit_and n M / S ≡ n / S % 2 ^ bits =
+      bit_and-div-two-pow shift n M
+      ∙ ap (bit_and (n / S)) (mul-div_left (2 ^ bits - 1) positive)
+      ∙ bit_and-two-pow-sub-one bits (n / S) in
+    let low : bit_and n M % S ≡ 0 =
+      bit_and-mod-two-pow shift n M ∙ ap (bit_and (n % S)) (mul-mod_left (2 ^ bits - 1) S) ∙ bit_and-zero (n % S) in
+    sym (mod-add-div (bit_and n M) S) ∙ ap₂ (λ x y. x + S * y) low high ∙ omega only
+
+-- What the code joins: a word's low bits, shifted up, and the bits of another number around them.
+pub joins_part : (bits shift new old : ℕ) → bits + shift ≤ 64 → old < 2 ^ 64
+    → bit_or (new % 2 ^ bits * 2 ^ shift) (bit_and old ((2 ^ 64 - 1 - (2 ^ bits - 1) * 2 ^ shift) % 2 ^ 64))
+      ≡ part_replaced bits shift new old
+joins_part bits shift new old few small =
+    let S : ℕ = 2 ^ shift in
+    let B : ℕ = 2 ^ bits in
+    let M : ℕ = (B - 1) * S in
+    let l : ℕ = old % S in
+    let h : ℕ = old / S in
+    let u : ℕ = h / B in
+    let x : ℕ = new % B in
+    let positive : 0 < S = two-pow-pos shift in
+    let many : 0 < B = two-pow-pos bits in
+    let low : l < S = mod-lt old positive in
+    let fits : x < B = mod-lt new many in
+    let mask_small : M < 2 ^ 64 = mul-two-pow-lt-two-pow bits shift 64 (B - 1) (omega only many) few in
+    let is_not : (2 ^ 64 - 1 - M) % 2 ^ 64 ≡ bit_not 64 M =
+      mod-eq_of_lt (omega only) ∙ sym (bit_not_of_lt 64 M mask_small) in
+    let mid : bit_and old M ≡ S * (h % B) = mid_bits bits shift old in
+    let mid_small : S * (h % B) ≤ old =
+      let up : S * (h % B + B * u) ≡ S * (h % B) + S * (B * u) = mul-add S (h % B) (B * u) in
+      let whole : h % B + B * u ≡ h = mod-add-div h B in
+      let all : l + S * h ≡ old = mod-add-div old S in
+      let same : S * (h % B + B * u) ≡ S * h = ap (λ z. S * z) whole in
+      omega only (up, same, all) in
+    let around : bit_and old (bit_not 64 M) ≡ l + S * (B * u) =
+      let sum : bit_and old (bit_not 64 M) + bit_and old M % 2 ^ 64 ≡ old % 2 ^ 64 = bit_and-bit_not-add 64 old M in
+      let up : S * (h % B + B * u) ≡ S * (h % B) + S * (B * u) = mul-add S (h % B) (B * u) in
+      let same : S * (h % B + B * u) ≡ S * h = ap (λ z. S * z) (mod-add-div h B) in
+      let all : l + S * h ≡ old = mod-add-div old S in
+      omega only (sum, mid, mid_small, up, same, all, small) in
+    let A : ℕ = l + S * (B * u) in
+    let R : ℕ = bit_or (x * S) A in
+    let A_high : A / S ≡ B * u =
+      add-mul-div_left l (B * u) positive ∙ ap (λ z. z + B * u) (div-eq_of_lt low) ∙ omega only in
+    let A_low : A % S ≡ l = add-mul-mod_self_left l S (B * u) ∙ mod-eq_of_lt low in
+    let high : R / S ≡ x + u * B =
+      bit_or-div-two-pow shift (x * S) A
+      ∙ ap₂ bit_or (mul-div_left x positive) (A_high ∙ mul_comm B u)
+      ∙ bit_or_comm x (u * B)
+      ∙ mul-two-pow-bit_or bits u x fits
+      ∙ omega only in
+    let bottom : R % S ≡ l =
+      bit_or-mod-two-pow shift (x * S) A ∙ ap₂ bit_or (mul-mod_left x S) A_low ∙ zero-bit_or l in
+    ap (λ z. bit_or (x * S) (bit_and old z)) is_not ∙ ap (bit_or (x * S)) around
+    ∙ sym (mod-add-div R S) ∙ ap₂ (λ p q. p + S * q) bottom high

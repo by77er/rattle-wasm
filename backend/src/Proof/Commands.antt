@@ -6,27 +6,26 @@ from Rattle.assembler.specs.Instructions use Width
 from Rattle.assembler.specs.Machine use byte_count, stored
 from RattleFunction.Proofs.Blocks use by_test
 from RattleMini.Words use Command, Word
-from RattleMiniProof.Machine.Meaning use written, AllIn, CanCompute, CanRun, Frame, Rights, after, value
+from RattleMiniProof.Machine.Meaning use written, AllIn, CanCompute, Frame, Rights, after, value
 from RattleMiniProof.Machine.Scene use Fits, Scene
 from RattleMiniProof.Machine.Words use after_has_bytes
 from Wasm.Interpreter use Host, compute
 from Wasm.Memory use is_inside, page_size, write_number
 from Wasm.Step use Stack, State, with_memory
 use Wasm.Syntax as W
-from Wasm.Syntax use Code, Module, done, i32_of, i64_of, ◌then◌, ◌⨾◌
-from WasmBackend.Proof.Runs use
-    Exits, Leads, exits_after, exits_before, exits_br, exits_br_if, leads_br_if, leads_straight, leads_then
+from Wasm.Syntax use Code, Module, done, i32_of, i64_of, ◌⨾◌
+from WasmBackend.Proof.Runs use Leads, leads_straight, leads_then
 from WasmBackend.Proof.WordCode use Helps, Runs, Shows, after_some, code_frame, placed_empty, sizes, word_runs
-from WasmBackend.Words use as_address, number_code, address_code, temporaries, width_of, word_code
+from WasmBackend.Words use address_code, temporaries, width_of, word_code
 from WasmBackend.Words use own_width, pieces
 from WasmCompiler.Correct use IfSome
 from WasmCompiler.Straight use execute
 from native.Bool use eqb, leb, leb-eq-true_iff, ltb
 from native.List use get_elem?, length, length-set, set
 from native.Nat use
-    add-mul-div_left, add-mul-mod_self_left, div-div-eq-div-mul, div-eq_of_lt, div-one, mod-eq_of_lt, add-mod_right,
-    mod-add-div, mod-lt, mul_assoc, mul_comm, one-le-pow, pow-add, pow-suc
-from std.Bool use cond, false, true, ◌&&◌
+    add-mul-div_left, add-mul-mod_self_left, div-div-eq-div-mul, div-eq_of_lt, div-one, mod-eq_of_lt, mod-add-div,
+    mul_assoc, mul_comm, one-le-pow, pow-add, pow-suc
+from std.Bool use cond, false, true
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -178,183 +177,6 @@ get_set_other (_ ∷ _) zero (suc _) _ _ = refl
 get_set_other (_ ∷ _) (suc _) zero _ _ = refl
 get_set_other (_ ∷ rest) (suc i) (suc j) a other = get_set_other rest i j a λ same. other (ap suc same)
 
--- One turn of the byte loop keeps the pattern below the index, one byte further.
-pub turn_byte : (c bytes : ℕ → ℕ) (vt i size a : ℕ) → bytes (vt + i % size) < 256 → 0 < size → size ≤ i
-    → c (vt + i - size) ≡ written vt i (λ j. bytes (vt + j % size)) bytes (vt + i - size)
-    → c a ≡ written vt i (λ j. bytes (vt + j % size)) bytes a
-    → write_number c (vt + i) 1 (c (vt + i - size) + 256 * 0) a ≡ written vt (i + 1) (λ j. bytes (vt + j % size)) bytes a
-turn_byte c bytes vt i size a small positive above from_src from_a =
-    let in_src : (leb vt (vt + i - size) && ltb (vt + i - size) (vt + i)) ≡ true = grind_qf only (positive, above) in
-    let off_src : vt + i - size - vt ≡ i - size = omega only above in
-    let parts : i - size + size ≡ i = omega only above in
-    let same_mod : (i - size) % size ≡ i % size = sym (add-mod_right (i - size) size) ∙ ap (λ n. n % size) parts in
-    let w_src : written vt i (λ j. bytes (vt + j % size)) bytes (vt + i - size) ≡ bytes (vt + i % size) =
-      rw (in_src, off_src, same_mod) refl in
-    let src : c (vt + i - size) ≡ bytes (vt + i % size) = from_src ∙ w_src in
-    by_test (leb (vt + i) a && ltb a (vt + i + 1))
-      (λ inside.
-        let here : a ≡ vt + i = grind_qf only inside in
-        let in_dst : (leb (vt + i) (vt + i) && ltb (vt + i) (vt + i + 1)) ≡ true = grind_qf only in
-        let zero_off : vt + i - (vt + i) ≡ 0 = omega only in
-        let in_new : (leb vt (vt + i) && ltb (vt + i) (vt + (i + 1))) ≡ true = grind_qf only in
-        let off_new : vt + i - vt ≡ i = omega only in
-        let plain : bytes (vt + i % size) + 0 ≡ bytes (vt + i % size) = omega only in
-        let at_dst : write_number c (vt + i) 1 (c (vt + i - size) + 256 * 0) (vt + i)
-            ≡ written vt (i + 1) (λ j. bytes (vt + j % size)) bytes (vt + i) =
-          rw (in_dst, zero_off, src, in_new, off_new)
-            (ap (λ n. n / 1 % 256) plain
-              ∙ ap (λ n. n % 256) (div-one (bytes (vt + i % size))) ∙ mod-eq_of_lt small) in
-        subst (λ x. write_number c (vt + i) 1 (c (vt + i - size) + 256 * 0) x
-            ≡ written vt (i + 1) (λ j. bytes (vt + j % size)) bytes x) (sym here) at_dst)
-      λ outside.
-        by_test (leb vt a && ltb a (vt + i))
-          (λ low.
-            let low2 : (leb vt a && ltb a (vt + (i + 1))) ≡ true = grind_qf only low in
-            rw (outside, from_a, low, low2) refl)
-          λ high.
-            let high2 : (leb vt a && ltb a (vt + (i + 1))) ≡ false = grind_qf only (high, outside) in
-            rw (outside, from_a, high, high2) refl
-
--- Before the loop, the pattern is the bytes themselves.
-pub start_byte : (bytes : ℕ → ℕ) (vt size a : ℕ) → written vt size (λ j. bytes (vt + j % size)) bytes a ≡ bytes a
-start_byte bytes vt size a =
-    by_test (leb vt a && ltb a (vt + size))
-      (λ inside.
-        let lo : vt ≤ a = grind_qf only inside in
-        let hi : a < vt + size = grind_qf only inside in
-        let back : vt + (a - vt) % size ≡ a = ap (λ n. vt + n) (mod-eq_of_lt (omega only (lo, hi))) ∙ omega only lo in
-        rw (inside, back) refl)
-      λ outside. rw outside refl
-
--- ---- The byte loop of `spread`
-
--- One turn of the loop's work, at index `i`: the byte `size` before is copied, and the index grows.
-abbrev pub turn_code : (t size : ℕ) → Code
-turn_code t size =
-    W.local_get t ⨾ W.local_get (t + 1) ⨾ W.binary W.i64 W.add ⨾ as_address
-    then W.local_get t ⨾ W.local_get (t + 1) ⨾ W.binary W.i64 W.add ⨾ number_code size
-    then W.binary W.i64 W.sub ⨾ as_address
-    then W.load W.i32 W.bits8 W.unsigned 0 ⨾ W.store W.i32 W.bits8 0
-    ⨾ W.local_get (t + 1) ⨾ number_code 1 then W.binary W.i64 W.add ⨾ W.local_set (t + 1) ⨾ done
-
-abbrev pub turned : State → (t vt i size : ℕ) → State
-turned st t vt i size =
-    record (with_memory st (record st.store.memory {
-      bytes = write_number st.store.memory.bytes (vt + i) 1 (st.store.memory.bytes (vt + i - size) + 256 * 0);
-    })) { locals = set st.locals (t + 1) (i64_of (i + 1)) }
-
-turn_runs : (st : State) (t vt i size : ℕ)
-    → get_elem? st.locals t ≡ some (i64_of vt)
-    → get_elem? st.locals (t + 1) ≡ some (i64_of i)
-    → t + 1 < length st.locals
-    → size ≤ i → vt + i < st.store.memory.pages * page_size
-    → st.store.memory.pages * page_size < 2 ^ 32
-    → execute (turn_code t size) st [] ≡ some (turned st t vt i size, [])
-unfolding compute
-turn_runs st t vt i size get_to get_index inside_locals above inside small =
-    let sum64 : (vt + i) % 2 ^ 64 ≡ vt + i = mod-eq_of_lt (omega only (inside, small)) in
-    let sum32 : (vt + i) % 2 ^ 32 ≡ vt + i = mod-eq_of_lt (omega only (inside, small)) in
-    let size64 : size % 2 ^ 64 ≡ size = mod-eq_of_lt (omega only (above, inside, small)) in
-    let diff64 : (vt + i + (2 ^ 64 - size)) % 2 ^ 64 ≡ vt + i - size =
-      let parts : vt + i + (2 ^ 64 - size) ≡ (vt + i - size) + 2 ^ 64 = omega only (above, inside, small) in
-      ap (λ n. n % 2 ^ 64) parts ∙ add-mod_right (vt + i - size) (2 ^ 64)
-      ∙ mod-eq_of_lt (omega only (inside, small)) in
-    let diff32 : (vt + i - size) % 2 ^ 32 ≡ vt + i - size = mod-eq_of_lt (omega only (inside, small)) in
-    let src0 : vt + i - size + 0 ≡ vt + i - size = omega only in
-    let dst0 : vt + i + 0 ≡ vt + i = omega only in
-    let inside_src : is_inside st.store.memory (vt + i - size) 1 ≡ true =
-      (leb-eq-true_iff (vt + i - size + 1) (st.store.memory.pages * page_size)).1 (omega only (inside, above)) in
-    let inside_dst : is_inside st.store.memory (vt + i) 1 ≡ true =
-      (leb-eq-true_iff (vt + i + 1) (st.store.memory.pages * page_size)).1 (omega only inside) in
-    let next64 : (i + 1) % 2 ^ 64 ≡ i + 1 = mod-eq_of_lt (omega only (inside, small)) in
-    let set_ok : ltb (t + 1) (length st.locals) ≡ true = grind_qf only inside_locals in
-    rw (get_to, get_index, sum64, sum32, size64) (rw get_to (rw (get_index, sum64, diff64, diff32, src0, inside_src, dst0, inside_dst, get_index, next64, set_ok) refl))
-
--- The bytes of `spread`'s pattern, repeated.
-abbrev pub pattern : (bytes : ℕ → ℕ) (vt size : ℕ) → ℕ → ℕ
-pattern bytes vt size j = bytes (vt + j % size)
-
--- Where the byte loop, which starts at the state `first`, is with `k` turns to go: the bytes below index
--- `at` hold the pattern, and nothing else has changed but the index.
-pub record SpreadAt (bytes : ℕ → ℕ) (t vt size total : ℕ) (first : State) (k : ℕ) (st : State) : Type 0 where
-  pub at : ℕ
-  pub sum : at + k ≡ total
-  pub from : size ≤ at
-  pub to : get_elem? st.locals t ≡ some (i64_of vt)
-  pub index : get_elem? st.locals (t + 1) ≡ some (i64_of at)
-  pub last : get_elem? st.locals (t + 2) ≡ some (i64_of total)
-  pub others : (j : ℕ) → ¬ (t + 1 ≡ j) → get_elem? st.locals j ≡ get_elem? first.locals j
-  pub long : length st.locals ≡ length first.locals
-  pub whole : st ≡ with_memory (record first { locals = st.locals })
-      (record first.store.memory { bytes = st.store.memory.bytes })
-  pub has_bytes : (address : ℕ)
-      → st.store.memory.bytes address ≡ written vt at (pattern bytes vt size) bytes address
-
-abbrev pub test_code : ℕ → Code
-test_code t = W.local_get (t + 1) ⨾ W.local_get (t + 2) ⨾ W.compare W.i64 (W.ge W.unsigned) ⨾ done
-
-abbrev pub spread_body : ℕ → ℕ → Code
-spread_body t size = test_code t then ((W.br_if 1 ⨾ done) then (turn_code t size then (W.br 0 ⨾ done)))
-
-tests : (bytes : ℕ → ℕ) (t vt size total : ℕ) (first : State) (k : ℕ) (st : State)
-    (it : SpreadAt bytes t vt size total first k st)
-    → execute (test_code t) st [] ≡ some (st, i32_of (cond (leb total it.at) 1 0) ∷ [])
-unfolding compute
-tests bytes t vt size total first k st it = rw (it.index, it.last) refl
-
-mod _ (h : Host) (m : Module) where
-  -- Once more round the loop.
-  pub spread_again : (bytes : ℕ → ℕ) (t vt size total : ℕ) (first : State)
-      → ((j : ℕ) → j < size → bytes (vt + j) < 256) → 0 < size
-      → t + temporaries ≤ length first.locals
-      → vt + total ≤ first.store.memory.pages * page_size → first.store.memory.pages * page_size < 2 ^ 32
-      → (k : ℕ) (st : State) → SpreadAt bytes t vt size total first (suc k) st
-      → (s₁ : State) × Exits h m st [] (spread_body t size) 0 s₁ [] × SpreadAt bytes t vt size total first k s₁
-  spread_again bytes t vt size total first are positive room inside small k st it =
-      let i : ℕ = it.at in
-      let less : i < total = omega only it.sum in
-      let no : leb total i ≡ false = grind_qf only less in
-      let not_out : eqb (cond (leb total i) 1 0) 0 ≡ true = rw no refl in
-      let fits : t + 3 ≤ length st.locals = omega only (room, it.long) in
-      let same_pages : st.store.memory.pages ≡ first.store.memory.pages = ap (λ (q : State). q.store.memory.pages) it.whole in
-      let turn_ok : execute (turn_code t size) st [] ≡ some (turned st t vt i size, []) =
-        turn_runs st t vt i size it.to it.index (omega only fits) it.from
-          (rw same_pages (omega only (less, inside))) (rw same_pages small) in
-      let exits : Exits h m st [] (spread_body t size) 0 (turned st t vt i size) [] =
-        exits_after h m {a = test_code t} (leads_straight h m _ (tests bytes t vt size total first (suc k) st it))
-          (exits_after h m {a = W.br_if 1 ⨾ done} (leads_br_if h m 1 not_out)
-            (exits_after h m {a = turn_code t size} (leads_straight h m _ turn_ok) (exits_br h m 0))) in
-      let index : i % size < size = mod-lt i positive in
-      (turned st t vt i size, exits, record {
-        at = i + 1;
-        sum = omega only it.sum;
-        from = omega only it.from;
-        to = get_set_other st.locals (t + 1) t _ (λ same. omega only same) ∙ it.to;
-        index = get_set_same st.locals (t + 1) _ (omega only fits);
-        last = get_set_other st.locals (t + 1) (t + 2) _ (λ same. omega only same) ∙ it.last;
-        others = λ j differs. get_set_other st.locals (t + 1) j _ differs ∙ it.others j differs;
-        long = length-set st.locals (t + 1) (i64_of (i + 1)) ∙ it.long;
-        whole =
-            ap (λ (q : State). record (with_memory q (record q.store.memory {
-                bytes = write_number st.store.memory.bytes (vt + i) 1 (st.store.memory.bytes (vt + i - size) + 256 * 0);
-              })) { locals = set st.locals (t + 1) (i64_of (i + 1)) }) it.whole;
-        has_bytes = λ address.
-          turn_byte st.store.memory.bytes bytes vt i size address (are (i % size) index) positive it.from
-            (it.has_bytes _) (it.has_bytes address);
-      })
-
-  -- Out of the loop.
-  pub spread_out : (bytes : ℕ → ℕ) (t vt size total : ℕ) (first st : State)
-      → SpreadAt bytes t vt size total first 0 st
-      → (s' : State) × Exits h m st [] (spread_body t size) 1 s' [] × SpreadAt bytes t vt size total first 0 s'
-  spread_out bytes t vt size total first st it =
-      let at_total : leb total it.at ≡ true = grind_qf only it.sum in
-      let taken : eqb (cond (leb total it.at) 1 0) 0 ≡ false = rw at_total refl in
-      (st,
-        exits_after h m {a = test_code t} (leads_straight h m _ (tests bytes t vt size total first 0 st it))
-          (exits_before h m {a = W.br_if 1 ⨾ done} (exits_br_if h m 1 taken)),
-        it)
-
 -- ---- What a command's code needs and keeps
 
 -- The temporaries come after local 0, and the function has them all.
@@ -379,30 +201,11 @@ mod _ (h : Host) (m : Module) (frame : Frame) (fits : Fits frame) (rights : Righ
     pub shows : Shows (scene_after c bytes are) state
     pub room : Room t state
 
-  abbrev pub Does : Command → ℕ → Code → Type 0
-  Does c t code =
-      (bytes : ℕ → ℕ) (are : (address : ℕ) → bytes address < 256)
-      → CanRun frame rights bytes c
-      → (s : State) → Shows (scene_of bytes are) s → Room t s
-      → (vs : Stack) → Did c t bytes are s vs code
-
   -- `Shows` reads no proof that the bytes are bytes.
   pub reshow : {bytes : ℕ → ℕ} {are are' : (address : ℕ) → bytes address < 256} {s : State}
       → Shows (scene_of bytes are) s → Shows (scene_of bytes are') s
   reshow it = record {
     pointer = it.pointer;
-    small = it.small;
-    readable = it.readable;
-    writable = it.writable;
-    has_bytes = it.has_bytes;
-  }
-
-  -- Setting a temporary keeps what the state shows, and the room.
-  pub set_temporary : {scene : Scene} (s : State) (t i : ℕ) (v : W.Value)
-      → Room t s → t ≤ i → i < t + temporaries
-      → Shows scene s → Shows scene (record s { locals = set s.locals i v })
-  set_temporary s t i v room above below it = record {
-    pointer = get_set_other s.locals i 0 v (λ zero. omega only (room.apart, above, zero)) ∙ it.pointer;
     small = it.small;
     readable = it.readable;
     writable = it.writable;
