@@ -84,7 +84,17 @@ pub mod Bulk
 pub mod Lanes
 pub mod Vectors
 pub mod Doubling
+pub mod Near
+pub mod Packing
+pub mod FloatParts
+pub mod FloatRuns
+pub mod Rounding
+pub mod Remainder
+pub mod Converting
+pub mod Combining
+pub mod MultiplyAdd
 pub mod FloatOps
+pub mod OneOperand
 pub mod Across
 pub mod Atomics
 pub mod AtomicOps

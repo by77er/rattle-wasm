@@ -90,6 +90,7 @@ from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers, faults
 from WasmBackend.Proof.Returned use keeps_word, stored_frame
 from WasmBackend.Proof.Halves use word_is_short
 from WasmBackend.Proof.Returning use passed_is_small
+from WasmBackend.Proof.FloatRuns use binary_leads, leads_computed
 from WasmBackend.Proof.Runs use Leads, after_it, begins, leads_as, leads_done, leads_straight, leads_then
 from WasmBackend.Proof.WordCode use Helps
 from WasmBackend.Proof.Kept use Goes, Spends
@@ -188,32 +189,6 @@ changed_bits W.f64 W.f32 a = settled W.f32 (rounded binary32 (of_bits binary64 a
 changed_bits _ _ a = a
 
 mod _ (h : Host) (wasm : Module) where
-  ran_out : (s : State) (vs : Stack) (code : Code) → Spends s (run h wasm zero s vs code)
-  unfolding run
-  ran_out _ _ _ = (_, refl, refl)
-
-  ran_out_after : (s : State) (vs : Stack) (i : Instr) (rest : Code)
-      → Spends s (run h wasm (suc zero) s vs (i ⨾ rest))
-  unfolding run perform
-  ran_out_after _ _ _ _ = (_, refl, refl)
-
-  goes_computed : {s s' : State} {vs vs' : Stack} (i : Instr)
-      → ((fuel : ℕ) → perform h wasm (suc fuel) s vs i ≡ finished s' vs')
-      → s'.store.history ≡ s.store.history
-      → (rest : Code) (fuel : ℕ) → Goes h wasm fuel (run h wasm fuel s vs (i ⨾ rest)) s' vs' rest
-  goes_computed {s} {vs = vs} i _ kept rest zero = let r = ran_out s vs (i ⨾ rest) in inl (r.0, r.1, r.2 ∙ sym kept)
-  goes_computed {s} {vs = vs} i _ kept rest (suc zero) =
-      let r = ran_out_after s vs i rest in inl (r.0, r.1, r.2 ∙ sym kept)
-  goes_computed {s} {vs = vs} i performs _ rest (suc (suc fuel)) =
-      inr (suc fuel, omega, begins h wasm (suc fuel) s vs i rest ∙ ap (after_it h wasm (suc fuel) rest) (performs fuel))
-
-  -- An instruction that only computes, whatever the fuel.
-  pub leads_computed : {s s' : State} {vs vs' : Stack} (i : Instr)
-      → ((fuel : ℕ) → perform h wasm (suc fuel) s vs i ≡ finished s' vs')
-      → s'.store.history ≡ s.store.history
-      → Leads h wasm s vs (i ⨾ done) s' vs'
-  leads_computed i performs kept = record { goes = goes_computed i performs kept; keeps = kept }
-
   pub to_float_leads : (s : State) (f : W.FloatTy) (w : ℕ) (vs : Stack)
       → Leads h wasm s (i64_of w ∷ vs) (B.to_float f) s (float_of f (low f w) ∷ vs)
   unfolding compute
@@ -226,23 +201,16 @@ mod _ (h : Host) (wasm : Module) where
   from_float_leads s W.f32 a vs = leads_straight h wasm _ refl
   from_float_leads s W.f64 a vs = leads_straight h wasm _ refl
 
-  pub binary_leads : (s : State) (f : W.FloatTy) (op : W.FloatBinaryOp) (a b : ℕ) (vs : Stack)
-      → Leads h wasm s (float_of f b ∷ float_of f a ∷ vs) (W.float_binary f op ⨾ done) s
-          (float_of f (chosen f (float_binary_of f op a b)) ∷ vs)
-  unfolding perform compute
-  binary_leads s W.f32 op a b vs = leads_computed (W.float_binary W.f32 op) (λ _. refl) refl
-  binary_leads s W.f64 op a b vs = leads_computed (W.float_binary W.f64 op) (λ _. refl) refl
-
   pub test_leads : (s : State) (f : W.FloatTy) (c : W.FloatComparison) (a b : ℕ) (vs : Stack)
       → Leads h wasm s (float_of f b ∷ float_of f a ∷ vs) (B.float_test f c) s
           (i64_of (cond (float_compare_of f c a b) 1 0) ∷ vs)
   unfolding perform compute
   test_leads s W.f32 c a b vs =
       leads_then h wasm {a = W.float_compare W.f32 c ⨾ done}
-        (leads_computed (W.float_compare W.f32 c) (λ _. refl) refl) (leads_straight h wasm _ refl)
+        (leads_computed h wasm (W.float_compare W.f32 c) (λ _. refl) refl) (leads_straight h wasm _ refl)
   test_leads s W.f64 c a b vs =
       leads_then h wasm {a = W.float_compare W.f64 c ⨾ done}
-        (leads_computed (W.float_compare W.f64 c) (λ _. refl) refl) (leads_straight h wasm _ refl)
+        (leads_computed h wasm (W.float_compare W.f64 c) (λ _. refl) refl) (leads_straight h wasm _ refl)
 
   -- What a rounding cast's code gives from the operand's bits.
   pub change_leads : (s : State) (from into : W.FloatTy) (a : ℕ) (vs : Stack)
@@ -361,7 +329,7 @@ cast_settles W.f32 W.f32 a x agrees pattern = same_format_settles binary32 a x a
 cast_settles W.f64 W.f64 a x agrees pattern = same_format_settles binary64 a x agrees pattern
 
 mod _ {P : Provenance → Type 0} where
-  maybe_represents : (fmt : Format) (z : Float) (w : ℕ) → Settles fmt z w
+  pub maybe_represents : (fmt : Format) (z : Float) (w : ℕ) → Settles fmt z w
       → Represents P w (V.maybe_nan fmt (only_if (not (is_nan z)) (to_bits fmt z)))
   maybe_represents fmt z w (pattern, same_nan, same_bits) = (pattern, by_nan (is_nan z) refl)
     where
@@ -370,7 +338,7 @@ mod _ {P : Provenance → Type 0} where
       by_nan true e = rw (e, same_nan ∙ e) refl
       by_nan false e = rw (e, same_nan ∙ e, same_bits e) refl
 
-  float_represents : (fmt : Format) (z : Float) (w : ℕ) → Settles fmt z w → is_nan z ≡ false
+  pub float_represents : (fmt : Format) (z : Float) (w : ℕ) → Settles fmt z w → is_nan z ≡ false
       → Represents P w (V.float fmt (to_bits fmt z))
   float_represents fmt z w (pattern, _, same_bits) e = (rw (same_bits e) pattern, sym (same_bits e))
 
@@ -444,6 +412,8 @@ pub record FloatOperand (w : ℕ) (v : V.Value) : Type 0 where
   pub denotes : Denotes ty v x
   pub pattern : LF.is_pattern ty.format (extend (a_float ty.format) w) ≡ true
   pub agrees : Agrees (of_bits ty.format (extend (a_float ty.format) w)) x
+  -- A `float`'s NaN has its bits.
+  pub exact : ty.is_maybe_nan ≡ false → of_bits ty.format (extend (a_float ty.format) w) ≡ x
 
 pub operand_format : {w : ℕ} {v : V.Value} {p : LF.FloatTy × Float} {fmt : Format} (it : FloatOperand w v)
     → LF.as_float v ≡ some p → p.0.format ≡ fmt → it.ty.format ≡ fmt
@@ -491,6 +461,7 @@ mod _ (declarations : Declarations) (is_for_x86 : declarations.target ≡ x86_64
         denotes = a_pattern fmt bits;
         pattern = rw same pattern;
         agrees = inl (ap (of_bits fmt) same);
+        exact = λ _. ap (of_bits fmt) same;
       }
   operand_of w (V.maybe_nan fmt (some bits)) small holds _ =
       let (pattern, same) =
@@ -503,6 +474,7 @@ mod _ (declarations : Declarations) (is_for_x86 : declarations.target ≡ x86_64
         denotes = a_number fmt bits;
         pattern = pattern;
         agrees = inl (ap (of_bits fmt) (sym is_bits));
+        exact = λ _. ap (of_bits fmt) (sym is_bits);
       }
   operand_of w (V.maybe_nan fmt none) small holds _ =
       let (pattern, same) =
@@ -516,6 +488,7 @@ mod _ (declarations : Declarations) (is_for_x86 : declarations.target ≡ x86_64
         agrees =
             inr (sym (nan_bits_is fmt _) ∙ none_of_only_if (nan_bits fmt (extend (a_float fmt) w)) _ same,
               refl);
+        exact = λ never. absurd (cc only never);
       }
   operand_of _ _ _ _ never = absurd (cc only never)
 
@@ -932,13 +905,13 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
   abbrev Then : (labels : ℕ → ℕ) → Now → Computation → Stack → Code → Outcome → Type 0
   Then = After h wasm platform answers (StandsIn this scope touched t) Gives limit
 
-  abbrev Keeps : State → Stack → Code → Code → W.Value → Type 0
+  abbrev pub Keeps : State → Stack → Code → Code → W.Value → Type 0
   Keeps s vs kept code top =
       (s' : State) → Leads h wasm s (top ∷ vs) kept s' vs → Leads h wasm s vs code s' vs
 
   -- Where a value goes from the stack: as a word that is at most `most` (`keep_most`), or as an `f64`
   -- (`keep_float`).
-  abbrev keep_any : (most : ℕ) → Bool → Home → Option Code
+  abbrev pub keep_any : (most : ℕ) → Bool → Home → Option Code
   keep_any most false home = B.keep_most cf link this.context this.plan t most home
   keep_any _ true home = B.keep_float cf link this.context this.plan t home
 
@@ -1003,7 +976,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
                   is
           ]
 
-  finish_at : {labels : ℕ → ℕ} {before : Memory} {trace : Trace} {locals : Locals} {s : State} {vs : Stack}
+  pub finish_at : {labels : ℕ → ℕ} {before : Memory} {trace : Trace} {locals : Locals} {s : State} {vs : Stack}
       (st : StandsIn this scope touched t before locals s) (heard : Seen platform s.store.history (calls_in trace))
       (rest : Code) (fuel : ℕ) (within : fuel ≤ limit)
       (to : ℕ) (home : Home) (is_home : this.plan.home to ≡ some home)
@@ -1022,7 +995,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
               rest fuel within to home is_home most g kept is_kept code v word small_word at_most rep joins))
 
   -- The code for an operand pushes it as a float: from its `f64` local, or from its word.
-  pushes_float : {before : Memory} {locals : Locals} {s : State}
+  pub pushes_float : {before : Memory} {locals : Locals} {s : State}
       (st : StandsIn this scope touched t before locals s) (f : W.FloatTy) (it : Passed) (c : Code)
       → B.float_pushed cf link this.context this.plan t f it ≡ some c
       → IsInside this it → (vs : Stack)
@@ -1106,7 +1079,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           (leads_then h wasm (spec.leads s a b vs) keeps))
 
   -- After a rounding cast: the result's word or float, and where it goes.
-  cast_kept : (into : W.FloatTy) (home : Home) (kept : Code)
+  pub cast_kept : (into : W.FloatTy) (home : Home) (kept : Code)
       → B.cast_keep cf link this.context this.plan t into home ≡ some kept
       → (g : Bool) × (k0 : Code) × (keep_any (B.float_most into) g home ≡ some k0)
         × ((s s' : State) (n : ℕ) (vs : Stack) → Leads h wasm s (held_value g n ∷ vs) k0 s' vs
@@ -1206,7 +1179,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
           ∙ ap (LF.float_result mode ty) sum ∙ gives)
 
   pub follows_binary : (labels : ℕ → ℕ) (to : ℕ) (op : BinaryOp) (ty : Ty) (a b : Operand) (code : Code)
-      → B.float_code cf link this.context this.plan t to (Syn.binary op ty a b) ≡ some code
+      → B.binary_code cf link this.context this.plan t op ty a b to ≡ some code
       → Follows h wasm platform answers (StandsIn this scope touched t) Gives limit labels
           (λ locals. Den.run_statement this.context (local_types this.f) (assign to (Syn.binary op ty a b)) locals)
           code
@@ -1268,7 +1241,7 @@ mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this
       finish_at st heard rest fuel within to home is_home (B.operation_most it.0 f) g k0 is_k0 code _ at
 
   pub follows_rounding_cast : (labels : ℕ → ℕ) (to : ℕ) (mode : Mode) (old new : Ty) (a : Operand) (code : Code)
-      → B.float_code cf link this.context this.plan t to (Syn.rounding_cast mode old new a) ≡ some code
+      → B.rounding_code cf link this.context this.plan t old new to a ≡ some code
       → Follows h wasm platform answers (StandsIn this scope touched t) Gives limit labels
           (λ locals.
             Den.run_statement this.context (local_types this.f) (assign to (Syn.rounding_cast mode old new a)) locals)

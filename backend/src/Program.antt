@@ -22,7 +22,7 @@ from RattleMini.Source use Source
 from Wasm.Encoder use encoded_as
 use Wasm.Syntax as W
 from Wasm.Syntax use Module, done, ◌then◌, ◌⨾◌
-from WasmBackend.Helpers use helpers
+from WasmBackend.FloatHelpers use helpers
 from WasmBackend.Padding use empty_function, padding
 from WasmBackend.Bodies use
     Link, calls_system, first_own, function_code, host_index, host_types, exit_number, type_for

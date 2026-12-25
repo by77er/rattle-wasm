@@ -1,0 +1,387 @@
+-- Functions for what WebAssembly has no instruction for in floating point: rounding to a whole number with ties
+-- away from zero, the remainder, a product and a sum rounded once, and floats from 128-bit integers. A float goes
+-- in and comes out as the word of its bits. Their meaning is that of Rattle's IEEE 754 library (`RattleIeee`), as
+-- `WasmBackend.Proof.Packing`, `Rounding`, `Remainder` and `MultiplyAdd` prove.
+--
+-- The last three work on a magnitude of 128 bits, two words, and an exponent: `hi lo e` stands for
+-- (2^64 hi + lo) 2^e / 2^`scale`. Where digits had to go, the last digit that is left is 1 if any of them was
+-- (rounding to odd), so that the one rounding at the end, by `pack`, sees all that it needs.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌^◌
+use RattleIeee.Bits as Bits
+from RattleIeee.Float use low, prec
+use Wasm.Syntax as W
+from Wasm.Floats use canonical_bits, format
+from Wasm.Syntax use Code, FloatTy, Instr, done, i64_of, int, ◌then◌, ◌⨾◌
+from WasmBackend.Helpers use compare_bytes_helper, long_division_helper, multiply_high_function, multiply_high_helper
+from std.List use List, [], ◌∷◌
+
+abbrev get : ℕ → Instr
+get i = W.local_get i
+
+abbrev put : ℕ → Instr
+put i = W.local_set i
+
+abbrev k : ℕ → Instr
+k n = W.const (i64_of n)
+
+abbrev op : W.BinaryOp → Instr
+op o = W.binary W.i64 o
+
+abbrev shr : Instr
+shr = W.binary W.i64 (W.shr W.unsigned)
+
+-- The test on the stack as a word: 0 or 1.
+abbrev flag : Instr
+flag = W.change (W.extend_i32 W.unsigned)
+
+abbrev is_set : Instr
+is_set = W.change W.wrap_i64
+
+abbrev below : Instr
+below = W.compare W.i64 (W.lt W.unsigned)
+
+abbrev equal : Instr
+equal = W.compare W.i64 W.eq
+
+abbrev differ : Instr
+differ = W.compare W.i64 W.ne
+
+abbrev word : W.ValueTy
+word = int W.i64
+
+abbrev gives_word : W.FunctionType
+gives_word = record { parameters = []; results = [ word ] }
+
+-- ---- A float's parts
+
+-- 2^-`scale` is the weight that an exponent of 0 stands for. It leaves room below every product of two floats, even
+-- shifted by a word.
+abbrev pub scale : ℕ
+scale = 2660
+
+
+-- The functions' numbers: one of each for each format, `f32`'s first, after `Helpers`' three.
+abbrev pub of_format : (first : ℕ) → FloatTy → ℕ
+of_format first W.f32 = first
+of_format first W.f64 = first + 1
+
+abbrev pub pack_function : FloatTy → ℕ
+pack_function = of_format 9
+
+abbrev pub round_function : FloatTy → ℕ
+round_function = of_format 11
+
+abbrev pub long_function : FloatTy → ℕ
+long_function = of_format 13
+
+abbrev pub rem_function : FloatTy → ℕ
+rem_function = of_format 15
+
+abbrev pub combine_function : FloatTy → ℕ
+combine_function = of_format 17
+
+abbrev pub mul_add_function : FloatTy → ℕ
+mul_add_function = of_format 19
+
+abbrev pub clamp_function : ℕ
+clamp_function = 21
+
+-- The float of a word's bits, and back.
+abbrev pub to_float : FloatTy → Code
+to_float W.f32 = W.change W.wrap_i64 ⨾ W.change (W.to_float W.f32) ⨾ done
+to_float W.f64 = W.change (W.to_float W.f64) ⨾ done
+
+abbrev pub from_float : FloatTy → Code
+from_float W.f32 = W.change (W.to_int W.f32) ⨾ W.change (W.extend_i32 W.unsigned) ⨾ done
+from_float W.f64 = W.change (W.to_int W.f64) ⨾ done
+
+-- The place of the sign.
+abbrev pub sign_place : FloatTy → ℕ
+sign_place W.f32 = 31
+sign_place W.f64 = 63
+
+mod _ (f : FloatTy) where
+  abbrev infinity : ℕ
+  infinity = Bits.ones (format f) * Bits.hid (format f)
+
+  -- How many bits are below the exponent's field.
+  abbrev pub digit_count : ℕ
+  digit_count = prec (format f) - 1
+
+  abbrev all_ones : ℕ
+  all_ones = Bits.ones (format f)
+
+  -- The exponent's field of the float in a local.
+  abbrev pub field_code : (float : ℕ) → Code
+  field_code float = get float ⨾ k digit_count ⨾ shr ⨾ k all_ones ⨾ op W.and ⨾ done
+
+  -- What it counts for: a field of 0 stands for the same weight as one of 1.
+  abbrev pub weight_code : (field : ℕ) → Code
+  weight_code field = get field ⨾ get field ⨾ k 0 ⨾ differ ⨾ flag ⨾ op W.sub ⨾ done
+
+  -- The digits, with the hidden one, which a field of 0 has not.
+  abbrev pub digits_code : (float field : ℕ) → Code
+  digits_code float field =
+      get float ⨾ k (Bits.hid (format f) - 1) ⨾ op W.and
+      ⨾ get field ⨾ k 0 ⨾ differ ⨾ flag ⨾ k digit_count ⨾ op W.shl ⨾ op W.add ⨾ done
+
+  abbrev pub sign_code : (float : ℕ) → Code
+  sign_code float = get float ⨾ k (sign_place f) ⨾ shr ⨾ done
+
+  -- ---- The float nearest a magnitude
+
+  -- How far `pack` shifts, from its exponent: the field that a normal float's exponent would have, or 0.
+  abbrev pub fewest : ℕ
+  fewest = scale - low (format f) + prec (format f) - 63
+
+  -- The magnitude's highest digit goes to the top of a word, and a word takes 63 digits from there, the last one a
+  -- sign that some were lost.
+  abbrev pub pack_word : Code
+  pack_word =
+      get 1 ⨾ W.eqz W.i64
+      ⨾ W.if W.plain (get 2 ⨾ put 1 ⨾ k 0 ⨾ put 2 ⨾ get 3 ⨾ k 64 ⨾ op W.sub ⨾ put 3 ⨾ done) done ⨾ done
+
+  abbrev pub pack_digits : Code
+  pack_digits =
+      get 1 ⨾ W.unary W.i64 W.clz ⨾ put 4
+      ⨾ get 1 ⨾ get 4 ⨾ op W.shl ⨾ get 2 ⨾ k 1 ⨾ shr ⨾ k 63 ⨾ get 4 ⨾ op W.sub ⨾ shr ⨾ op W.add ⨾ put 5
+      ⨾ get 5 ⨾ k 1 ⨾ shr ⨾ get 5 ⨾ k 1 ⨾ op W.and ⨾ get 2 ⨾ get 4 ⨾ op W.shl ⨾ k 0 ⨾ differ ⨾ flag ⨾ op W.or ⨾ op W.or
+      ⨾ put 5
+      ⨾ get 3 ⨾ k 65 ⨾ op W.add ⨾ get 4 ⨾ op W.sub ⨾ put 3 ⨾ done
+
+  -- Local 6 has the field, and local 7 how many of the 63 digits go.
+  abbrev pub pack_round : Code
+  pack_round =
+      get 3 ⨾ k fewest ⨾ op W.sub ⨾ k fewest ⨾ get 3 ⨾ below ⨾ flag ⨾ op W.mul ⨾ put 6
+      ⨾ get 6 ⨾ k (scale - low (format f)) ⨾ op W.add ⨾ get 3 ⨾ op W.sub ⨾ put 7
+      -- To the nearest, and a tie to the even one.
+      ⨾ get 5 ⨾ k 1 ⨾ get 7 ⨾ k 1 ⨾ op W.sub ⨾ op W.shl ⨾ k 1 ⨾ op W.sub ⨾ op W.add
+      ⨾ get 5 ⨾ get 7 ⨾ shr ⨾ k 1 ⨾ op W.and ⨾ op W.add ⨾ get 7 ⨾ shr
+      ⨾ get 7 ⨾ k 64 ⨾ below ⨾ flag ⨾ op W.mul ⨾ put 8
+      -- The digits' carry goes into the field. Past the last field is the infinity.
+      ⨾ get 6 ⨾ k digit_count ⨾ op W.shl ⨾ get 8 ⨾ op W.add ⨾ put 8
+      ⨾ get 8 ⨾ k infinity ⨾ op W.sub
+      ⨾ get 8 ⨾ k infinity ⨾ below ⨾ flag ⨾ op W.mul ⨾ k infinity ⨾ op W.add
+      ⨾ get 0 ⨾ k (sign_place f) ⨾ op W.shl ⨾ op W.add ⨾ done
+
+  -- (sign hi lo e) → the bits of the float nearest the number.
+  abbrev pub pack_helper : W.Function
+  pack_helper = record {
+    type = record { parameters = [ word, word, word, word ]; results = [ word ] };
+    locals = [ word, word, word, word, word ];
+    body =
+      get 1 ⨾ get 2 ⨾ op W.or ⨾ W.eqz W.i64
+      ⨾ W.if gives_word (get 0 ⨾ k (sign_place f) ⨾ op W.shl ⨾ done) (pack_word then pack_digits then pack_round) ⨾ done;
+  }
+
+  -- ---- To a whole number, with ties away from zero
+
+  -- A float with a fraction: its digits, half of the last whole one more, without the fraction. The number that
+  -- is left is a float. Local 2 has the exponent, and then how many digits are the fraction's.
+  abbrev pub round_digits : Code
+  round_digits =
+      k (low (format f)) ⨾ get 2 ⨾ op W.sub ⨾ put 2
+      ⨾ (digits_code 0 1
+        then k 1 ⨾ get 2 ⨾ k 1 ⨾ op W.sub ⨾ op W.shl ⨾ op W.add ⨾ get 2 ⨾ shr
+          ⨾ get 2 ⨾ k 64 ⨾ below ⨾ flag ⨾ op W.mul
+          ⨾ W.change (W.convert f W.i64 W.unsigned)
+          ⨾ (from_float f then get 0 ⨾ k (sign_place f) ⨾ shr ⨾ k (sign_place f) ⨾ op W.shl ⨾ op W.add ⨾ done))
+
+  -- (bits) → bits. A float without a fraction, and what is no number, go through `trunc`.
+  abbrev pub round_helper : W.Function
+  round_helper = record {
+    type = record { parameters = [ word ]; results = [ word ] };
+    locals = [ word, word ];
+    body =
+      field_code 0 then put 1 ⨾ (weight_code 1 then put 2 ⨾ get 2 ⨾ k (low (format f)) ⨾ below
+        ⨾ W.if gives_word round_digits (get 0 ⨾ (to_float f then W.float_unary f W.trunc ⨾ from_float f)) ⨾ done);
+  }
+
+  -- ---- From an integer of 128 bits
+
+  -- (lo hi signed) → bits, where `signed` is 0 or 1.
+  abbrev pub long_helper : W.Function
+  long_helper = record {
+    type = record { parameters = [ word, word, word ]; results = [ word ] };
+    locals = [];
+    body =
+      get 1 ⨾ k 63 ⨾ shr ⨾ get 2 ⨾ op W.mul ⨾ put 2
+      ⨾ get 2 ⨾ is_set
+      ⨾ W.if W.plain
+          (k 0 ⨾ get 1 ⨾ op W.sub ⨾ get 0 ⨾ k 0 ⨾ differ ⨾ flag ⨾ op W.sub ⨾ put 1 ⨾ k 0 ⨾ get 0 ⨾ op W.sub ⨾ put 0 ⨾ done)
+          done
+      ⨾ get 2 ⨾ get 1 ⨾ get 0 ⨾ k scale ⨾ W.call (pack_function f) ⨾ done;
+  }
+
+  -- ---- The remainder
+
+  -- One round of the remainder's loop: up to 11 more digits of the dividend, as many as a word has room for.
+  -- Locals: 2 the digits that are left to take, 3 the divisor's exponent, 4 the remainder, 5 the divisor, 6 how many
+  -- this round takes.
+  abbrev pub rem_round : Code
+  rem_round =
+      k 11 ⨾ k 11 ⨾ get 2 ⨾ op W.sub ⨾ get 2 ⨾ k 11 ⨾ below ⨾ flag ⨾ op W.mul ⨾ op W.sub ⨾ put 6
+      ⨾ get 4 ⨾ get 6 ⨾ op W.shl ⨾ get 5 ⨾ op (W.rem W.unsigned) ⨾ put 4
+      ⨾ get 2 ⨾ get 6 ⨾ op W.sub ⨾ put 2 ⨾ done
+
+  -- The parts of the two numbers.
+  abbrev pub rem_parts : Code
+  rem_parts =
+      digits_code 0 2 then put 4 ⨾ (digits_code 1 3 then put 5
+        ⨾ (weight_code 2 then put 2 ⨾ (weight_code 3 then put 3 ⨾ done)))
+
+  abbrev pub rem_digits : Code
+  rem_digits =
+      get 4 ⨾ get 5 ⨾ op (W.rem W.unsigned) ⨾ put 4 ⨾ get 2 ⨾ get 3 ⨾ op W.sub ⨾ put 2
+      ⨾ W.block W.plain (W.loop W.plain (get 2 ⨾ W.eqz W.i64 ⨾ W.br_if 1 ⨾ (rem_round then W.br 0 ⨾ done)) ⨾ done)
+      ⨾ (sign_code 0 then k 0 ⨾ get 4 ⨾ get 3 ⨾ k (scale - low (format f)) ⨾ op W.add ⨾ W.call (pack_function f) ⨾ done)
+
+  -- (dividend divisor) → bits. There is no remainder of what is no number, or by zero or a NaN. A dividend whose
+  -- exponent is lower is the remainder already; so is any by an infinity.
+  abbrev pub rem_helper : W.Function
+  rem_helper = record {
+    type = record { parameters = [ word, word ]; results = [ word ] };
+    locals = [ word, word, word, word, word ];
+    body =
+      field_code 0 then put 2 ⨾ (field_code 1 then put 3
+        ⨾ get 2 ⨾ k all_ones ⨾ equal
+        ⨾ get 1 ⨾ k (Bits.top (format f) - 1) ⨾ op W.and ⨾ k 1 ⨾ op W.sub ⨾ k infinity ⨾ W.compare W.i64 (W.ge W.unsigned)
+        ⨾ W.binary W.i32 W.or
+        ⨾ W.if gives_word (k (canonical_bits f) ⨾ done)
+            (rem_parts then get 2 ⨾ get 3 ⨾ below ⨾ W.if gives_word (get 0 ⨾ done) rem_digits ⨾ done)
+        ⨾ done);
+  }
+
+  -- ---- A product and a sum
+
+  -- The second number moves down to the first one's exponent: a whole word first, if it is that far, and then no
+  -- more than 63 digits, after which nothing is left but the sign that something was. Local 8 has the distance.
+  abbrev pub combine_far : Code
+  combine_far =
+      get 5 ⨾ get 6 ⨾ k 0 ⨾ differ ⨾ flag ⨾ op W.or ⨾ put 6 ⨾ k 0 ⨾ put 5
+      ⨾ get 8 ⨾ k 64 ⨾ op W.sub ⨾ put 8
+      ⨾ k 63 ⨾ k 63 ⨾ get 8 ⨾ op W.sub ⨾ get 8 ⨾ k 63 ⨾ below ⨾ flag ⨾ op W.mul ⨾ op W.sub ⨾ put 8 ⨾ done
+
+  abbrev pub combine_word : Code
+  combine_word = get 3 ⨾ get 7 ⨾ op W.sub ⨾ put 8 ⨾ k 63 ⨾ get 8 ⨾ below ⨾ W.if W.plain combine_far done ⨾ done
+
+  abbrev pub combine_shift : Code
+  combine_shift =
+      get 6 ⨾ k 1 ⨾ get 8 ⨾ op W.shl ⨾ k 1 ⨾ op W.sub ⨾ op W.and ⨾ k 0 ⨾ differ ⨾ flag ⨾ put 9
+      ⨾ get 6 ⨾ get 8 ⨾ shr ⨾ get 5 ⨾ k 1 ⨾ op W.shl ⨾ k 63 ⨾ get 8 ⨾ op W.sub ⨾ op W.shl ⨾ op W.add ⨾ get 9 ⨾ op W.or ⨾ put 6
+      ⨾ get 5 ⨾ get 8 ⨾ shr ⨾ put 5 ⨾ done
+
+  abbrev pub combine_sum : Code
+  combine_sum =
+      get 2 ⨾ get 6 ⨾ op W.add ⨾ put 9
+      ⨾ get 1 ⨾ get 5 ⨾ op W.add ⨾ get 9 ⨾ get 2 ⨾ below ⨾ flag ⨾ op W.add ⨾ put 1 ⨾ get 9 ⨾ put 2 ⨾ done
+
+  -- The second number less the first, with its sign.
+  abbrev pub combine_over : Code
+  combine_over =
+      get 4 ⨾ put 0
+      ⨾ get 5 ⨾ get 1 ⨾ op W.sub ⨾ get 6 ⨾ get 2 ⨾ below ⨾ flag ⨾ op W.sub ⨾ put 1
+      ⨾ get 6 ⨾ get 2 ⨾ op W.sub ⨾ put 2 ⨾ done
+
+  -- The first less the second; nothing has no sign.
+  abbrev pub combine_under : Code
+  combine_under =
+      get 1 ⨾ get 5 ⨾ op W.sub ⨾ get 2 ⨾ get 6 ⨾ below ⨾ flag ⨾ op W.sub ⨾ put 1
+      ⨾ get 2 ⨾ get 6 ⨾ op W.sub ⨾ put 2
+      ⨾ get 0 ⨾ get 1 ⨾ get 2 ⨾ op W.or ⨾ k 0 ⨾ differ ⨾ flag ⨾ op W.mul ⨾ put 0 ⨾ done
+
+  abbrev pub combine_all : Code
+  combine_all =
+      get 0 ⨾ get 4 ⨾ equal
+      ⨾ W.if W.plain combine_sum
+          (get 1 ⨾ get 5 ⨾ below ⨾ get 1 ⨾ get 5 ⨾ equal ⨾ get 2 ⨾ get 6 ⨾ below ⨾ W.binary W.i32 W.and ⨾ W.binary W.i32 W.or
+            ⨾ W.if W.plain combine_over combine_under ⨾ done)
+      ⨾ done
+
+  -- (sign hi lo e, sign hi lo e) → the bits of the float nearest the sum of the two numbers, the first of which
+  -- has the higher exponent, or the same.
+  abbrev pub combine_helper : W.Function
+  combine_helper = record {
+    type = record { parameters = [ word, word, word, word, word, word, word, word ]; results = [ word ] };
+    locals = [ word, word ];
+    body =
+      combine_word then (combine_shift then (combine_all
+        then get 0 ⨾ get 1 ⨾ get 2 ⨾ get 3 ⨾ W.call (pack_function f) ⨾ done));
+  }
+
+  -- The digits in a local go to its top but for `spare` places, and the local `zeros` has how many they went.
+  abbrev pub lift : (digits zeros spare : ℕ) → Code
+  lift digits zeros spare =
+      get digits ⨾ W.unary W.i64 W.clz ⨾ put zeros
+      ⨾ get digits ⨾ get zeros ⨾ op W.shl ⨾ k spare ⨾ shr ⨾ put digits ⨾ done
+
+  -- The exponent on the stack, or 0 where the digits in a local are 0.
+  abbrev pub if_digits : (digits : ℕ) → Code
+  if_digits digits = get digits ⨾ k 0 ⨾ differ ⨾ flag ⨾ op W.mul ⨾ done
+
+  abbrev pub product_code : Code
+  product_code =
+      digits_code 0 3 then put 6 ⨾ (digits_code 1 4 then put 7
+        ⨾ (lift 6 11 1 then (lift 7 12 1
+        then get 6 ⨾ get 7 ⨾ W.call multiply_high_function ⨾ put 9 ⨾ get 6 ⨾ get 7 ⨾ op W.mul ⨾ put 10
+        ⨾ (weight_code 3 then (weight_code 4 then op W.add ⨾ k (scale + 2 - 2 * low (format f)) ⨾ op W.add
+          ⨾ get 11 ⨾ op W.sub ⨾ get 12 ⨾ op W.sub ⨾ (if_digits 9 then put 11 ⨾ done))))))
+
+  abbrev pub addend_code : Code
+  addend_code =
+      digits_code 2 5 then put 8 ⨾ (lift 8 12 2
+        then (weight_code 5 then k (scale - 62 - low (format f)) ⨾ op W.add ⨾ get 12 ⨾ op W.sub ⨾ (if_digits 8 then put 12 ⨾ done)))
+
+  abbrev pub signs_code : Code
+  signs_code = sign_code 0 then (sign_code 1 then op W.xor ⨾ put 3 ⨾ (sign_code 2 then put 4 ⨾ done))
+
+  abbrev pub mul_add_code : Code
+  mul_add_code =
+      product_code then (addend_code then (signs_code
+        then get 11 ⨾ get 12 ⨾ below
+        ⨾ W.if gives_word
+            (get 4 ⨾ get 8 ⨾ k 0 ⨾ get 12 ⨾ get 3 ⨾ get 9 ⨾ get 10 ⨾ get 11 ⨾ W.call (combine_function f) ⨾ done)
+            (get 3 ⨾ get 9 ⨾ get 10 ⨾ get 11 ⨾ get 4 ⨾ get 8 ⨾ k 0 ⨾ get 12 ⨾ W.call (combine_function f) ⨾ done)
+        ⨾ done))
+
+  -- (a b c) → the bits of a * b + c, rounded once. What is no number goes through the instructions, which round
+  -- nothing then.
+  abbrev pub mul_add_helper : W.Function
+  mul_add_helper = record {
+    type = record { parameters = [ word, word, word ]; results = [ word ] };
+    locals = [ word, word, word, word, word, word, word, word, word, word ];
+    body =
+      field_code 0 then put 3 ⨾ (field_code 1 then put 4 ⨾ (field_code 2 then put 5
+        ⨾ get 3 ⨾ k all_ones ⨾ equal ⨾ get 4 ⨾ k all_ones ⨾ equal ⨾ W.binary W.i32 W.or
+        ⨾ W.if gives_word
+            (get 0 ⨾ (to_float f then get 1 ⨾ (to_float f then W.float_binary f W.times
+              ⨾ get 2 ⨾ (to_float f then W.float_binary f W.plus ⨾ from_float f))))
+            (get 5 ⨾ k all_ones ⨾ equal
+              ⨾ W.if gives_word
+                  (get 2 ⨾ (to_float f then get 2 ⨾ (to_float f then W.float_binary f W.plus ⨾ from_float f)))
+                  mul_add_code
+              ⨾ done)
+        ⨾ done));
+  }
+
+-- ---- Within bounds
+
+-- (n least most) → n, or the bound that it is beyond, as signed numbers.
+abbrev pub clamp_helper : W.Function
+clamp_helper = record {
+  type = record { parameters = [ word, word, word ]; results = [ word ] };
+  locals = [];
+  body =
+    get 0 ⨾ get 1 ⨾ W.compare W.i64 (W.lt W.signed)
+    ⨾ W.if gives_word (get 1 ⨾ done)
+        (get 2 ⨾ get 0 ⨾ W.compare W.i64 (W.lt W.signed) ⨾ W.if gives_word (get 2 ⨾ done) (get 0 ⨾ done) ⨾ done)
+    ⨾ done;
+}
+
+-- All of the module's helpers, in the order of their numbers, which start at 6.
+abbrev pub helpers : List W.Function
+helpers =
+  [ multiply_high_helper, long_division_helper, compare_bytes_helper, pack_helper W.f32, pack_helper W.f64, round_helper W.f32,
+    round_helper W.f64, long_helper W.f32, long_helper W.f64, rem_helper W.f32, rem_helper W.f64, combine_helper W.f32,
+    combine_helper W.f64, mul_add_helper W.f32, mul_add_helper W.f64, clamp_helper ]

@@ -1,6 +1,7 @@
 -- A backend from Rattle's MIR to WebAssembly.
 
 pub mod Helpers
+pub mod FloatHelpers
 pub mod Words
 pub mod Tidy
 pub mod Selecting

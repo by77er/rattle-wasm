@@ -1,6 +1,13 @@
 -- The code for a word leaves the word's value on the stack, the value that
 -- `RattleMiniProof.Machine.Meaning` gives it, whenever the word can be computed.
 
+use RattleIeee.Arithmetic as A
+from RattleIeee.Bits use of_bits, to_bits, top
+from RattleIeee.Round use round
+use WasmBackend.FloatHelpers as H
+from Wasm.Floats use format, settled
+from WasmBackend.Proof.Converting use clamped, is_minus, magnitude
+from WasmBackend.Proof.Packing use sign_word
 from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
 from Rattle.assembler.specs.Loaded use sign_extend
@@ -408,7 +415,7 @@ extended_64 a small =
 
 -- ---- What the helpers do
 
--- The module's three helper functions (`WasmBackend.Helpers`) give what the meaning gives, and leave
+-- The module's helper functions (`WasmBackend.Helpers`, `FloatHelpers`) give what the meaning gives, and leave
 -- the state as it was. The proof of the calls shows this of the module that the backend makes.
 pub record Helps (h : Host) (m : Module) : Type 0 where
   pub multiplies : (s : State) (a b : ℕ) (vs : Stack) → a < 2 ^ 64 → b < 2 ^ 64
@@ -431,6 +438,23 @@ pub record Helps (h : Host) (m : Module) : Type 0 where
       → ((i : ℕ) → i < count → right + i < s.store.memory.pages * page_size)
       → Leads h m s (i64_of count ∷ i64_of right ∷ i64_of left ∷ vs) (W.call compare_bytes_function ⨾ done) s
           (i64_of (compared count left right s.store.memory.bytes) ∷ vs)
+  -- Floats go in and come out as their bits.
+  pub rounds : (f : W.FloatTy) (s : State) (a : ℕ) (vs : Stack) → a < 2 * top (format f)
+      → Leads h m s (i64_of a ∷ vs) (W.call (H.round_function f) ⨾ done) s
+          (i64_of (settled f (A.to_whole A.ties_away (format f) (of_bits (format f) a))) ∷ vs)
+  pub longs : (f : W.FloatTy) (s : State) (signed : Bool) (lo hi : ℕ) (vs : Stack) → lo < 2 ^ 64 → hi < 2 ^ 64
+      → Leads h m s (i64_of (sign_word signed) ∷ i64_of hi ∷ i64_of lo ∷ vs) (W.call (H.long_function f) ⨾ done) s
+          (i64_of (to_bits (format f) (round (format f) (is_minus signed hi) (magnitude (is_minus signed hi) (hi * 2 ^ 64 + lo)) 1)) ∷ vs)
+  pub rems : (f : W.FloatTy) (s : State) (a b : ℕ) (vs : Stack) → a < 2 * top (format f) → b < 2 * top (format f)
+      → Leads h m s (i64_of b ∷ i64_of a ∷ vs) (W.call (H.rem_function f) ⨾ done) s
+          (i64_of (settled f (A.rem (format f) (of_bits (format f) a) (of_bits (format f) b))) ∷ vs)
+  pub mul_adds : (f : W.FloatTy) (s : State) (a b c : ℕ) (vs : Stack)
+      → a < 2 * top (format f) → b < 2 * top (format f) → c < 2 * top (format f)
+      → Leads h m s (i64_of c ∷ i64_of b ∷ i64_of a ∷ vs) (W.call (H.mul_add_function f) ⨾ done) s
+          (i64_of (settled f (A.mul_add (format f) (of_bits (format f) a) (of_bits (format f) b) (of_bits (format f) c))) ∷ vs)
+  pub clamps : (s : State) (n least most : ℕ) (vs : Stack)
+      → Leads h m s (i64_of most ∷ i64_of least ∷ i64_of n ∷ vs) (W.call H.clamp_function ⨾ done) s
+          (i64_of (clamped n least most) ∷ vs)
 
 -- Comparing reads only the bytes that it compares.
 pub same_compared : (count left right : ℕ) (mine theirs : ℕ → ℕ)

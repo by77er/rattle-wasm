@@ -1,0 +1,250 @@
+-- `FloatHelpers.round_helper` rounds a float to a whole number, with ties away from zero.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use WasmBackend.FloatHelpers as H
+from RattleFunction.Proofs.Blocks use by_test
+use RattleIeee.Arithmetic as A
+from RattleIeee.Bits use hid, of_bits, ones, to_bits, top
+from RattleIeee.Float use Float, Format, canonical_nan, down, fin, inf, is_nan, low, nan, prec, up, with_sign
+from RattleIeee.Round use round
+from RattleIntegers.Integer use ℤ
+from RattleSep.Proofs.Ieee.Fits use down_pos
+from RattleSep.Proofs.Ieee.Nan use is_nan-round
+from RattleSep.Proofs.Ieee.Numbers use pow_mono
+from Wasm.Floats use converted, format, settled
+from Wasm.Interpreter use Host, compute
+from Wasm.Step use Stack, State, Store
+use Wasm.Syntax as W
+from Wasm.Syntax use Module, done, float_of, function_in, i64_of, own, ◌then◌, ◌⨾◌
+from WasmBackend.Proof.Calling use leads_call
+from WasmBackend.Proof.FloatParts use
+    Finite, digits, digits_are, digits_word, field, field_is, field_word, finite_parts, parts_small, rounded_bits, sign_is, special_parts,
+    weight, weight_is, weight_word
+from WasmBackend.Proof.FloatRuns use to_bits_runs, to_float_runs, unary_leads
+from WasmBackend.Proof.Helping use returns_by
+from RattleSep.Proofs.Ieee.Nearest use div_same
+from WasmBackend.Proof.Packing use power, sign_word, with_sign_bit
+from WasmBackend.Proof.Runs use Leads, leads_as, leads_done, leads_if, leads_straight, leads_then
+from native.Bits use two-pow-pos
+from native.Bool use eqb, leb, ltb
+from native.Nat use div-eq_of_lt, div-le_self, le_of_mul-le-mul_right, pow-add, mul-pos
+from std.Bool use Bool, cond, false, not, true
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The number
+
+half_up_same : (a b c d : ℕ) → 0 < b → 0 < d → a * d ≡ c * b → A.ratio_round_half_up a b ≡ A.ratio_round_half_up c d
+half_up_same a b c d b_positive d_positive same =
+    div_same (2 * a + b) (2 * b) (2 * c + d) (2 * d) (omega only b_positive) (omega only d_positive) (omega only same)
+
+cancel : (a b c : ℕ) → 0 < c → a * c ≡ b * c → a ≡ b
+cancel a b c positive is = omega only (
+  le_of_mul-le-mul_right {m = a} {n = b} {k = c} (omega only is) positive,
+  le_of_mul-le-mul_right {m = b} {n = a} {k = c} (omega only is) positive)
+
+half_up_whole : (n : ℕ) → A.ratio_round_half_up n 1 ≡ n
+half_up_whole n = omega only
+
+nan_whole : (way : A.Rounding) (f : Format) (x : Float) → is_nan x ≡ true → A.to_whole way f x ≡ canonical_nan
+nan_whole way f (nan _ _ _) _ = by_way way
+  where
+    by_way : (way : A.Rounding) {s q : Bool} {p : ℕ} → A.to_whole way f (nan s q p) ≡ canonical_nan
+    by_way A.toward_zero = refl
+    by_way A.toward_negative = refl
+    by_way A.toward_positive = refl
+    by_way A.ties_away = refl
+    by_way A.ties_even = refl
+nan_whole _ _ (inf _) never = absurd (cc only never)
+nan_whole _ _ (fin _ _ _) never = absurd (cc only never)
+
+-- Where every digit is a whole number's, there is nothing to round.
+pub whole_same : (f : Format) (a : ℕ) → low f ≤ weight f a
+    → A.to_whole A.toward_zero f (of_bits f a) ≡ A.to_whole A.ties_away f (of_bits f a)
+whole_same f a long = by_test (ltb (field f a) (ones f))
+    (λ below. finite (finite_parts f a (grind_qf only below)))
+    (λ not_below. elim (special_parts f a (all_ones (parts_small f a).2 not_below)) [
+      | inl (s, is) ↦ rw is refl
+      | inr is ↦ nan_whole A.toward_zero f (of_bits f a) is ∙ sym (nan_whole A.ties_away f (of_bits f a) is)
+    ])
+  where
+    all_ones : {x y : ℕ} → x ≤ y → ltb x y ≡ false → x ≡ y
+    all_ones le not_less = grind_qf only (le, not_less)
+
+    by_sign : (s : Bool) (m : ℕ) (e : ℤ) → m * up e / down e ≡ A.ratio_round_half_up (m * up e) (down e)
+        → A.to_whole A.toward_zero f (fin s m e) ≡ A.to_whole A.ties_away f (fin s m e)
+    by_sign true m e same = ap (λ (n : ℕ). round f true n 1) same
+    by_sign false m e same = ap (λ (n : ℕ). round f false n 1) same
+
+    finite : Finite f a → A.to_whole A.toward_zero f (of_bits f a) ≡ A.to_whole A.ties_away f (of_bits f a)
+    finite it =
+        let n = digits f a * 2 ^ (weight f a - low f) in
+        let positive = down_pos it.e in
+        let split : 2 ^ weight f a ≡ 2 ^ (weight f a - low f) * 2 ^ low f =
+          power (weight f a) (weight f a - low f + low f) (omega only long) ∙ pow-add 2 (weight f a - low f) (low f) in
+        let same : it.m * up it.e * 1 ≡ n * down it.e =
+          cancel (it.m * up it.e * 1) (n * down it.e) (2 ^ low f) (two-pow-pos (low f))
+            (omega only (it.value, ap (λ (p : ℕ). digits f a * p * down it.e) split)) in
+        let floor : it.m * up it.e / down it.e ≡ n = div_same (it.m * up it.e) (down it.e) n 1 positive omega same ∙ omega only in
+        let half : A.ratio_round_half_up (it.m * up it.e) (down it.e) ≡ n = half_up_same (it.m * up it.e) (down it.e) n 1 positive omega same ∙ half_up_whole n in
+        rw it.is (by_sign (leb (top f) a) it.m it.e (floor ∙ sym half))
+
+-- How many of a float's digits are a fraction's, and the whole number that is left.
+abbrev pub left_of : Format → ℕ → ℕ
+left_of f a = let k = low f - weight f a in (digits f a + 2 ^ (k - 1)) / 2 ^ k
+
+pub fraction_is : (f : Format) (a : ℕ) → field f a < ones f → weight f a < low f
+    → A.to_whole A.ties_away f (of_bits f a) ≡ round f (leb (top f) a) (left_of f a) 1
+fraction_is f a below short =
+    let it = finite_parts f a below in
+    let k = low f - weight f a in
+    let split : 2 ^ low f ≡ 2 ^ k * 2 ^ weight f a = power (low f) (k + weight f a) (omega only short) ∙ pow-add 2 k (weight f a) in
+    let same : it.m * up it.e * 2 ^ k ≡ digits f a * down it.e =
+      cancel (it.m * up it.e * 2 ^ k) (digits f a * down it.e) (2 ^ weight f a) (two-pow-pos (weight f a))
+        (omega only (it.value, ap (λ (p : ℕ). it.m * up it.e * p) split)) in
+    let twice : 2 ^ k ≡ 2 * 2 ^ (k - 1) = power k (1 + (k - 1)) (omega only short) ∙ pow-add 2 1 (k - 1) in
+    let half : A.ratio_round_half_up (it.m * up it.e) (down it.e) ≡ left_of f a =
+      half_up_same (it.m * up it.e) (down it.e) (digits f a) (2 ^ k) (down_pos it.e) (two-pow-pos k) same
+      ∙ div_same (2 * digits f a + 2 ^ k) (2 * 2 ^ k) (digits f a + 2 ^ (k - 1)) (2 ^ k) (omega only (two-pow-pos k)) (two-pow-pos k)
+          (omega only (ap (λ (p : ℕ). p * 2 ^ k) twice)) in
+    rw it.is (by_sign (leb (top f) a) it.m it.e half)
+  where
+    by_sign : (s : Bool) (m : ℕ) (e : ℤ) {n : ℕ} → A.ratio_round_half_up (m * up e) (down e) ≡ n
+        → A.to_whole A.ties_away f (fin s m e) ≡ round f s n 1
+    by_sign true m e same = ap (λ (n : ℕ). round f true n 1) same
+    by_sign false m e same = ap (λ (n : ℕ). round f false n 1) same
+
+-- ---- The helper's run
+
+-- The word of the whole number.
+abbrev half_word : (d j : ℕ) → ℕ
+half_word d j = ((d + 1 * 2 ^ (((j + (2 ^ 64 - 1)) % 2 ^ 64) % 64) % 2 ^ 64) % 2 ^ 64 / 2 ^ (j % 64)) * cond (ltb j 64) 1 0 % 2 ^ 64
+
+mod _ (h : Host) (m : Module) (store : Store) where
+  abbrev at : (a b c : ℕ) → State
+  at a b c = record { store = store; locals = [ i64_of a, i64_of b, i64_of c ] }
+
+  -- Where nothing is a fraction's.
+  whole_runs : (f : W.FloatTy) (a x w : ℕ) → a < 2 * top (format f)
+      → Leads h m (at a x w) [] (W.local_get 0 ⨾ (H.to_float f then W.float_unary f W.trunc ⨾ H.from_float f)) (at a x w)
+          [ i64_of (settled f (A.to_whole A.toward_zero (format f) (of_bits (format f) a))) ]
+  unfolding compute
+  whole_runs f a x w small =
+      let s = at a x w in
+      leads_then h m (leads_straight h m {vs' = [ i64_of a ]} (W.local_get 0 ⨾ done) refl)
+        (leads_then h m (to_float_runs h m s f a [] small)
+          (leads_then h m (unary_leads h m s f W.trunc a []) (to_bits_runs h m s f _ [])))
+
+  short_runs : (f : W.FloatTy) (a x w : ℕ)
+      → Leads h m (at a x w) [] (H.round_digits f) (at a x ((low (format f) + (2 ^ 64 - w)) % 2 ^ 64))
+          [ i64_of ((settled f (round (format f) false (half_word (digits_word f a x) ((low (format f) + (2 ^ 64 - w)) % 2 ^ 64)) 1)
+             + a / 2 ^ (H.sign_place f % 64) * 2 ^ (H.sign_place f % 64) % 2 ^ 64) % 2 ^ 64) ]
+  unfolding compute
+  short_runs W.f32 a x w = leads_straight h m _ refl
+  short_runs W.f64 a x w = leads_straight h m _ refl
+
+  -- The digits' part, up to the choice between the two.
+  starts : (f : W.FloatTy) (a : ℕ)
+      → Leads h m (at a 0 0) []
+          (H.field_code f 0 then W.local_set 1 ⨾ (H.weight_code f 1 then W.local_set 2 ⨾ W.local_get 2 ⨾ W.const (i64_of (low (format f))) ⨾ W.compare W.i64 (W.lt W.unsigned) ⨾ done))
+          (at a (field_word f a) (weight_word (field_word f a))) [ W.i32_of (cond (ltb (weight_word (field_word f a)) (low (format f))) 1 0) ]
+  unfolding compute
+  starts f a = leads_straight h m _ refl
+
+-- The word is the whole number's, however far the fraction goes.
+half_is : (d j : ℕ) → d < 2 ^ 54 → 0 < j → j < 2 ^ 64
+    → half_word d j ≡ (d + 2 ^ (j - 1)) / 2 ^ j
+half_is d j d_small positive j_small = by_test (ltb j 64)
+    (λ near.
+      let less : j < 64 = grind_qf only near in
+      let before : ((j + (2 ^ 64 - 1)) % 2 ^ 64) % 64 ≡ j - 1 = omega only (less, positive) in
+      let same : j % 64 ≡ j = omega only less in
+      let half_small : 2 ^ (j - 1) ≤ 2 ^ 62 = pow_mono {i = j - 1} {j = 62} (omega only less) in
+      let most : (d + 2 ^ (j - 1)) / 2 ^ j ≤ d + 2 ^ (j - 1) = div-le_self (d + 2 ^ (j - 1)) (2 ^ j) in
+      let inside : (d + 1 * 2 ^ (j - 1) % 2 ^ 64) % 2 ^ 64 ≡ d + 2 ^ (j - 1) = omega only (d_small, half_small) in
+      rw (near, before, same, inside) (omega only (most, d_small, half_small)))
+    (λ far.
+      let least : 2 ^ 63 ≤ 2 ^ (j - 1) = pow_mono {i = 63} {j = j - 1} (grind_qf only far) in
+      let twice : 2 ^ j ≡ 2 * 2 ^ (j - 1) = power j (1 + (j - 1)) (omega only positive) ∙ pow-add 2 1 (j - 1) in
+      let none : (d + 2 ^ (j - 1)) / 2 ^ j ≡ 0 = div-eq_of_lt (omega only (least, d_small, twice)) in
+      rw (far, none) omega)
+
+pub rounds_by : (h : Host) (m : Module) (f : W.FloatTy) → function_in m (H.round_function f) ≡ some (own (H.round_helper f))
+    → (s : State) (a : ℕ) (vs : Stack) → a < 2 * top (format f)
+    → Leads h m s (i64_of a ∷ vs) (W.call (H.round_function f) ⨾ done) s
+        (i64_of (settled f (A.to_whole A.ties_away (format f) (of_bits (format f) a))) ∷ vs)
+rounds_by h m f is_own s a vs small =
+    let (s', same, body) : Gives = by_test (ltb (weight (format f) a) (low (format f))) short long in
+    leads_as h m (ap (λ (kept : Store). record s { store = kept }) same) refl
+      (leads_call h m {args = [ i64_of a ]} is_own refl (returns_by h m body))
+  where
+    result : ℕ
+    result = settled f (A.to_whole A.ties_away (format f) (of_bits (format f) a))
+
+    first : State
+    first = at h m s.store a 0 0
+
+    Gives : Type 0
+    Gives = (s' : State) × (s'.store ≡ s.store) × Leads h m first [] (H.round_helper f).body s' [ i64_of result ]
+
+    x_is : field_word f a ≡ field (format f) a
+    x_is = field_is f a small
+
+    w_is : weight_word (field_word f a) ≡ weight (format f) a
+    w_is = ap weight_word x_is ∙ weight_is f a small
+
+    joins : (s' : State) → s'.store ≡ s.store
+        → Leads h m (at h m s.store a (field_word f a) (weight_word (field_word f a))) []
+            (cond (eqb (cond (ltb (weight_word (field_word f a)) (low (format f))) 1 0) 0)
+              (W.local_get 0 ⨾ (H.to_float f then W.float_unary f W.trunc ⨾ H.from_float f)) (H.round_digits f)) s' [ i64_of result ]
+        → Gives
+    joins s' same it = (s', same, leads_then h m (starts h m s.store f a) (leads_if h m it))
+
+    long : ltb (weight (format f) a) (low (format f)) ≡ false → Gives
+    long is =
+        let test : ltb (weight_word (field_word f a)) (low (format f)) ≡ false = ap (λ (n : ℕ). ltb n (low (format f))) w_is ∙ is in
+        let enough : low (format f) ≤ weight (format f) a = grind_qf only is in
+        joins (at h m s.store a (field_word f a) (weight_word (field_word f a))) refl
+          (rw test (leads_as h m refl (ap (λ z. [ i64_of (settled f z) ]) (whole_same (format f) a enough))
+            (whole_runs h m s.store f a (field_word f a) (weight_word (field_word f a)) small)))
+
+    short : ltb (weight (format f) a) (low (format f)) ≡ true → Gives
+    short is =
+        let test : ltb (weight_word (field_word f a)) (low (format f)) ≡ true = ap (λ (n : ℕ). ltb n (low (format f))) w_is ∙ is in
+        let less : weight (format f) a < low (format f) = grind_qf only is in
+        joins (at h m s.store a (field_word f a) ((low (format f) + (2 ^ 64 - weight_word (field_word f a))) % 2 ^ 64)) refl (rw test (leads_as h m refl (ap (λ (n : ℕ). [ i64_of n ]) (value less)) (short_runs h m s.store f a (field_word f a) (weight_word (field_word f a)))))
+      where
+        below_ones : (f : W.FloatTy) → weight (format f) a < low (format f) → field (format f) a < ones (format f)
+        below_ones W.f32 less = omega only less
+        below_ones W.f64 less = omega only less
+
+        low_small : (f : W.FloatTy) → low (format f) < 2 ^ 32
+        low_small W.f32 = omega only
+        low_small W.f64 = omega only
+
+        digits_small : (f : W.FloatTy) → digits (format f) a < 2 * hid (format f) → digits (format f) a < 2 ^ 54
+        digits_small W.f32 less = omega only less
+        digits_small W.f64 less = omega only less
+
+        value : weight (format f) a < low (format f)
+            → (settled f (round (format f) false (half_word (digits_word f a (field_word f a)) ((low (format f) + (2 ^ 64 - weight_word (field_word f a))) % 2 ^ 64)) 1)
+              + a / 2 ^ (H.sign_place f % 64) * 2 ^ (H.sign_place f % 64) % 2 ^ 64) % 2 ^ 64 ≡ result
+        value less =
+            let j = low (format f) - weight (format f) a in
+            let below = below_ones f less in
+            let few = low_small f in
+            let s_is = sign_is f a small in
+            let number = is_nan-round (format f) in
+            let j_is : (low (format f) + (2 ^ 64 - weight_word (field_word f a))) % 2 ^ 64 ≡ j =
+              ap (λ (w : ℕ). (low (format f) + (2 ^ 64 - w)) % 2 ^ 64) w_is ∙ omega only (less, few) in
+            let d_is : digits_word f a (field_word f a) ≡ digits (format f) a = ap (digits_word f a) x_is ∙ digits_are f a small in
+            let whole : half_word (digits_word f a (field_word f a)) ((low (format f) + (2 ^ 64 - weight_word (field_word f a))) % 2 ^ 64) ≡ left_of (format f) a =
+              ap (λ (d : ℕ). half_word d ((low (format f) + (2 ^ 64 - weight_word (field_word f a))) % 2 ^ 64)) d_is
+              ∙ ap (half_word (digits (format f) a)) j_is
+              ∙ half_is (digits (format f) a) j (digits_small f (parts_small (format f) a).0) (omega only less) (omega only few) in
+            let neg = leb (top (format f)) a in
+            let (signed, most) = rounded_bits (format f) neg (left_of (format f) a) 1 in
+            rw (whole, s_is, fraction_is (format f) a below less, number false (left_of (format f) a) 1, number neg (left_of (format f) a) 1)
+              (with_sign_bit f neg _ most ∙ sym signed)

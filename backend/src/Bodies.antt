@@ -27,8 +27,15 @@ from RattleLanguage.Syntax use
     return, size_from, skip, switch, system_call, table_pointer, unmap_pages, unreachable, user_abort, variant_at,
     with_storage, with_witness, ◌⨾◌ as then_body
 from RattleLanguage.Syntax use
-    BinaryOp, binary, div, eq, ge, gt, le, lt, mul, ne, rounding_cast
+    BinaryOp, UnaryOp, binary, copy_sign, div, eq, ge, gt, i8, i16, i32, i64, i128, le, lt, mul, ne, rem, rounding_cast, saturating_cast,
+    strict, truncating_cast, u8, u16, u32, u64, u128, unary
+use RattleLanguage.Syntax as Syn
+from RattleIeee.Arithmetic use ties_away, ties_even, toward_negative, toward_positive, toward_zero
+from RattleLanguage.Value use is_signed, width
+from RattleIeee.Bits use top
 from RattleIeee.Float use binary32, binary64
+from Wasm.Floats use format
+from std.Bool use Bool
 from RattleLanguage.Types use scalar
 from RattleLanguage.Syntax use Local, local_types
 from RattleLanguage.Syntax use add as Rvalue_add
@@ -61,7 +68,9 @@ from RattleLinux.SystemCalls use same_name
 from Prim.Native.String use String
 use Wasm.Syntax as W
 from Wasm.Step use same_type
-from Wasm.Syntax use Code, FloatTy, FunctionType, ValueTy, done, i32_of, int, ◌then◌, ◌⨾◌
+from Wasm.Syntax use Code, FloatTy, FunctionType, ValueTy, done, i32_of, i64_of, int, ◌then◌, ◌⨾◌
+use WasmBackend.FloatHelpers as H
+pub from WasmBackend.FloatHelpers use from_float, to_float
 from WasmBackend.Words use
     Frame, Promoted, address_code, as_address, command_code, flush_code, frame_pointer, guarded, home_access,
     small_copy, store_in, ◌>>◌, in_local, in_memory, refused, indexed_below, inside_homes, load_code, number_code, one,
@@ -107,7 +116,7 @@ host_types =
 
 -- The first function of the program's own.
 abbrev pub first_own : ℕ
-first_own = 9
+first_own = 22
 
 -- A system call goes by its number in Linux on x86-64, from Rattle's table of the calls that a
 -- program may make (`RattleLinux.Calls.allowed`). A name for one command of a call, such as
@@ -269,14 +278,6 @@ float_type (scalar (Ty.maybe_nan binary32)) = some W.f32
 float_type (scalar (Ty.maybe_nan binary64)) = some W.f64
 float_type _ = none
 
-abbrev pub to_float : FloatTy → Code
-to_float W.f32 = W.change W.wrap_i64 ⨾ W.change (W.to_float W.f32) ⨾ done
-to_float W.f64 = one (W.change (W.to_float W.f64))
-
-abbrev pub from_float : FloatTy → Code
-from_float W.f32 = W.change (W.to_int W.f32) ⨾ W.change (W.extend_i32 W.unsigned) ⨾ done
-from_float W.f64 = one (W.change (W.to_int W.f64))
-
 abbrev pub float_test : FloatTy → W.FloatComparison → Code
 float_test f c = W.float_compare f c ⨾ W.change (W.extend_i32 W.unsigned) ⨾ done
 
@@ -323,6 +324,120 @@ abbrev pub float_change : (from to : FloatTy) → Code
 float_change W.f32 W.f64 = one (W.change W.promote)
 float_change W.f64 W.f32 = one (W.change W.demote)
 float_change _ _ = done
+
+-- ---- Operations with one operand, which a word or a float goes into, and one comes out of
+
+-- What to do with the operand on the stack. `none` is a word, and a float goes in and out as one. A word that
+-- comes out is at most `most`.
+pub record Step : Type 0 where
+  pub from : Option FloatTy
+  pub code : Code
+  pub into : Option FloatTy
+  pub most : ℕ
+
+-- A helper's result, for floats that are on the stack: they go in and come out as their bits.
+abbrev pub rounded_away : FloatTy → Code
+rounded_away f = from_float f then (W.call (H.round_function f) ⨾ to_float f)
+
+-- MIR's operations, which are one instruction's but for rounding to the nearest whole number with ties away
+-- from zero. The other operations with a sign are the bootstrap backend's, but for a `maybe_nan`'s.
+abbrev pub unary_float : UnaryOp → FloatTy → Option Code
+unary_float UnaryOp.neg f = some (one (W.float_unary f W.neg))
+unary_float (UnaryOp.abs strict) f = some (one (W.float_unary f W.abs))
+unary_float (UnaryOp.sqrt _) f = some (one (W.float_unary f W.sqrt))
+unary_float (UnaryOp.to_whole _ toward_zero) f = some (one (W.float_unary f W.trunc))
+unary_float (UnaryOp.to_whole _ toward_negative) f = some (one (W.float_unary f W.floor))
+unary_float (UnaryOp.to_whole _ toward_positive) f = some (one (W.float_unary f W.ceil))
+unary_float (UnaryOp.to_whole _ ties_even) f = some (one (W.float_unary f W.nearest))
+unary_float (UnaryOp.to_whole _ ties_away) f = some (rounded_away f)
+unary_float _ _ = none
+
+abbrev pub float_step : FloatTy → Code → Step
+float_step f code = record { from = some f; code = code; into = some f; most = float_most f }
+
+abbrev pub unary_step : UnaryOp → Concrete → Option Step
+unary_step op own = bind (float_type own) λ f. bind (unary_float op f) λ code. some (float_step f code)
+
+-- How WebAssembly reads an integer's 64-bit word.
+abbrev pub sign_of : IntTy → W.Sign
+sign_of ty = cond (is_signed ty) W.signed W.unsigned
+
+-- An integer of at most 64 bits, from the low bits of its word to the whole word.
+abbrev pub widen : IntTy → Option Code
+widen u8 = some (number_code (2 ^ 8 - 1) then one (W.binary W.i64 W.and))
+widen u16 = some (number_code (2 ^ 16 - 1) then one (W.binary W.i64 W.and))
+widen u32 = some (number_code (2 ^ 32 - 1) then one (W.binary W.i64 W.and))
+widen i8 = some (one (W.change (W.extend_low W.i64 W.bits8)))
+widen i16 = some (one (W.change (W.extend_low W.i64 W.bits16)))
+widen i32 = some (one (W.change (W.extend_low W.i64 W.bits32)))
+widen u64 = some done
+widen i64 = some done
+widen _ = none
+
+-- From a float to an integer, which stops at the ends of the range: a cast that drops bits or changes nothing is
+-- the same where MIR gives it a meaning.
+-- The instructions give 32 or 64 bits, so that a shorter integer has its own ends.
+abbrev pub narrow_within : FloatTy → (least most : ℕ) → Code
+narrow_within f least most =
+    W.change (W.truncate_saturating W.i64 f W.signed) ⨾ W.const (i64_of least) ⨾ W.const (i64_of most) ⨾ W.call H.clamp_function ⨾ done
+
+abbrev pub narrow : IntTy → FloatTy → Option Code
+narrow u8 f = some (narrow_within f 0 (2 ^ 8 - 1))
+narrow u16 f = some (narrow_within f 0 (2 ^ 16 - 1))
+narrow i8 f = some (narrow_within f (2 ^ 64 - 2 ^ 7) (2 ^ 7 - 1))
+narrow i16 f = some (narrow_within f (2 ^ 64 - 2 ^ 15) (2 ^ 15 - 1))
+narrow u64 f = some (one (W.change (W.truncate_saturating W.i64 f W.unsigned)))
+narrow i64 f = some (one (W.change (W.truncate_saturating W.i64 f W.signed)))
+narrow u32 f = some (W.change (W.truncate_saturating W.i32 f W.unsigned) ⨾ W.change (W.extend_i32 W.unsigned) ⨾ done)
+narrow i32 f = some (W.change (W.truncate_saturating W.i32 f W.signed) ⨾ W.change (W.extend_i32 W.signed) ⨾ done)
+narrow _ _ = none
+
+-- The most that an integer's word can be.
+abbrev pub int_most : IntTy → ℕ
+int_most ty = cond (is_signed ty) (mask Bits64) (2 ^ width ty - 1)
+
+abbrev pub int_type : Concrete → Option IntTy
+int_type (scalar (Ty.int ty)) = some ty
+int_type _ = none
+
+abbrev pub from_int_step : IntTy → (new : Concrete) → Option Step
+from_int_step ty new = do
+  f ← float_type new
+  widened ← widen ty
+  some (record {
+    from = none;
+    code = widened then one (W.change (W.convert f W.i64 (sign_of ty)));
+    into = some f;
+    most = float_most f;
+  })
+
+abbrev pub to_int_step : (old : Concrete) → IntTy → Option Step
+to_int_step old ty = do
+  f ← float_type old
+  code ← narrow ty f
+  some (record { from = some f; code = code; into = none; most = int_most ty })
+
+-- A cast between an integer and a float.
+abbrev pub cast_step : (old new : Concrete) → Option Step
+cast_step old new = elim (int_type old) [
+  | some ty ↦ from_int_step ty new
+  | none ↦ bind (int_type new) (to_int_step old)
+]
+
+-- The operations that take floats as their words, given each operand's code. A sign's copy keeps a NaN's bits.
+abbrev pub words_operation : BinaryOp → FloatTy → (first second : Code) → Option Code
+words_operation copy_sign f first second = some (
+  first then W.const (i64_of (top (format f) - 1)) ⨾ W.binary W.i64 W.and
+    ⨾ (second then W.const (i64_of (63 - H.sign_place f)) ⨾ W.binary W.i64 W.shl ⨾ W.const (i64_of 63) ⨾ W.binary W.i64 (W.shr W.unsigned)
+      ⨾ W.const (i64_of (H.sign_place f)) ⨾ W.binary W.i64 W.shl ⨾ W.binary W.i64 W.add ⨾ done))
+words_operation (rem _) f first second = some (first then (second then one (W.call (H.rem_function f))))
+words_operation _ _ _ _ = none
+
+-- Whether an integer of 128 bits has a sign.
+abbrev pub long_type : Concrete → Option Bool
+long_type (scalar (Ty.int i128)) = some true
+long_type (scalar (Ty.int u128)) = some false
+long_type _ = none
 
 -- The modulus that widens a system call's operand of this type with zeros, if it needs one; `none`
 -- for a type that a system call is not passed.
@@ -701,10 +816,75 @@ mod _ (frame : Frame) (link : Link) where
           (cond (is_two f second) (Rvalue_add mode, first, first) (mul mode, first, second))
     as_sum _ op first second = (op, first, second)
 
-    -- A float operation or rounding cast: each operand comes from its `f64` local or its word, and the
-    -- result goes where `keep_float` or `keep_in` has it. An `f64` result stays a float until it is kept.
-    abbrev pub float_code : (to : ℕ) → Rvalue → Option Code
-    float_code to (binary op ty a b) = do
+    abbrev pub value_pushed : Option FloatTy → Operand → Option Code
+    value_pushed none a = bind (argument_word context plan a) (word_code frame)
+    value_pushed (some f) a = bind (as_word context plan a) (float_pushed f)
+
+    abbrev pub value_kept : Option FloatTy → (most : ℕ) → Home → Option Code
+    value_kept none most home = keep_most most home
+    value_kept (some f) _ home = cast_keep f home
+
+    abbrev pub step_code : Option Step → (to : ℕ) → Operand → Option Code
+    step_code step to a = do
+      it ← step
+      home ← plan.home to
+      pushed ← value_pushed it.from a
+      kept ← value_kept it.into it.most home
+      some (pushed then it.code then kept)
+
+    -- Where a float's word goes that `made` leaves.
+    abbrev pub word_kept : (f : FloatTy) → (made : Code) → (to : ℕ) → Option Code
+    word_kept f made to = do
+      home ← plan.home to
+      kept ← keep_most (float_most f) home
+      some (made then kept)
+
+    -- From an integer of 128 bits, which is two words.
+    abbrev pub long_code : (old new : Ty) → (to : ℕ) → Operand → Option Code
+    long_code old new to a = do
+      signed ← concrete context old >>= long_type
+      f ← concrete context new >>= float_type
+      halves ← halves_of plan a
+      lo ← word_code frame halves.0
+      hi ← word_code frame halves.1
+      word_kept f (lo then (hi then W.const (i64_of (cond signed 1 0)) ⨾ W.call (H.long_function f) ⨾ done)) to
+
+    abbrev pub cast_code : (old new : Ty) → (to : ℕ) → Operand → Option Code
+    cast_code old new to a =
+        either (step_code (bind (concrete context old) λ from. bind (concrete context new) λ into. cast_step from into) to a)
+          λ _. long_code old new to a
+
+    abbrev pub words_code : BinaryOp → Ty → (a b : Operand) → (to : ℕ) → Option Code
+    words_code op ty a b to = do
+      f ← concrete context ty >>= float_type
+      first ← value_pushed none a
+      second ← value_pushed none b
+      made ← words_operation op f first second
+      word_kept f made to
+
+    abbrev pub mul_add_code : Ty → (a b c : Operand) → (to : ℕ) → Option Code
+    mul_add_code ty a b c to = do
+      f ← concrete context ty >>= float_type
+      first ← value_pushed none a
+      second ← value_pushed none b
+      third ← value_pushed none c
+      word_kept f (first then (second then (third then one (W.call (H.mul_add_function f))))) to
+
+    -- From a float to the nearest of another format.
+    abbrev pub rounding_code : (old new : Ty) → (to : ℕ) → Operand → Option Code
+    rounding_code old new to a = do
+      home ← plan.home to
+      from ← concrete context old >>= float_type
+      into ← concrete context new >>= float_type
+      it ← as_word context plan a
+      it' ← float_pushed from it
+      kept ← cast_keep into home
+      some (it' then float_change from into then kept)
+
+    -- A float operation: each operand comes from its `f64` local or its word, and the result goes where
+    -- `keep_float` or `keep_in` has it. An `f64` result stays a float until it is kept.
+    abbrev pub binary_code : BinaryOp → Ty → (a b : Operand) → (to : ℕ) → Option Code
+    binary_code op ty a b to = do
       home ← plan.home to
       f ← concrete context ty >>= float_type
       first ← as_word context plan a
@@ -715,14 +895,17 @@ mod _ (frame : Frame) (link : Link) where
       second' ← float_pushed f it.2
       kept ← binary_keep (float_arith it.0 f) f (operation_most it.0 f) code home
       some (first' then second' then kept)
-    float_code to (rounding_cast _ old new a) = do
-      home ← plan.home to
-      from ← concrete context old >>= float_type
-      into ← concrete context new >>= float_type
-      it ← as_word context plan a
-      it' ← float_pushed from it
-      kept ← cast_keep into home
-      some (it' then float_change from into then kept)
+
+    -- What computes with floats.
+    abbrev pub float_code : (to : ℕ) → Rvalue → Option Code
+    float_code to (binary op ty a b) = either (binary_code op ty a b to) λ _. words_code op ty a b to
+    float_code to (Syn.mul_add _ ty a b c) = mul_add_code ty a b c to
+    float_code to (rounding_cast _ old new a) =
+        either (rounding_code old new to a) λ _. cast_code old new to a
+    float_code to (unary op ty a) = step_code (bind (concrete context ty) (unary_step op)) to a
+    float_code to (Syn.cast old new a) = cast_code old new to a
+    float_code to (truncating_cast old new a) = cast_code old new to a
+    float_code to (saturating_cast old new a) = cast_code old new to a
     float_code _ _ = none
 
     -- A call to the host, whose answer is the result's word.
@@ -979,7 +1162,12 @@ mod _ (frame : Frame) (link : Link) (context : Context) (plan : Plan) (bytes : �
 
   unfoldable pub rvalue_uses : (to : ℕ) → Rvalue → List Use → List Use
   rvalue_uses to (binary _ _ a b) acc = operand_uses a (operand_uses b (local_uses to acc))
+  rvalue_uses to (Syn.mul_add _ _ a b c) acc = operand_uses a (operand_uses b (operand_uses c (local_uses to acc)))
   rvalue_uses to (rounding_cast _ _ _ a) acc = operand_uses a (local_uses to acc)
+  rvalue_uses to (unary _ _ a) acc = operand_uses a (local_uses to acc)
+  rvalue_uses to (Syn.cast _ _ a) acc = operand_uses a (local_uses to acc)
+  rvalue_uses to (truncating_cast _ _ a) acc = operand_uses a (local_uses to acc)
+  rvalue_uses to (saturating_cast _ _ a) acc = operand_uses a (local_uses to acc)
   rvalue_uses to (intrinsic name operands) acc = elim (atomic frame link context plan 0 name operands to) [
     | some command ↦ command_uses command acc
     | none ↦ all_uses operands (local_uses to acc)

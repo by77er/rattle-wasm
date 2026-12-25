@@ -1,0 +1,188 @@
+-- A float's sign, exponent and digits, as `FloatHelpers` reads them from its bits, and the number that they stand for.
+
+from Prim.Native.Nat use bit_and, compare, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use WasmBackend.FloatHelpers as H
+from RattleFunction.Proofs.Blocks use by_test
+from RattleIeee.Bits use hid, nan_bits, of_bits, of_fields, ones, quiet, to_bits, top
+from RattleIeee.Float use binary32, binary64, Float, Format, down, fin, inf, is_nan, is_sign_negative, low, nan, prec, up, with_sign
+from RattleIeee.Round use nearest, odd, round, size, units
+from RattleSep.Proofs.Ieee.Fits use round-fits
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleSep.Proofs.Ieee.Nan use is_nan-round
+from RattleTriples.Tests use T
+from RattleSep.Proofs.Ieee.Fields use InFields, pattern_of, to_bits-of_fields
+from RattleIntegers.Integer use ℤ
+from RattleSep.Proofs.Ieee.Exact use HasValue, odd_sign
+from RattleSep.Proofs.Ieee.Bits use nan_bits_is, of_bits-to_bits, to_bits-lt, two_fields
+from RattleSep.Proofs.Ieee.Numbers use eqb-suc-zero
+from Wasm.Floats use format
+from Wasm.Interpreter use Host, compute
+from Wasm.Step use Stack, State
+use Wasm.Syntax as W
+from Wasm.Syntax use Module, i64_of
+from WasmBackend.Proof.Packing use flag_of, sign_word
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ (f : W.FloatTy) (a : ℕ) where
+  -- As the code computes them, from the exponent's field.
+  abbrev pub field_word : ℕ
+  field_word = bit_and (a / 2 ^ (H.digit_count f % 64)) (ones (format f))
+
+abbrev pub weight_word : (field : ℕ) → ℕ
+weight_word x = (x + (2 ^ 64 - flag_of x)) % 2 ^ 64
+
+abbrev pub digits_word : W.FloatTy → (float field : ℕ) → ℕ
+digits_word f a x = (bit_and a (hid (format f) - 1) + flag_of x * 2 ^ (H.digit_count f % 64) % 2 ^ 64) % 2 ^ 64
+
+-- The parts themselves.
+abbrev pub field : Format → ℕ → ℕ
+field f a = a % top f / hid f
+
+abbrev pub weight : Format → ℕ → ℕ
+weight f a = field f a - 1
+
+abbrev pub digits : Format → ℕ → ℕ
+digits f a = a % hid f + flag_of (field f a) * hid f
+
+mod _ (f : W.FloatTy) (a : ℕ) (small : a < 2 * top (format f)) where
+  pub field_is : field_word f a ≡ field (format f) a
+  field_is = by_type f small
+    where
+      by_type : (f : W.FloatTy) → a < 2 * top (format f) → field_word f a ≡ field (format f) a
+      by_type W.f32 small = bit_and-two-pow-sub-one 8 (a / 2 ^ 23) ∙ omega only small
+      by_type W.f64 small = bit_and-two-pow-sub-one 11 (a / 2 ^ 52) ∙ omega only small
+
+  pub weight_is : weight_word (field (format f) a) ≡ weight (format f) a
+  weight_is = by_type f
+    where
+      by_type : (f : W.FloatTy) → weight_word (field (format f) a) ≡ weight (format f) a
+      by_type W.f32 = grind_qf only
+      by_type W.f64 = grind_qf only
+
+  pub digits_are : digits_word f a (field (format f) a) ≡ digits (format f) a
+  digits_are = by_type f
+    where
+      by_type : (f : W.FloatTy) → digits_word f a (field (format f) a) ≡ digits (format f) a
+      by_type W.f32 = rw (bit_and-two-pow-sub-one 23 a) (grind_qf only)
+      by_type W.f64 = rw (bit_and-two-pow-sub-one 52 a) (grind_qf only)
+
+  pub sign_is : a / 2 ^ (H.sign_place f % 64) ≡ sign_word (leb (top (format f)) a)
+  sign_is = by_type f small
+    where
+      by_type : (f : W.FloatTy) → a < 2 * top (format f) → a / 2 ^ (H.sign_place f % 64) ≡ sign_word (leb (top (format f)) a)
+      by_type W.f32 small = grind_qf only small
+      by_type W.f64 small = grind_qf only small
+
+-- A finite float is its digits times its weight, in smallest values.
+pub record Finite (f : Format) (a : ℕ) : Type 0 where
+  pub m : ℕ
+  pub e : ℤ
+  pub is : of_bits f a ≡ fin (leb (top f) a) m e
+  pub value : m * up e * 2 ^ low f ≡ digits f a * 2 ^ weight f a * down e
+
+odd_is_finite : (d : ℕ) (s : Bool) (q k l : ℕ)
+    → (m : ℕ) × (e : ℤ) × (odd d s q k l ≡ fin s m e) × (m * up e * 2 ^ l ≡ q * 2 ^ k * down e)
+odd_is_finite d s zero k l = (_, _, refl, (odd_sign d s zero k l).1)
+odd_is_finite d s (suc q) k l = (_, _, refl, (odd_sign d s (suc q) k l).1)
+
+at_fields : (f : Format) (s : Bool) (x t : ℕ) → x < ones f
+    → (m : ℕ) × (e : ℤ) × (of_fields f s x t ≡ fin s m e) × (m * up e * 2 ^ low f ≡ (t + flag_of x * hid f) * 2 ^ (x - 1) * down e)
+at_fields f s zero t _ =
+    let (m, e, is, value) = odd_is_finite (prec f) s t 0 (low f) in (m, e, is, value ∙ omega only)
+at_fields f s (suc x) t below =
+    let (m, e, is, value) = odd_is_finite (prec f) s (hid f + t) x (low f) in
+    let normal : eqb (suc x) (ones f) ≡ false = grind_qf only below in
+    let one : t + flag_of (suc x) * hid f ≡ hid f + t = rw (eqb-suc-zero x) (omega only) in
+    let less : x ≡ suc x - 1 = omega only in
+    (m, e, rw normal is, value ∙ ap (λ (n : ℕ). n * 2 ^ x * down e) (sym one)
+      ∙ ap (λ (k : ℕ). (t + flag_of (suc x) * hid f) * 2 ^ k * down e) less)
+
+pub finite_parts : (f : Format) (a : ℕ) → field f a < ones f → Finite f a
+finite_parts f a below =
+    let (m, e, is, value) = at_fields f (leb (top f) a) (field f a) (a % hid f) below in
+    record { m = m; e = e; is = is; value = value }
+
+-- A field of all ones is an infinity's or a NaN's.
+pub special_parts : (f : Format) (a : ℕ) → field f a ≡ ones f
+    → ((s : Bool) × (of_bits f a ≡ inf s)) ⊎ (is_nan (of_bits f a) ≡ true)
+special_parts f a is = by_test (eqb (a % hid f) 0)
+    (λ none. inl (leb (top f) a, at_ones (leb (top f) a) (a % hid f) is none))
+    (λ some. inr (sym (nan_bits_is f a) ∙ grind_qf only (is, some)))
+  where
+    at_ones : (s : Bool) (t : ℕ) → field f a ≡ ones f → eqb t 0 ≡ true → of_fields f s (field f a) t ≡ inf s
+    at_ones s t is none = rw is (by_format f s t none)
+      where
+        by_format : (f : Format) (s : Bool) (t : ℕ) → eqb t 0 ≡ true → of_fields f s (ones f) t ≡ inf s
+        by_format binary32 s t none = rw none refl
+        by_format binary64 s t none = rw none refl
+
+-- What the parts can be.
+pub parts_small : (f : Format) (a : ℕ) → (digits f a < 2 * hid f) × (0 < weight f a → hid f ≤ digits f a) × (field f a ≤ ones f)
+parts_small binary32 a = (grind_qf only, grind_qf only, omega only)
+parts_small binary64 a = (grind_qf only, grind_qf only, omega only)
+
+-- Another sign changes the top bit alone.
+pub sign_bits : (f : Format) (t : Bool) (b : ℕ)
+    → to_bits f (with_sign t (of_bits f b)) ≡ b % top f + cond t (top f) 0
+sign_bits f t b = at_fields f (leb (top f) b) (b % top f / hid f) (b % hid f) (inside f)
+    ∙ omega only (two_fields f b)
+  where
+    inside : (f : Format) → InFields f (b % top f / hid f) (b % hid f)
+    inside binary32 = omega
+    inside binary64 = omega
+
+    with_fields : (f : Format) (s : Bool) (x y : ℕ) → with_sign t (of_fields f s x y) ≡ of_fields f t x y
+    with_fields f s x y = grind_qf
+
+    at_fields : (f : Format) (s : Bool) (x y : ℕ) → InFields f x y
+        → to_bits f (with_sign t (of_fields f s x y)) ≡ pattern_of f t x y
+    at_fields f s x y within = ap (to_bits f) (with_fields f s x y) ∙ to_bits-of_fields f t x y within
+
+-- ---- Rounded numbers' signs
+
+round_sign : (f : Format) (s : Bool) (n d : ℕ) → round f s n d ≡ with_sign s (round f false n d)
+round_sign f s n d = at_units (nearest (n * 2 ^ low f / (d * 2 ^ (size (n * 2 ^ low f / d) - prec f)))
+    (compare (n * 2 ^ low f % (d * 2 ^ (size (n * 2 ^ low f / d) - prec f)) * 2) (d * 2 ^ (size (n * 2 ^ low f / d) - prec f)))) (size (n * 2 ^ low f / d) - prec f)
+  where
+    at_units : (q k : ℕ) → units f s q k ≡ with_sign s (units f false q k)
+    at_units zero k = grind_qf
+    at_units (suc q) k = grind_qf
+
+pub sign_of_bits : (f : Format) (b : ℕ) → is_sign_negative (of_bits f b) ≡ leb (top f) b
+sign_of_bits f b = at_fields f (leb (top f) b) (b % top f / hid f) (b % hid f)
+  where
+    at_fields : (f : Format) (s : Bool) (x y : ℕ) → is_sign_negative (of_fields f s x y) ≡ s
+    at_fields f s x y = grind_qf
+
+-- The bits of a number that is not below zero end at the infinity's.
+number_bits : (f : Format) (z : Float) → T (fits f z) → is_nan z ≡ false → is_sign_negative z ≡ false → to_bits f z ≤ ones f * hid f
+number_bits f z fit number positive =
+    let b = to_bits f z in
+    let back = of_bits-to_bits f z fit in
+    let sign : leb (top f) b ≡ false = sym (sign_of_bits f b) ∙ ap is_sign_negative back ∙ positive in
+    let no_nan : nan_bits f b ≡ false = nan_bits_is f b ∙ ap is_nan back ∙ number in
+    by_format f b sign no_nan
+  where
+    by_format : (f : Format) (b : ℕ) → leb (top f) b ≡ false → nan_bits f b ≡ false → b ≤ ones f * hid f
+    by_format binary32 b sign no_nan = grind_qf only (sign, no_nan)
+    by_format binary64 b sign no_nan = grind_qf only (sign, no_nan)
+
+pub rounded_bits : (f : Format) (s : Bool) (n d : ℕ)
+    → (to_bits f (round f s n d) ≡ cond s (top f) 0 + to_bits f (round f false n d)) × (to_bits f (round f false n d) ≤ ones f * hid f)
+rounded_bits f s n d =
+    let b = to_bits f (round f false n d) in
+    let back = of_bits-to_bits f (round f false n d) (round-fits f false n d) in
+    let small = number_bits f (round f false n d) (round-fits f false n d) (is_nan-round f false n d)
+      (ap is_sign_negative (round_sign f false n d) ∙ unsigned (round f false n d)) in
+    (ap (to_bits f) (round_sign f s n d ∙ ap (with_sign s) (sym back)) ∙ sign_bits f s b ∙ within f s b small, small)
+  where
+    unsigned : (z : Float) → is_sign_negative (with_sign false z) ≡ false
+    unsigned _ = grind_qf
+
+    within : (f : Format) (s : Bool) (b : ℕ) → b ≤ ones f * hid f → b % top f + cond s (top f) 0 ≡ cond s (top f) 0 + b
+    within binary32 s b small = omega only small
+    within binary64 s b small = omega only small

@@ -1,0 +1,671 @@
+-- `FloatHelpers.combine_helper` gives the float nearest the sum of two numbers.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use WasmBackend.FloatHelpers as H
+from RattleFunction.Proofs.Blocks use by_test
+from RattleIeee.Arithmetic use sum
+from RattleIeee.Bits use to_bits
+from RattleIeee.Float use Float, Format
+from RattleIeee.Round use round
+from RattleSep.Proofs.Ieee.Numbers use pow_mono
+from Wasm.Floats use format
+from Wasm.Interpreter use Host, compute
+from Wasm.Step use Stack, State, Store
+use Wasm.Syntax as W
+from Wasm.Syntax use Code, Module, done, function_in, i64_of, own, ◌then◌, ◌⨾◌
+from WasmBackend.Proof.Calling use leads_call
+from WasmBackend.Proof.Helping use returns_by
+from WasmBackend.Proof.Near use Near, jam, near_exact, near_jam, near_then
+from WasmBackend.Proof.Packing use Stands, flag_of, or_last, or_none, packs_by, power, same_zero, sign_word
+from WasmBackend.Proof.Runs use Leads, leads_as, leads_done, leads_if, leads_straight, leads_then
+from native.Bits use bit_and-two-pow-sub-one, two-pow-pos
+from native.Bool use eqb, leb, ltb
+from native.Nat use
+    add-mul-div_right, add-mul-mod_self_right, div-add-mod', div-le_self, div-lt_iff_lt-mul, le_of_mul-le-mul_right, lt_of_mul-lt-mul_right, mod-eq_of_lt, mod-lt, mod-mul-mod,
+    mul-le-mul_right, mul-lt-mul_of_pos_right, mul-pos, pow-add
+from std.Bool use Bool, beq, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A magnitude of two words moves down
+
+abbrev high_word : (h i : ℕ) → ℕ
+high_word h i = h / 2 ^ (i % 64)
+
+abbrev lost_word : (l i : ℕ) → ℕ
+lost_word l i = flag_of (bit_and l ((1 * 2 ^ (i % 64) % 2 ^ 64 + (2 ^ 64 - 1)) % 2 ^ 64))
+
+abbrev low_word : (h l i : ℕ) → ℕ
+low_word h l i =
+    bit_or ((l / 2 ^ (i % 64) + h * 2 ^ 1 % 2 ^ 64 * 2 ^ ((63 + (2 ^ 64 - i)) % 2 ^ 64 % 64) % 2 ^ 64) % 2 ^ 64) (lost_word l i)
+
+shifted_is : (h l i : ℕ) → h < 2 ^ 64 → l < 2 ^ 64 → i ≤ 63
+    → (high_word h i * 2 ^ 64 + low_word h l i ≡ jam (h * 2 ^ 64 + l) (2 ^ i)) × (high_word h i < 2 ^ 64) × (low_word h l i < 2 ^ 64)
+shifted_is h l i h_small l_small few =
+    let p = 2 ^ i in
+    let q = 2 ^ (63 - i) in
+    let p_positive = two-pow-pos i in
+    let pq : p * q ≡ 2 ^ 63 = sym (pow-add 2 i (63 - i)) ∙ power (i + (63 - i)) 63 (omega only few) in
+    let there : i % 64 ≡ i = omega only few in
+    let back : (63 + (2 ^ 64 - i)) % 2 ^ 64 % 64 ≡ 63 - i = omega only few in
+    let p_small : p ≤ 2 ^ 63 = pow_mono {i = i} {j = 63} few in
+    let mask : (1 * p % 2 ^ 64 + (2 ^ 64 - 1)) % 2 ^ 64 ≡ p - 1 = omega only (p_small, p_positive) in
+    let a = h / p in
+    let r = h % p in
+    let h_is : a * p + r ≡ h = div-add-mod' h p in
+    let r_small : r < p = mod-lt h p_positive in
+    let c = l / p in
+    let c_small : c < 2 * q = (div-lt_iff_lt-mul p_positive).1 (omega only (l_small, pq)) in
+    let rq : r * q + q ≤ 2 ^ 63 = omega only (mul-le-mul_right {m = suc r} {n = p} q (omega only r_small), pq) in
+    let spread : h * 2 * q ≡ 2 * (r * q) + a * 2 ^ 64 = omega only (ap (λ (n : ℕ). 2 * n * q) (sym h_is), ap (λ (n : ℕ). a * n) pq) in
+    let carried : h * 2 % 2 ^ 64 * q % 2 ^ 64 ≡ 2 * (r * q) =
+      mod-mul-mod (h * 2) q (2 ^ 64)
+      ∙ ap (λ (n : ℕ). n % 2 ^ 64) spread
+      ∙ omega only rq in
+    let M = h * 2 ^ 64 + l in
+    let as_sum : M ≡ l + (a * 2 ^ 64 + 2 * (r * q)) * p = omega only (h_is, ap (λ (n : ℕ). r * n) pq) in
+    let quotient : M / p ≡ c + (a * 2 ^ 64 + 2 * (r * q)) =
+      ap (λ (n : ℕ). n / p) as_sum ∙ add-mul-div_right l (a * 2 ^ 64 + 2 * (r * q)) p_positive in
+    let left : M % p ≡ l % p = ap (λ (n : ℕ). n % p) as_sum ∙ add-mul-mod_self_right l (a * 2 ^ 64 + 2 * (r * q)) p in
+    let word : (c + 2 * (r * q)) % 2 ^ 64 ≡ c + 2 * (r * q) = omega only (rq, c_small) in
+    let jammed = or_last (c + 2 * (r * q)) (flag_of (l % p)) grind_qf in
+    let low_is : low_word h l i ≡ c + 2 * (r * q) + cond (eqb (l % p) 0) 0 (1 - (c + 2 * (r * q)) % 2) =
+      rw (there, back, mask, bit_and-two-pow-sub-one i l, carried, word) (jammed ∙ grind_qf only) in
+    let whole : jam M p ≡ c + 2 * (r * q) + cond (eqb (l % p) 0) 0 (1 - (c + 2 * (r * q)) % 2) + a * 2 ^ 64 =
+      rw (quotient, left) (grind_qf only) in
+    let high_is : high_word h i ≡ a = ap (λ (n : ℕ). h / 2 ^ n) there in
+    let a_small : a ≤ h = div-le_self h p in
+    (rw (low_is, high_is, whole) (omega only), rw high_is (omega only (a_small, h_small)), rw low_is (grind_qf only (rq, c_small)))
+
+-- Nothing is left but the sign that something was, whatever the distance.
+near_wider : {v u u' r : ℕ} → u ≤ u' → v < 2 * u → Near v u r → Near v u' r
+near_wider {v} {u} {u'} {r} wider small near = record { above = above; below = below; at = at }
+  where
+    above : (k : ℕ) → 2 * k * u' < v → 2 * k < r
+    above zero less = near.above 0 (omega only less)
+    above (suc k) less = absurd (omega only (less, small, wider))
+
+    below : (k : ℕ) → v < 2 * k * u' → r < 2 * k
+    below zero less = absurd (omega only less)
+    below (suc k) _ = omega only (near.below 1 (omega only small))
+
+    at : (k : ℕ) → v ≡ 2 * k * u' → r ≡ 2 * k
+    at zero is = near.at 0 (omega only is)
+    at (suc k) is = absurd (omega only (is, small, wider))
+
+-- The words that the first step leaves, and how far there is to go then.
+abbrev step_high : (h j : ℕ) → ℕ
+step_high h j = cond (ltb 63 j) 0 h
+
+abbrev step_low : (h l j : ℕ) → ℕ
+step_low h l j = cond (ltb 63 j) (bit_or h (flag_of l)) l
+
+abbrev at_most_63 : ℕ → ℕ
+at_most_63 j = (63 + (2 ^ 64 - (63 + (2 ^ 64 - j)) % 2 ^ 64 * cond (ltb j 63) 1 0 % 2 ^ 64)) % 2 ^ 64
+
+abbrev step_left : ℕ → ℕ
+step_left j = cond (ltb 63 j) (at_most_63 ((j + (2 ^ 64 - 64)) % 2 ^ 64)) j
+
+-- The number of two words, `j` places down.
+abbrev down_high : (h l j : ℕ) → ℕ
+down_high h l j = high_word (step_high h j) (step_left j)
+
+abbrev down_low : (h l j : ℕ) → ℕ
+down_low h l j = low_word (step_high h j) (step_low h l j) (step_left j)
+
+pub down_is : (h l j : ℕ) → h < 2 ^ 62 → l < 2 ^ 64 → j < 2 ^ 63
+    → Near (h * 2 ^ 64 + l) (2 ^ j) (down_high h l j * 2 ^ 64 + down_low h l j) × (down_high h l j < 2 ^ 64) × (down_low h l j < 2 ^ 64)
+down_is h l j h_small l_small j_small = by_test (ltb 63 j)
+    (λ far.
+      let long : 64 ≤ j = grind_qf only far in
+      let there : (j + (2 ^ 64 - 64)) % 2 ^ 64 ≡ j - 64 = omega only (long, j_small) in
+      let i = at_most_63 (j - 64) in
+      let (few, i_is) = at_most_is (j - 64) (omega only j_small) in
+      let word = or_last h (flag_of l) grind_qf in
+      let l1 = bit_or h (flag_of l) in
+      let l1_small : l1 < 2 ^ 63 = rw word (grind_qf only h_small) in
+      let first : Near (h * 2 ^ 64 + l) (2 ^ 64) l1 =
+        subst (Near (h * 2 ^ 64 + l) (2 ^ 64)) (jam_word ∙ sym word) (near_jam (h * 2 ^ 64 + l) (2 ^ 64) omega) in
+      let (is, high_small, low_small) = shifted_is 0 l1 i omega (omega only l1_small) few in
+      let second : Near l1 (2 ^ i) (high_word 0 i * 2 ^ 64 + low_word 0 l1 i) =
+        subst (Near l1 (2 ^ i)) (ap (λ (n : ℕ). jam n (2 ^ i)) (omega only) ∙ sym is) (near_jam l1 (2 ^ i) (two-pow-pos i)) in
+      let both : Near (h * 2 ^ 64 + l) (2 ^ (64 + i)) (high_word 0 i * 2 ^ 64 + low_word 0 l1 i) =
+        subst (λ (u : ℕ). Near (h * 2 ^ 64 + l) u (high_word 0 i * 2 ^ 64 + low_word 0 l1 i)) (sym (pow-add 2 64 i)) (near_then first second) in
+      rw (far, there) (reaches i long i_is both, high_small, low_small))
+    (λ near.
+      let short : j ≤ 63 = grind_qf only near in
+      let (is, high_small, low_small) = shifted_is h l j (omega only h_small) l_small short in
+      rw near (subst (Near (h * 2 ^ 64 + l) (2 ^ j)) (sym is) (near_jam (h * 2 ^ 64 + l) (2 ^ j) (two-pow-pos j)), high_small, low_small))
+  where
+    at_most_is : (j : ℕ) → j < 2 ^ 63 → (at_most_63 j ≤ 63) × ((at_most_63 j ≡ j) ⊎ (at_most_63 j ≡ 63) × (63 ≤ j))
+    at_most_is j small = by_test (ltb j 63)
+        (λ less. let is : at_most_63 j ≡ j = rw less (grind_qf only less) in (grind_qf only (is, less), inl is))
+        (λ not_less. let is : at_most_63 j ≡ 63 = rw not_less omega in (omega only is, inr (is, grind_qf only not_less)))
+
+    jam_word : jam (h * 2 ^ 64 + l) (2 ^ 64) ≡ h + cond (eqb (flag_of l) 0) 0 (1 - h % 2)
+    jam_word = grind_qf only l_small
+
+    reaches : (i : ℕ) → 64 ≤ j → (i ≡ j - 64) ⊎ (i ≡ 63) × (63 ≤ j - 64) → {r : ℕ} → Near (h * 2 ^ 64 + l) (2 ^ (64 + i)) r → Near (h * 2 ^ 64 + l) (2 ^ j) r
+    reaches i long (inl is) {r} it = subst (λ (u : ℕ). Near (h * 2 ^ 64 + l) u r) (power (64 + i) j (omega only (is, long))) it
+    reaches i _ (inr (is, longer)) {r} it =
+        let there : 2 ^ (64 + i) ≡ 2 ^ 127 = power (64 + i) 127 (omega only is) in
+        near_wider (pow_mono {i = 64 + i} {j = j} (omega only (is, longer))) (omega only (there, h_small, l_small)) it
+
+-- Close by, no digit is lost, and further down there are fewer digits.
+pub near_facts : {M j r : ℕ} → M % 16 ≡ 0 → M < 2 ^ 126 → Near M (2 ^ j) r → (M ≡ r * 2 ^ j) ⊎ (r < 2 ^ 122)
+near_facts {M} {j} {r} digits small near = by_test (ltb j 4)
+    (λ few. inl (exact j near (grind_qf only few)))
+    (λ many.
+      let wide : 2 ^ 4 ≤ 2 ^ j = pow_mono {i = 4} {j = j} (grind_qf only many) in
+      inr (omega only (near.below (2 ^ 121) (omega only (small, wide)))))
+  where
+    exact : (j : ℕ) → Near M (2 ^ j) r → j < 4 → M ≡ r * 2 ^ j
+    exact zero near _ = omega only (near.at (M / 2) (omega only digits), digits)
+    exact (suc zero) near _ = omega only (near.at (M / 4) (omega only digits), digits)
+    exact (suc (suc zero)) near _ = omega only (near.at (M / 8) (omega only digits), digits)
+    exact (suc (suc (suc zero))) near _ = omega only (near.at (M / 16) (omega only digits), digits)
+    exact (suc (suc (suc (suc _)))) _ never = absurd (omega only never)
+
+-- ---- The sum of two magnitudes
+
+abbrev pub Even : ℕ → Type 0
+Even n = n % 2 ≡ 0
+
+half : (a : ℕ) → Even a → a ≡ 2 * (a / 2)
+half a even = omega only even
+
+apart : (c k : ℕ) → ((d : ℕ) × (c ≡ k + suc d)) ⊎ ((d : ℕ) × (k ≡ c + d))
+apart c k = by_test (ltb k c)
+    (λ less. inl (c - suc k, omega only (from_less less)))
+    (λ not_less. inr (k - c, omega only (from_not not_less)))
+  where
+    from_less : ltb k c ≡ true → k < c
+    from_less is = grind_qf only is
+    from_not : ltb k c ≡ false → c ≤ k
+    from_not is = grind_qf only is
+
+mod _ (c v u r : ℕ) (positive : 0 < u) (near : Near v u r) where
+  some_units : (d : ℕ) → 0 < suc d * u
+  some_units d = mul-pos {m = suc d} {n = u} omega positive
+
+  twice_add : Near (2 * c * u + v) u (2 * c + r)
+  twice_add = record {
+    above = λ k less. elim (apart c k) [
+      | inl (d, is) ↦ omega only is
+      | inr (d, is) ↦ let it = near.above d (omega only (less, ap (λ (n : ℕ). 2 * n * u) is)) in omega only (is, it)
+    ];
+    below = λ k less. elim (apart c k) [
+      | inl (d, is) ↦ absurd (omega only (less, ap (λ (n : ℕ). 2 * n * u) is))
+      | inr (d, is) ↦ let it = near.below d (omega only (less, ap (λ (n : ℕ). 2 * n * u) is)) in omega only (is, it)
+    ];
+    at = λ k same. elim (apart c k) [
+      | inl (d, is) ↦ absurd (omega only (same, ap (λ (n : ℕ). 2 * n * u) is, some_units d))
+      | inr (d, is) ↦ let it = near.at d (omega only (same, ap (λ (n : ℕ). 2 * n * u) is)) in omega only (is, it)
+    ];
+  }
+
+  twice_over : 2 * c * u ≤ v → Near (v - 2 * c * u) u (r - 2 * c)
+  twice_over over = record {
+    above = λ k less. let it = near.above (k + c) (omega only less) in omega only it;
+    below = λ k less. below_by k less;
+    at = λ k same. let it = near.at (k + c) (omega only (same, over)) in omega only it;
+  }
+    where
+      below_by : (k : ℕ) → v - 2 * c * u < 2 * k * u → r - 2 * c < 2 * k
+      below_by zero less = absurd (omega only less)
+      below_by (suc k) less = let it = near.below (suc k + c) (omega only (less, over)) in omega only it
+
+  twice_under : v ≤ 2 * c * u → Near (2 * c * u - v) u (2 * c - r)
+  twice_under under = record {
+    above = λ k less. elim (apart c k) [
+      | inl (d, is) ↦ let it = near.below (suc d) (omega only (less, ap (λ (n : ℕ). 2 * n * u) is)) in omega only (is, it)
+      | inr (d, is) ↦ absurd (omega only (less, ap (λ (n : ℕ). 2 * n * u) is))
+    ];
+    below = λ k less. below_by k less;
+    at = λ k same. elim (apart c k) [
+      | inl (d, is) ↦ let it = near.at (suc d) (omega only (same, under, ap (λ (n : ℕ). 2 * n * u) is)) in omega only (is, it)
+      | inr (d, is) ↦ at_by k d is same
+    ];
+  }
+    where
+      below_by : (k : ℕ) → 2 * c * u - v < 2 * k * u → 2 * c - r < 2 * k
+      below_by zero less = absurd (omega only less)
+      below_by (suc k) less = elim (apart c (suc k)) [
+        | inl (d, is) ↦ let it = near.above (suc d) (omega only (less, ap (λ (n : ℕ). 2 * n * u) is)) in omega only (is, it)
+        | inr (d, is) ↦ from_end d is
+      ]
+        where
+          from_end : (d : ℕ) → suc k ≡ c + d → 2 * c - r < 2 * suc k
+          from_end zero is = let it = near.above 0 (omega only (less, ap (λ (n : ℕ). 2 * n * u) is)) in omega only (is, it)
+          from_end (suc d) is = omega only is
+
+      at_by : (k d : ℕ) → k ≡ c + d → 2 * c * u - v ≡ 2 * k * u → 2 * c - r ≡ 2 * k
+      at_by k zero is same = let it = near.at 0 (omega only (same, under, ap (λ (n : ℕ). 2 * n * u) is)) in omega only (is, it)
+      at_by k (suc d) is same = absurd (omega only (same, ap (λ (n : ℕ). 2 * n * u) is, some_units d))
+
+-- ---- Two numbers, the second moved down to the first one's exponent
+
+take_out : (a b c : ℕ) → b ≤ a → (a - b) * c + b * c ≡ a * c
+take_out a b c le = omega only (ap (λ (n : ℕ). n * c) (split a b le))
+  where
+    split : (a b : ℕ) → b ≤ a → a - b + b ≡ a
+    split a b le = omega only le
+
+mod _ (S n1 n2 D M1 M2 e1 e2 R : ℕ) (D_positive : 0 < D) (ordered : e2 ≤ e1)
+    (first : n1 * 2 ^ S ≡ M1 * 2 ^ e1 * D) (second : n2 * 2 ^ S ≡ M2 * 2 ^ e2 * D)
+    (even : Even M1) (digits : M2 % 16 ≡ 0) (M2_small : M2 < 2 ^ 126) (top : (2 ^ 124 ≤ M1) ⊎ (e1 ≡ 0))
+    (near : Near M2 (2 ^ (e1 - e2)) R) where
+  abbrev u : ℕ
+  u = 2 ^ (e1 - e2)
+
+  abbrev c : ℕ
+  c = M1 / 2
+
+  u_positive : 0 < u
+  u_positive = two-pow-pos (e1 - e2)
+
+  twice : M1 ≡ 2 * c
+  twice = half M1 even
+
+  scale_positive : 0 < 2 ^ e1 * D
+  scale_positive = mul-pos (two-pow-pos e1) D_positive
+
+  n1_is : n1 * (2 ^ S * u) ≡ M1 * u * (2 ^ e1 * D)
+  n1_is = omega only (ap (λ (n : ℕ). n * u) first)
+
+  n2_is : n2 * (2 ^ S * u) ≡ M2 * (2 ^ e1 * D)
+  n2_is =
+      let split : 2 ^ e1 ≡ 2 ^ e2 * u = power e1 (e2 + (e1 - e2)) (omega only ordered) ∙ pow-add 2 e2 (e1 - e2) in
+      omega only (ap (λ (n : ℕ). n * u) second, ap (λ (n : ℕ). M2 * n * D) split)
+
+  -- Either no digit was lost, or the first number is much longer.
+  exact : (M2 ≡ R * u) ⊎ (R < 2 ^ 122) × (2 ^ 124 ≤ M1)
+  exact = elim top [
+    | inl long ↦ elim (near_facts {j = e1 - e2} digits M2_small near) [ inl is ↦ inl is | inr few ↦ inr (few, long) ]
+    | inr none ↦
+        let one : u ≡ 1 = power (e1 - e2) 0 (omega only none) in
+        inl (let it = subst (λ (n : ℕ). Near M2 n R) one near in
+          let is = it.at (M2 / 2) (omega only digits) in omega only (is, digits, ap (λ (n : ℕ). R * n) one))
+  ]
+
+  pub sum_stands : Stands S (n1 + n2) D (M1 + R) e1
+  sum_stands = record {
+    v = M1 * u + M2;
+    u = u;
+    u_positive = u_positive;
+    near = rw twice (twice_add c M2 u R u_positive near);
+    sure = elim exact [ inl is ↦ inl (omega only is) | inr (_, long) ↦ inr (omega only long) ];
+    value = omega only (n1_is, n2_is);
+  }
+
+  -- The two sides stand to each other as the two magnitudes do.
+  order : ((n1 < n2) × (M1 * u < M2) × (M1 < R)) ⊎ ((n1 ≡ n2) × (M2 ≡ M1 * u) × (R ≡ M1)) ⊎ ((n2 < n1) × (M2 < M1 * u) × (R < M1))
+  order = by_test (ltb n1 n2)
+      (λ is.
+        let less = numbers n1 n2 (M1 * u) M2 n1_is n2_is (grind_qf only is) in
+        inl (grind_qf only is, less, omega only (near.above c (omega only (less, ap (λ (n : ℕ). n * u) twice)), twice)))
+      (λ is. by_test (ltb n2 n1)
+        (λ over.
+          let less = numbers n2 n1 M2 (M1 * u) n2_is n1_is (grind_qf only over) in
+          inr (inr (grind_qf only over, less, omega only (near.below c (omega only (less, ap (λ (n : ℕ). n * u) twice)), twice))))
+        (λ not_over.
+          let same : n1 ≡ n2 = grind_qf only (is, not_over) in
+          let equal : M2 ≡ M1 * u = cancel_right (omega only (n1_is, n2_is, ap (λ (n : ℕ). n * (2 ^ S * u)) same)) in
+          inr (inl (same, equal, omega only (near.at c (omega only (equal, ap (λ (n : ℕ). n * u) twice)), twice)))))
+    where
+      numbers : (a b x y : ℕ) → a * (2 ^ S * u) ≡ x * (2 ^ e1 * D) → b * (2 ^ S * u) ≡ y * (2 ^ e1 * D) → a < b → x < y
+      numbers a b x y a_is b_is less =
+          lt_of_mul-lt-mul_right (2 ^ e1 * D) {m = x} {n = y}
+            (omega only (a_is, b_is, mul-lt-mul_of_pos_right {m = a} {n = b} {k = 2 ^ S * u} less (mul-pos (two-pow-pos S) u_positive)))
+
+      cancel_right : {x y : ℕ} → x * (2 ^ e1 * D) ≡ y * (2 ^ e1 * D) → x ≡ y
+      cancel_right {x} {y} same = omega only (
+        le_of_mul-le-mul_right {m = x} {n = y} {k = 2 ^ e1 * D} (omega only same) scale_positive,
+        le_of_mul-le-mul_right {m = y} {n = x} {k = 2 ^ e1 * D} (omega only same) scale_positive)
+
+  pub less_is : ltb n1 n2 ≡ ltb M1 R
+  less_is = elim order [
+    | inl (l, _, r) ↦ grind_qf only (l, r)
+    | inr (inl (l, _, r)) ↦ grind_qf only (l, r)
+    | inr (inr (l, _, r)) ↦ grind_qf only (l, r)
+  ]
+
+  pub over_stands : ltb n1 n2 ≡ true → Stands S (n2 - n1) D (R - M1) e1
+  over_stands is =
+      let (less, magnitudes, words) = at_less (grind_qf only is) in
+      record {
+        v = M2 - M1 * u;
+        u = u;
+        u_positive = u_positive;
+        near = rw twice (twice_over c M2 u R u_positive near (omega only (magnitudes, ap (λ (n : ℕ). n * u) twice)));
+        sure = elim exact [ inl is ↦ inl (omega only (is, take_out R M1 u (omega only words))) | inr (few, long) ↦ absurd (omega only (few, long, words)) ];
+        value = omega only (n1_is, n2_is, take_out n2 n1 (2 ^ S * u) (omega only less), take_out M2 (M1 * u) (2 ^ e1 * D) (omega only magnitudes));
+      }
+    where
+      at_less : n1 < n2 → (n1 < n2) × (M1 * u < M2) × (M1 < R)
+      at_less less = elim order [
+        | inl it ↦ it
+        | inr (inl (never, _, _)) ↦ absurd (omega only (less, never))
+        | inr (inr (never, _, _)) ↦ absurd (omega only (less, never))
+      ]
+
+  not_over : ltb n1 n2 ≡ false → (n2 ≤ n1) × (M2 ≤ M1 * u) × (R ≤ M1) × (ltb n2 n1 ≡ not (eqb (M1 - R) 0))
+  not_over is = elim order [
+    | inl (never, _, _) ↦ absurd (grind_qf only (is, never))
+    | inr (inl (x, y, z)) ↦ (omega only x, omega only y, omega only z, grind_qf only (x, z))
+    | inr (inr (x, y, z)) ↦ (omega only x, omega only y, omega only z, grind_qf only (x, z))
+  ]
+
+  pub under_stands : ltb n1 n2 ≡ false → Stands S (n1 - n2) D (M1 - R) e1
+  under_stands is =
+      let (numbers, magnitudes, words, _) = not_over is in
+      record {
+        v = M1 * u - M2;
+        u = u;
+        u_positive = u_positive;
+        near = rw twice (twice_under c M2 u R u_positive near (omega only (magnitudes, ap (λ (n : ℕ). n * u) twice)));
+        sure = elim exact [ inl is ↦ inl (omega only (is, take_out M1 R u words)) | inr (few, long) ↦ inr (omega only (few, long)) ];
+        value = omega only (n1_is, n2_is, take_out n1 n2 (2 ^ S * u) numbers, take_out (M1 * u) M2 (2 ^ e1 * D) magnitudes);
+      }
+
+  pub none_is : ltb n1 n2 ≡ false → ltb n2 n1 ≡ not (eqb (M1 - R) 0)
+  none_is is = (not_over is).3
+
+-- ---- What the code computes of the words
+
+abbrev sum_low : (l1 l2 : ℕ) → ℕ
+sum_low l1 l2 = (l1 + l2) % 2 ^ 64
+
+abbrev sum_high : (h1 l1 h2 l2 : ℕ) → ℕ
+sum_high h1 l1 h2 l2 = ((h1 + h2) % 2 ^ 64 + cond (ltb (sum_low l1 l2) l1) 1 0) % 2 ^ 64
+
+abbrev less_low : (l1 l2 : ℕ) → ℕ
+less_low l1 l2 = (l1 + (2 ^ 64 - l2)) % 2 ^ 64
+
+abbrev less_high : (h1 l1 h2 l2 : ℕ) → ℕ
+less_high h1 l1 h2 l2 = ((h1 + (2 ^ 64 - h2)) % 2 ^ 64 + (2 ^ 64 - cond (ltb l1 l2) 1 0)) % 2 ^ 64
+
+abbrev words_less : (h1 l1 h2 l2 : ℕ) → ℕ
+words_less h1 l1 h2 l2 = bit_or (cond (ltb h1 h2) 1 0) (bit_and (cond (eqb h1 h2) 1 0) (cond (ltb l1 l2) 1 0))
+
+mod _ (h : Host) (m : Module) (store : Store) where
+  abbrev at : (s1 h1 l1 e1 s2 h2 l2 e2 a b : ℕ) → State
+  at s1 h1 l1 e1 s2 h2 l2 e2 a b = record {
+    store = store;
+    locals = [ i64_of s1, i64_of h1, i64_of l1, i64_of e1, i64_of s2, i64_of h2, i64_of l2, i64_of e2, i64_of a, i64_of b ];
+  }
+
+  far_runs : (f : W.FloatTy) (s1 h1 l1 e1 s2 h2 l2 e2 a b : ℕ)
+      → Leads h m (at s1 h1 l1 e1 s2 h2 l2 e2 a b) []
+          (W.local_get 3 ⨾ W.local_get 7 ⨾ W.binary W.i64 W.sub ⨾ W.local_set 8 ⨾ W.const (i64_of 63) ⨾ W.local_get 8 ⨾ W.compare W.i64 (W.lt W.unsigned) ⨾ done)
+          (at s1 h1 l1 e1 s2 h2 l2 e2 ((e1 + (2 ^ 64 - e2)) % 2 ^ 64) b) [ W.i32_of (cond (ltb 63 ((e1 + (2 ^ 64 - e2)) % 2 ^ 64)) 1 0) ]
+  unfolding compute
+  far_runs f s1 h1 l1 e1 s2 h2 l2 e2 a b = leads_straight h m _ refl
+
+  word_runs : (f : W.FloatTy) (s1 h1 l1 e1 s2 h2 l2 e2 a b : ℕ)
+      → let j = (e1 + (2 ^ 64 - e2)) % 2 ^ 64 in
+        Leads h m (at s1 h1 l1 e1 s2 h2 l2 e2 a b) [] (H.combine_word f) (at s1 h1 l1 e1 s2 (step_high h2 j) (step_low h2 l2 j) e2 (step_left j) b) []
+  unfolding compute
+  word_runs f s1 h1 l1 e1 s2 h2 l2 e2 a b =
+      leads_then h m (far_runs f s1 h1 l1 e1 s2 h2 l2 e2 a b) (leads_if h m {inner = []} (by_far (ltb 63 ((e1 + (2 ^ 64 - e2)) % 2 ^ 64))))
+    where
+      j : ℕ
+      j = (e1 + (2 ^ 64 - e2)) % 2 ^ 64
+
+      by_far : (far : Bool)
+          → Leads h m (at s1 h1 l1 e1 s2 h2 l2 e2 j b) [] (cond (eqb (cond far 1 0) 0) done (H.combine_far f))
+              (at s1 h1 l1 e1 s2 (cond far 0 h2) (cond far (bit_or h2 (flag_of l2)) l2) e2 (cond far (at_most_63 ((j + (2 ^ 64 - 64)) % 2 ^ 64)) j) b) []
+      by_far true = leads_straight h m _ refl
+      by_far false = leads_done h m
+
+  shift_runs : (f : W.FloatTy) (s1 h1 l1 e1 s2 h2 l2 e2 a b : ℕ)
+      → Leads h m (at s1 h1 l1 e1 s2 h2 l2 e2 a b) [] (H.combine_shift f) (at s1 h1 l1 e1 s2 (high_word h2 a) (low_word h2 l2 a) e2 a (lost_word l2 a)) []
+  unfolding compute
+  shift_runs f s1 h1 l1 e1 s2 h2 l2 e2 a b = leads_straight h m _ refl
+
+  sum_runs : (f : W.FloatTy) (s1 h1 l1 e1 s2 h2 l2 e2 a b : ℕ)
+      → Leads h m (at s1 h1 l1 e1 s2 h2 l2 e2 a b) [] (H.combine_sum f) (at s1 (sum_high h1 l1 h2 l2) (sum_low l1 l2) e1 s2 h2 l2 e2 a (sum_low l1 l2)) []
+  unfolding compute
+  sum_runs f s1 h1 l1 e1 s2 h2 l2 e2 a b = leads_straight h m _ refl
+
+  over_runs : (f : W.FloatTy) (s1 h1 l1 e1 s2 h2 l2 e2 a b : ℕ)
+      → Leads h m (at s1 h1 l1 e1 s2 h2 l2 e2 a b) [] (H.combine_over f) (at s2 (less_high h2 l2 h1 l1) (less_low l2 l1) e1 s2 h2 l2 e2 a b) []
+  unfolding compute
+  over_runs f s1 h1 l1 e1 s2 h2 l2 e2 a b = leads_straight h m _ refl
+
+  under_runs : (f : W.FloatTy) (s1 h1 l1 e1 s2 h2 l2 e2 a b : ℕ)
+      → Leads h m (at s1 h1 l1 e1 s2 h2 l2 e2 a b) [] (H.combine_under f)
+          (at (s1 * flag_of (bit_or (less_high h1 l1 h2 l2) (less_low l1 l2)) % 2 ^ 64) (less_high h1 l1 h2 l2) (less_low l1 l2) e1 s2 h2 l2 e2 a b) []
+  unfolding compute
+  under_runs f s1 h1 l1 e1 s2 h2 l2 e2 a b = leads_straight h m _ refl
+
+  signs_run : (s1 h1 l1 e1 s2 h2 l2 e2 a b : ℕ)
+      → Leads h m (at s1 h1 l1 e1 s2 h2 l2 e2 a b) [] (W.local_get 0 ⨾ W.local_get 4 ⨾ W.compare W.i64 W.eq ⨾ done)
+          (at s1 h1 l1 e1 s2 h2 l2 e2 a b) [ W.i32_of (cond (eqb s1 s2) 1 0) ]
+  unfolding compute
+  signs_run s1 h1 l1 e1 s2 h2 l2 e2 a b = leads_straight h m _ refl
+
+  compares : (s1 h1 l1 e1 s2 h2 l2 e2 a b : ℕ)
+      → Leads h m (at s1 h1 l1 e1 s2 h2 l2 e2 a b) []
+          (W.local_get 1 ⨾ W.local_get 5 ⨾ W.compare W.i64 (W.lt W.unsigned) ⨾ W.local_get 1 ⨾ W.local_get 5 ⨾ W.compare W.i64 W.eq
+            ⨾ W.local_get 2 ⨾ W.local_get 6 ⨾ W.compare W.i64 (W.lt W.unsigned) ⨾ W.binary W.i32 W.and ⨾ W.binary W.i32 W.or ⨾ done)
+          (at s1 h1 l1 e1 s2 h2 l2 e2 a b) [ W.i32_of (words_less h1 l1 h2 l2) ]
+  unfolding compute
+  compares s1 h1 l1 e1 s2 h2 l2 e2 a b = leads_straight h m _ refl
+
+  gives_runs : (s1 h1 l1 e1 s2 h2 l2 e2 a b : ℕ)
+      → Leads h m (at s1 h1 l1 e1 s2 h2 l2 e2 a b) [] (W.local_get 0 ⨾ W.local_get 1 ⨾ W.local_get 2 ⨾ W.local_get 3 ⨾ done)
+          (at s1 h1 l1 e1 s2 h2 l2 e2 a b) [ i64_of e1, i64_of l1, i64_of h1, i64_of s1 ]
+  unfolding compute
+  gives_runs s1 h1 l1 e1 s2 h2 l2 e2 a b = leads_straight h m _ refl
+
+-- ---- Words and magnitudes
+
+mod _ (h1 l1 h2 l2 : ℕ) (h1_small : h1 < 2 ^ 62) (l1_small : l1 < 2 ^ 64) (h2_small : h2 < 2 ^ 63) (l2_small : l2 < 2 ^ 64) where
+  abbrev one : ℕ
+  one = h1 * 2 ^ 64 + l1
+
+  abbrev two : ℕ
+  two = h2 * 2 ^ 64 + l2
+
+  sum_words : (sum_high h1 l1 h2 l2 * 2 ^ 64 + sum_low l1 l2 ≡ one + two) × (sum_high h1 l1 h2 l2 < 2 ^ 64) × (sum_low l1 l2 < 2 ^ 64)
+  sum_words = (grind_qf only (h1_small, l1_small, h2_small, l2_small), omega, omega)
+
+  words_less_is : eqb (words_less h1 l1 h2 l2) 0 ≡ not (ltb one two)
+  words_less_is = by_flags (ltb h1 h2) (eqb h1 h2) (ltb l1 l2) ∙ ap not (grind_qf only (l1_small, l2_small))
+    where
+      by_flags : (p q r : Bool) → eqb (bit_or (cond p 1 0) (bit_and (cond q 1 0) (cond r 1 0))) 0 ≡ not (p || q && r)
+      by_flags true true true = refl
+      by_flags true true false = refl
+      by_flags true false true = refl
+      by_flags true false false = refl
+      by_flags false true true = refl
+      by_flags false true false = refl
+      by_flags false false true = refl
+      by_flags false false false = refl
+
+less_words : (h1 l1 h2 l2 : ℕ) → h1 < 2 ^ 64 → l1 < 2 ^ 64 → h2 < 2 ^ 64 → l2 < 2 ^ 64 → h2 * 2 ^ 64 + l2 ≤ h1 * 2 ^ 64 + l1
+    → (less_high h1 l1 h2 l2 * 2 ^ 64 + less_low l1 l2 ≡ h1 * 2 ^ 64 + l1 - (h2 * 2 ^ 64 + l2)) × (less_high h1 l1 h2 l2 < 2 ^ 64) × (less_low l1 l2 < 2 ^ 64)
+less_words h1 l1 h2 l2 h1_small l1_small h2_small l2_small le = (grind_qf only (h1_small, l1_small, h2_small, l2_small, le), omega, omega)
+
+-- Nothing has no sign.
+sign_left : (s : Bool) (h l : ℕ) → sign_word s * flag_of (bit_or h l) % 2 ^ 64 ≡ sign_word (s && not (eqb (h * 2 ^ 64 + l) 0))
+sign_left false h l = omega only
+sign_left true h l =
+    let same : eqb (bit_or h l) 0 ≡ eqb (h * 2 ^ 64 + l) 0 =
+      same_zero (bit_or h l) (h * 2 ^ 64 + l) (λ none. omega only (or_none h l none)) (λ none. none_of h l none) in
+    rw same (grind_qf only)
+  where
+    none_of : (h l : ℕ) → h * 2 ^ 64 + l ≡ 0 → bit_or h l ≡ 0
+    none_of zero zero _ = refl
+    none_of zero (suc _) never = absurd (omega only never)
+    none_of (suc _) _ never = absurd (omega only never)
+
+-- ---- What the helper gives
+
+-- `n / D` is the number that two words and an exponent stand for: its digits start near the top of the first word, or
+-- there are none.
+pub record Magnitude (n D hi lo e : ℕ) : Type 0 where
+  pub high_small : hi < 2 ^ 62
+  pub low_small : lo < 2 ^ 64
+  pub value : n * 2 ^ H.scale ≡ (hi * 2 ^ 64 + lo) * 2 ^ e * D
+  pub digits : (hi * 2 ^ 64 + lo) % 16 ≡ 0
+  pub long : (2 ^ 124 ≤ hi * 2 ^ 64 + lo) ⊎ (e ≡ 0)
+  pub room : 0 < hi * 2 ^ 64 + lo → 64 ≤ e
+  pub most : e ≤ H.scale + 2900
+
+mod _ (h : Host) (m : Module) (f : W.FloatTy) (packs : function_in m (H.pack_function f) ≡ some (own (H.pack_helper f)))
+    (store : Store) (neg1 neg2 : Bool) (h1 l1 e1 h2 l2 e2 n1 n2 D : ℕ) (D_positive : 0 < D) (ordered : e2 ≤ e1)
+    (one_is : Magnitude n1 D h1 l1 e1) (two_is : Magnitude n2 D h2 l2 e2) where
+  abbrev F : Format
+  F = format f
+
+  abbrev M1 : ℕ
+  M1 = h1 * 2 ^ 64 + l1
+
+  abbrev M2 : ℕ
+  M2 = h2 * 2 ^ 64 + l2
+
+  abbrev result : ℕ
+  result = to_bits F (sum F neg1 n1 neg2 n2 D)
+
+  -- The second number's words, moved down, and what the code left in its locals.
+  mod _ (hi lo a b : ℕ) (hi_small : hi < 2 ^ 62) (lo_small : lo < 2 ^ 64) (near : Near M2 (2 ^ (e1 - e2)) (hi * 2 ^ 64 + lo)) where
+    abbrev R : ℕ
+    R = hi * 2 ^ 64 + lo
+
+    room : 0 < M1 + R → 64 ≤ e1
+    room filled = by_test (eqb M1 0)
+        (λ none. by_test (eqb M2 0)
+          (λ no_other.
+            let nothing : R ≡ 0 = omega only (near.at 0 (omega only (from_test M2 no_other))) in
+            absurd (omega only (filled, nothing, from_test M1 none)))
+          (λ other. omega only (two_is.room (some_of M2 other), ordered)))
+        (λ first. one_is.room (some_of M1 first))
+      where
+        from_test : (n : ℕ) → eqb n 0 ≡ true → n ≡ 0
+        from_test n is = grind_qf only is
+        some_of : (n : ℕ) → eqb n 0 ≡ false → 0 < n
+        some_of n is = grind_qf only is
+
+    M2_small : M2 < 2 ^ 126
+    M2_small = omega only (two_is.high_small, two_is.low_small)
+
+    even : Even M1
+    even = omega only one_is.digits
+
+    ends : (neg : Bool) (c d num s2 : ℕ) → c < 2 ^ 64 → d < 2 ^ 64 → (0 < c * 2 ^ 64 + d → 0 < M1 + R)
+        → Stands H.scale num D (c * 2 ^ 64 + d) e1 → (b' : ℕ)
+        → Leads h m (at h m store (sign_word neg) c d e1 s2 hi lo e2 a b') []
+            (W.local_get 0 ⨾ W.local_get 1 ⨾ W.local_get 2 ⨾ W.local_get 3 ⨾ W.call (H.pack_function f) ⨾ done)
+            (at h m store (sign_word neg) c d e1 s2 hi lo e2 a b') [ i64_of (to_bits F (round F neg num D)) ]
+    ends neg c d num s2 c_small d_small filled it b' =
+        leads_then h m (gives_runs h m store (sign_word neg) c d e1 s2 hi lo e2 a b')
+          (packs_by h m f packs _ neg c d e1 num D [] c_small d_small D_positive (λ some_digit. (room (filled some_digit), one_is.most)) it)
+
+    abbrev here : State
+    here = at h m store (sign_word neg1) h1 l1 e1 (sign_word neg2) hi lo e2 a b
+
+    abbrev Ends : Code → Type 0
+    Ends code = (s' : State) × (s'.store ≡ store)
+        × Leads h m here [] code s' []
+        × Leads h m s' [] (W.local_get 0 ⨾ W.local_get 1 ⨾ W.local_get 2 ⨾ W.local_get 3 ⨾ W.call (H.pack_function f) ⨾ done) s' [ i64_of result ]
+
+    same_signs : beq neg1 neg2 ≡ true → Ends (H.combine_sum f)
+    same_signs is =
+        let (words, high, low) = sum_words h1 l1 hi lo one_is.high_small one_is.low_small (omega only hi_small) lo_small in
+        (_, refl, sum_runs h m store f (sign_word neg1) h1 l1 e1 (sign_word neg2) hi lo e2 a b,
+          (leads_as h m refl (ap (λ (x : Float). [ i64_of (to_bits F x) ]) (rw is refl))
+            (ends neg1 (sum_high h1 l1 hi lo) (sum_low l1 lo) (n1 + n2) (sign_word neg2) high low (λ filled. omega only (filled, words))
+              (subst (λ (n : ℕ). Stands H.scale (n1 + n2) D n e1) (sym words)
+                (sum_stands H.scale n1 n2 D M1 M2 e1 e2 R D_positive ordered one_is.value two_is.value even two_is.digits M2_small one_is.long near)) (sum_low l1 lo))))
+
+    abbrev is_less : ltb n1 n2 ≡ ltb M1 R
+    is_less = less_is H.scale n1 n2 D M1 M2 e1 e2 R D_positive ordered one_is.value two_is.value even two_is.digits M2_small one_is.long near
+
+    over : beq neg1 neg2 ≡ false → ltb M1 R ≡ true → Ends (H.combine_over f)
+    over differ is =
+        let numbers : ltb n1 n2 ≡ true = is_less ∙ is in
+        let (words, high, low) = less_words hi lo h1 l1 (omega only hi_small) lo_small (omega only one_is.high_small) one_is.low_small (grind_qf only is) in
+        (_, refl, over_runs h m store f (sign_word neg1) h1 l1 e1 (sign_word neg2) hi lo e2 a b,
+          (leads_as h m refl (ap (λ (x : Float). [ i64_of (to_bits F x) ]) (rw (differ, numbers) refl))
+            (ends neg2 (less_high hi lo h1 l1) (less_low lo l1) (n2 - n1) (sign_word neg2) high low (λ filled. omega only (filled, words))
+              (subst (λ (n : ℕ). Stands H.scale (n2 - n1) D n e1) (sym words)
+                (over_stands H.scale n1 n2 D M1 M2 e1 e2 R D_positive ordered one_is.value two_is.value even two_is.digits M2_small one_is.long near numbers)) b)))
+
+    under : beq neg1 neg2 ≡ false → ltb M1 R ≡ false → Ends (H.combine_under f)
+    under differ is =
+        let numbers : ltb n1 n2 ≡ false = is_less ∙ is in
+        let (words, high, low) = less_words h1 l1 hi lo (omega only one_is.high_small) one_is.low_small (omega only hi_small) lo_small (grind_qf only is) in
+        let none = none_is H.scale n1 n2 D M1 M2 e1 e2 R D_positive ordered one_is.value two_is.value even two_is.digits M2_small one_is.long near numbers in
+        let sign : sign_word neg1 * flag_of (bit_or (less_high h1 l1 hi lo) (less_low l1 lo)) % 2 ^ 64 ≡ sign_word (neg1 && ltb n2 n1) =
+          sign_left neg1 (less_high h1 l1 hi lo) (less_low l1 lo)
+          ∙ ap (λ (n : ℕ). sign_word (neg1 && not (eqb n 0))) words ∙ ap (λ (b : Bool). sign_word (neg1 && b)) (sym none) in
+        (_, refl,
+          (leads_as h m (ap (λ (w : ℕ). at h m store w (less_high h1 l1 hi lo) (less_low l1 lo) e1 (sign_word neg2) hi lo e2 a b) sign) refl
+            (under_runs h m store f (sign_word neg1) h1 l1 e1 (sign_word neg2) hi lo e2 a b)),
+          (leads_as h m refl (ap (λ (x : Float). [ i64_of (to_bits F x) ]) (rw (differ, numbers) refl))
+            (ends (neg1 && ltb n2 n1) (less_high h1 l1 hi lo) (less_low l1 lo) (n1 - n2) (sign_word neg2) high low (λ filled. omega only (filled, words))
+              (subst (λ (n : ℕ). Stands H.scale (n1 - n2) D n e1) (sym words)
+                (under_stands H.scale n1 n2 D M1 M2 e1 e2 R D_positive ordered one_is.value two_is.value even two_is.digits M2_small one_is.long near numbers)) b)))
+
+    signs_same : (s t : Bool) → eqb (sign_word s) (sign_word t) ≡ beq s t
+    signs_same true true = refl
+    signs_same true false = refl
+    signs_same false true = refl
+    signs_same false false = refl
+
+    abbrev choice : Code
+    choice =
+        W.local_get 1 ⨾ W.local_get 5 ⨾ W.compare W.i64 (W.lt W.unsigned) ⨾ W.local_get 1 ⨾ W.local_get 5 ⨾ W.compare W.i64 W.eq
+        ⨾ W.local_get 2 ⨾ W.local_get 6 ⨾ W.compare W.i64 (W.lt W.unsigned) ⨾ W.binary W.i32 W.and ⨾ W.binary W.i32 W.or
+        ⨾ W.if W.plain (H.combine_over f) (H.combine_under f) ⨾ done
+
+    compared : (s' : State) → Leads h m here [] (cond (not (ltb M1 R)) (H.combine_under f) (H.combine_over f)) s' [] → Leads h m here [] choice s' []
+    compared s' runs =
+        leads_then h m (compares h m store (sign_word neg1) h1 l1 e1 (sign_word neg2) hi lo e2 a b)
+          (leads_if h m {inner = []} (rw (words_less_is h1 l1 hi lo one_is.high_small one_is.low_small (omega only hi_small) lo_small) runs))
+
+    all_runs : Ends (H.combine_all f)
+    all_runs = by_test (beq neg1 neg2)
+        (λ is.
+          let (s', same, runs, after) = same_signs is in
+          (s', same, leads_then h m (signs_run h m store (sign_word neg1) h1 l1 e1 (sign_word neg2) hi lo e2 a b)
+            (leads_if h m {inner = []} (rw (signs_same neg1 neg2, is) runs)), after))
+        (λ differ.
+          let inner : Ends choice = by_test (ltb M1 R)
+              (λ is. let (s', same, runs, after) = over differ is in (s', same, compared s' (rw is runs), after))
+              (λ is. let (s', same, runs, after) = under differ is in (s', same, compared s' (rw is runs), after)) in
+          let (s', same, runs, after) = inner in
+          (s', same, leads_then h m (signs_run h m store (sign_word neg1) h1 l1 e1 (sign_word neg2) hi lo e2 a b)
+            (leads_if h m {inner = []} (rw (signs_same neg1 neg2, differ) runs)), after))
+
+pub combines_by : (h : Host) (m : Module) (f : W.FloatTy)
+    → function_in m (H.pack_function f) ≡ some (own (H.pack_helper f)) → function_in m (H.combine_function f) ≡ some (own (H.combine_helper f))
+    → (s : State) (neg1 neg2 : Bool) (h1 l1 e1 h2 l2 e2 n1 n2 D : ℕ) (vs : Stack) → 0 < D → e2 ≤ e1
+    → Magnitude n1 D h1 l1 e1 → Magnitude n2 D h2 l2 e2
+    → Leads h m s
+        (i64_of e2 ∷ i64_of l2 ∷ i64_of h2 ∷ i64_of (sign_word neg2) ∷ i64_of e1 ∷ i64_of l1 ∷ i64_of h1 ∷ i64_of (sign_word neg1) ∷ vs)
+        (W.call (H.combine_function f) ⨾ done) s
+        (i64_of (to_bits (format f) (sum (format f) neg1 n1 neg2 n2 D)) ∷ vs)
+combines_by h m f packs is_own s neg1 neg2 h1 l1 e1 h2 l2 e2 n1 n2 D vs D_positive ordered one_is two_is =
+    let j = e1 - e2 in
+    let j_is : (e1 + (2 ^ 64 - e2)) % 2 ^ 64 ≡ j = omega only (ordered, one_is.most) in
+    let (near, high, low) = down_is h2 l2 j two_is.high_small two_is.low_small (omega only one_is.most) in
+    let (s', same, runs, after) =
+      all_runs h m f packs s.store neg1 neg2 h1 l1 e1 h2 l2 e2 n1 n2 D D_positive ordered one_is two_is
+        (down_high h2 l2 j) (down_low h2 l2 j) (step_left j) (lost_word (step_low h2 l2 j) (step_left j)) (high_stays (ltb 63 j)) low near in
+    let first = word_runs h m s.store f (sign_word neg1) h1 l1 e1 (sign_word neg2) h2 l2 e2 0 0 in
+    let second = shift_runs h m s.store f (sign_word neg1) h1 l1 e1 (sign_word neg2) (step_high h2 j) (step_low h2 l2 j) e2 (step_left j) 0 in
+    leads_as h m (ap (λ (kept : Store). record s { store = kept }) same) refl
+      (leads_call h m {args = [ i64_of e2, i64_of l2, i64_of h2, i64_of (sign_word neg2), i64_of e1, i64_of l1, i64_of h1, i64_of (sign_word neg1) ]} is_own refl
+        (returns_by h m
+          (leads_then h m (subst (λ (j : ℕ). Leads h m (at h m s.store (sign_word neg1) h1 l1 e1 (sign_word neg2) h2 l2 e2 0 0) [] (H.combine_word f)
+              (at h m s.store (sign_word neg1) h1 l1 e1 (sign_word neg2) (step_high h2 j) (step_low h2 l2 j) e2 (step_left j) 0) []) j_is first)
+            (leads_then h m second (leads_then h m runs after)))))
+  where
+    high_stays : (far : Bool) → high_word (cond far 0 h2) (step_left (e1 - e2)) < 2 ^ 62
+    high_stays true = omega only (div-le_self 0 (2 ^ (step_left (e1 - e2) % 64)))
+    high_stays false = omega only (div-le_self h2 (2 ^ (step_left (e1 - e2) % 64)), two_is.high_small)

@@ -1,0 +1,160 @@
+-- `FloatHelpers.long_helper` gives the float nearest an integer of 128 bits, and `clamp_helper` keeps a signed number
+-- within bounds.
+
+from Prim.Native.Nat use zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use WasmBackend.FloatHelpers as H
+from RattleIeee.Bits use to_bits
+from RattleIeee.Round use round
+from RattleFunction.Proofs.Blocks use by_test
+from Wasm.Floats use format
+from Wasm.Interpreter use Host, compute
+from Wasm.Numbers use key
+from Wasm.Step use Stack, State, Store
+use Wasm.Syntax as W
+from Wasm.Syntax use Module, done, function_in, i64_of, own, ◌then◌, ◌⨾◌
+from WasmBackend.Proof.Calling use leads_call
+from WasmBackend.Proof.Helping use returns_by
+from WasmBackend.Proof.Near use Near, near_exact
+from WasmBackend.Proof.Packing use Stands, packs_by, sign_word
+from WasmBackend.Proof.Runs use Leads, leads_as, leads_done, leads_if, leads_straight, leads_then
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use [], ◌∷◌
+from std.Logic use inl
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- From 128 bits
+
+-- A whole number, as `pack` takes it.
+whole_stands : (S n : ℕ) → Stands S n 1 n S
+whole_stands S n = record {
+  v = n;
+  u = 1;
+  u_positive = omega;
+  near = subst (λ (k : ℕ). Near k 1 n) (omega only) (near_exact n 1 omega);
+  sure = inl (omega only);
+  value = omega only;
+}
+
+-- The number of two words, below zero if its kind is signed and its top bit is set.
+abbrev pub is_minus : (signed : Bool) (hi : ℕ) → Bool
+is_minus signed hi = signed && leb (2 ^ 63) hi
+
+abbrev pub magnitude : (below : Bool) (n : ℕ) → ℕ
+magnitude below n = cond below (2 ^ 128 - n) n
+
+mod _ (h : Host) (m : Module) (f : W.FloatTy) (store : Store) where
+  abbrev at : (lo hi s : ℕ) → State
+  at lo hi s = record { store = store; locals = [ i64_of lo, i64_of hi, i64_of s ] }
+
+  sign_runs : (lo hi s : ℕ)
+      → Leads h m (at lo hi s) [] (W.local_get 1 ⨾ W.const (i64_of 63) ⨾ W.binary W.i64 (W.shr W.unsigned) ⨾ W.local_get 2 ⨾ W.binary W.i64 W.mul ⨾ W.local_set 2 ⨾ W.local_get 2 ⨾ W.change W.wrap_i64 ⨾ done)
+          (at lo hi (hi / 2 ^ 63 * s % 2 ^ 64)) [ W.i32_of (hi / 2 ^ 63 * s % 2 ^ 64 % 2 ^ 32) ]
+  unfolding compute
+  sign_runs lo hi s = leads_straight h m _ refl
+
+  abbrev other_low : ℕ → ℕ
+  other_low lo = (0 + (2 ^ 64 - lo)) % 2 ^ 64
+
+  abbrev other_high : (lo hi : ℕ) → ℕ
+  other_high lo hi = ((0 + (2 ^ 64 - hi)) % 2 ^ 64 + (2 ^ 64 - cond (not (eqb lo 0)) 1 0)) % 2 ^ 64
+
+  negates : (lo hi s : ℕ)
+      → Leads h m (at lo hi s) []
+          (W.const (i64_of 0) ⨾ W.local_get 1 ⨾ W.binary W.i64 W.sub ⨾ W.local_get 0 ⨾ W.const (i64_of 0) ⨾ W.compare W.i64 W.ne
+            ⨾ W.change (W.extend_i32 W.unsigned) ⨾ W.binary W.i64 W.sub ⨾ W.local_set 1
+            ⨾ W.const (i64_of 0) ⨾ W.local_get 0 ⨾ W.binary W.i64 W.sub ⨾ W.local_set 0 ⨾ done)
+          (at (other_low lo) (other_high lo hi) s) []
+  unfolding compute
+  negates lo hi s = leads_straight h m _ refl
+
+  pushes : (lo hi s : ℕ)
+      → Leads h m (at lo hi s) [] (W.local_get 2 ⨾ W.local_get 1 ⨾ W.local_get 0 ⨾ W.const (i64_of H.scale) ⨾ done)
+          (at lo hi s) [ i64_of H.scale, i64_of lo, i64_of hi, i64_of s ]
+  unfolding compute
+  pushes lo hi s = leads_straight h m _ refl
+
+negated_is : (lo hi : ℕ) → lo < 2 ^ 64 → 2 ^ 63 ≤ hi → hi < 2 ^ 64
+    → ((0 + (2 ^ 64 - lo)) % 2 ^ 64 < 2 ^ 64)
+      × (((0 + (2 ^ 64 - hi)) % 2 ^ 64 + (2 ^ 64 - cond (not (eqb lo 0)) 1 0)) % 2 ^ 64 < 2 ^ 64)
+      × (((0 + (2 ^ 64 - hi)) % 2 ^ 64 + (2 ^ 64 - cond (not (eqb lo 0)) 1 0)) % 2 ^ 64 * 2 ^ 64 + (0 + (2 ^ 64 - lo)) % 2 ^ 64
+        ≡ 2 ^ 128 - (hi * 2 ^ 64 + lo))
+negated_is lo hi lo_small long hi_small = (omega, omega, grind_qf only (lo_small, long, hi_small))
+
+-- (lo hi signed) → the bits of the float nearest the number.
+pub longs_by : (h : Host) (m : Module) (f : W.FloatTy)
+    → function_in m (H.pack_function f) ≡ some (own (H.pack_helper f)) → function_in m (H.long_function f) ≡ some (own (H.long_helper f))
+    → (s : State) (signed : Bool) (lo hi : ℕ) (vs : Stack) → lo < 2 ^ 64 → hi < 2 ^ 64
+    → Leads h m s (i64_of (sign_word signed) ∷ i64_of hi ∷ i64_of lo ∷ vs) (W.call (H.long_function f) ⨾ done) s
+        (i64_of (to_bits (format f) (round (format f) (is_minus signed hi) (magnitude (is_minus signed hi) (hi * 2 ^ 64 + lo)) 1)) ∷ vs)
+longs_by h m f packs is_own s signed lo hi vs lo_small hi_small =
+    let (s', same, body) = by_sign (is_minus signed hi) refl in
+    leads_as h m (ap (λ (kept : Store). record s { store = kept }) same) refl
+      (leads_call h m {args = [ i64_of (sign_word signed), i64_of hi, i64_of lo ]} is_own refl (returns_by h m body))
+  where
+    first : State
+    first = at h m f s.store lo hi (sign_word signed)
+
+    result : Bool → ℕ
+    result below = to_bits (format f) (round (format f) below (magnitude below (hi * 2 ^ 64 + lo)) 1)
+
+    word_is : hi / 2 ^ 63 * sign_word signed % 2 ^ 64 ≡ sign_word (is_minus signed hi)
+    word_is = by_signed signed
+      where
+        by_signed : (signed : Bool) → hi / 2 ^ 63 * sign_word signed % 2 ^ 64 ≡ sign_word (is_minus signed hi)
+        by_signed true = grind_qf only hi_small
+        by_signed false = omega only
+
+    ends : (below : Bool) (lo' hi' : ℕ) → lo' < 2 ^ 64 → hi' < 2 ^ 64 → hi' * 2 ^ 64 + lo' ≡ magnitude below (hi * 2 ^ 64 + lo)
+        → Leads h m (at h m f s.store lo' hi' (sign_word below)) []
+            (W.local_get 2 ⨾ W.local_get 1 ⨾ W.local_get 0 ⨾ W.const (i64_of H.scale) ⨾ W.call (H.pack_function f) ⨾ done)
+            (at h m f s.store lo' hi' (sign_word below)) [ i64_of (result below) ]
+    ends below lo' hi' lo_small hi_small is =
+        leads_then h m (pushes h m f s.store lo' hi' (sign_word below))
+          (leads_as h m refl (ap (λ (n : ℕ). [ i64_of (to_bits (format f) (round (format f) below n 1)) ]) is)
+            (packs_by h m f packs _ below hi' lo' H.scale (hi' * 2 ^ 64 + lo') 1 [] hi_small lo_small omega (λ _. (omega, omega)) (whole_stands H.scale _)))
+
+    by_sign : (below : Bool) → is_minus signed hi ≡ below
+        → (s' : State) × (s'.store ≡ s.store) × Leads h m first [] (H.long_helper f).body s' [ i64_of (result below) ]
+    by_sign true is =
+        let long : 2 ^ 63 ≤ hi = high_bit signed is in
+        let (l, g, whole) = negated_is lo hi lo_small long hi_small in
+        (_, refl, leads_then h m (leads_as h m (ap (at h m f s.store lo hi) (word_is ∙ ap sign_word is)) (ap (λ (n : ℕ). [ W.i32_of (n % 2 ^ 32) ]) (word_is ∙ ap sign_word is)) (sign_runs h m f s.store lo hi (sign_word signed)))
+          (leads_then h m (leads_if h m {inner = []} (negates h m f s.store lo hi 1)) (ends true _ _ l g whole)))
+      where
+        high_bit : (signed : Bool) → is_minus signed hi ≡ true → 2 ^ 63 ≤ hi
+        high_bit true is = grind_qf only is
+        high_bit false never = absurd (cc only never)
+    by_sign false is =
+        (_, refl, leads_then h m (leads_as h m (ap (at h m f s.store lo hi) (word_is ∙ ap sign_word is)) (ap (λ (n : ℕ). [ W.i32_of (n % 2 ^ 32) ]) (word_is ∙ ap sign_word is)) (sign_runs h m f s.store lo hi (sign_word signed)))
+          (leads_then h m (leads_if h m {inner = []} (leads_done h m)) (ends false lo hi lo_small hi_small refl)))
+
+-- ---- Within bounds
+
+abbrev pub clamped : (n least most : ℕ) → ℕ
+clamped n least most = cond (ltb (key W.signed 64 n) (key W.signed 64 least)) least (cond (ltb (key W.signed 64 most) (key W.signed 64 n)) most n)
+
+pub clamps_by : (h : Host) (m : Module) → function_in m H.clamp_function ≡ some (own H.clamp_helper)
+    → (s : State) (n least most : ℕ) (vs : Stack)
+    → Leads h m s (i64_of most ∷ i64_of least ∷ i64_of n ∷ vs) (W.call H.clamp_function ⨾ done) s (i64_of (clamped n least most) ∷ vs)
+unfolding compute
+clamps_by h m is_own s n least most vs =
+    leads_call h m {args = [ i64_of most, i64_of least, i64_of n ]} is_own refl (returns_by h m
+      (leads_then h m (leads_straight h m (W.local_get 0 ⨾ W.local_get 1 ⨾ W.compare W.i64 (W.lt W.signed) ⨾ done) refl) (leads_if h m (by_least _ refl))))
+  where
+    here : State
+    here = record { store = s.store; locals = [ i64_of n, i64_of least, i64_of most ] }
+
+    by_most : (b : Bool) → Leads h m here [] (cond (eqb (cond b 1 0) 0) (W.local_get 0 ⨾ done) (W.local_get 2 ⨾ done)) here [ i64_of (cond b most n) ]
+    by_most true = leads_straight h m _ refl
+    by_most false = leads_straight h m _ refl
+
+    by_least : (b : Bool) → ltb (key W.signed 64 n) (key W.signed 64 least) ≡ b
+        → Leads h m here [] (cond (eqb (cond (ltb (key W.signed 64 n) (key W.signed 64 least)) 1 0) 0)
+              (W.local_get 2 ⨾ W.local_get 0 ⨾ W.compare W.i64 (W.lt W.signed) ⨾ W.if (record { parameters = []; results = [ W.int W.i64 ] }) (W.local_get 2 ⨾ done) (W.local_get 0 ⨾ done) ⨾ done)
+              (W.local_get 1 ⨾ done)) here [ i64_of (clamped n least most) ]
+    by_least true is = rw is (leads_straight h m _ refl)
+    by_least false is = rw is
+      (leads_then h m (leads_straight h m (W.local_get 2 ⨾ W.local_get 0 ⨾ W.compare W.i64 (W.lt W.signed) ⨾ done) refl)
+        (leads_if h m (by_most (ltb (key W.signed 64 most) (key W.signed 64 n)))))

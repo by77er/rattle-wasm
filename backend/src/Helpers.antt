@@ -2,7 +2,7 @@
 -- 128-bit division, and comparing two runs of bytes. They are the module's functions 6, 7 and 8,
 -- right after the host's. Their meaning is that of `RattleMiniProof.Machine.Meaning`'s
 -- `multiply_high`, `long_quotient`, `long_remainder` and `compare_bytes`, as `WasmBackend.Proof.Helping`,
--- `Dividing` and `Comparing` prove.
+-- `Dividing` and `Comparing` prove. `FloatHelpers` has the ones for floats, and the list of all of them.
 
 from Prim.Native.Nat use ℕ, ◌-◌, ◌^◌
 use Wasm.Syntax as W
@@ -153,6 +153,3 @@ compare_bytes_helper = record {
     ⨾ compare_answer;
 }
 
--- In the order of their numbers.
-abbrev pub helpers : List W.Function
-helpers = [ multiply_high_helper, long_division_helper, compare_bytes_helper ]

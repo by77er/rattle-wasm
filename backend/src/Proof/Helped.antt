@@ -1,25 +1,48 @@
--- A module whose functions 6, 7 and 8 are the helpers has what `WordCode.Helps` asks of them.
+-- A module whose functions 6 to 21 are the helpers has what `WordCode.Helps` asks of them.
 
 from Wasm.Interpreter use Host
+use Wasm.Syntax as W
 from Wasm.Syntax use Module, function_in, own
+use WasmBackend.FloatHelpers as H
 from WasmBackend.Helpers use
     compare_bytes_function, compare_bytes_helper, long_division_function, long_division_helper,
     multiply_high_function, multiply_high_helper
 from WasmBackend.Proof.Comparing use compares_by
+from WasmBackend.Proof.Converting use clamps_by, longs_by
 from WasmBackend.Proof.Dividing use quotients_by, remainders_by
 from WasmBackend.Proof.Helping use multiplies_by
+from WasmBackend.Proof.MultiplyAdd use mul_adds_by
+from WasmBackend.Proof.Remainder use rems_by
+from WasmBackend.Proof.Rounding use rounds_by
 from WasmBackend.Proof.WordCode use Helps
 from std.Option use some
 from std.Path use ◌≡◌
+
+-- What holds of each of the two float types.
+pub both : {P : W.FloatTy → Type 0} → P W.f32 → P W.f64 → (f : W.FloatTy) → P f
+both single _ W.f32 = single
+both _ double W.f64 = double
 
 pub helps_of : (h : Host) (m : Module)
     → function_in m multiply_high_function ≡ some (own multiply_high_helper)
     → function_in m long_division_function ≡ some (own long_division_helper)
     → function_in m compare_bytes_function ≡ some (own compare_bytes_helper)
+    → ((f : W.FloatTy) → function_in m (H.pack_function f) ≡ some (own (H.pack_helper f)))
+    → ((f : W.FloatTy) → function_in m (H.round_function f) ≡ some (own (H.round_helper f)))
+    → ((f : W.FloatTy) → function_in m (H.long_function f) ≡ some (own (H.long_helper f)))
+    → ((f : W.FloatTy) → function_in m (H.rem_function f) ≡ some (own (H.rem_helper f)))
+    → ((f : W.FloatTy) → function_in m (H.combine_function f) ≡ some (own (H.combine_helper f)))
+    → ((f : W.FloatTy) → function_in m (H.mul_add_function f) ≡ some (own (H.mul_add_helper f)))
+    → function_in m H.clamp_function ≡ some (own H.clamp_helper)
     → Helps h m
-helps_of h m multiply divide compare = record {
+helps_of h m multiply divide compare pack round long rem combine mul_add clamp = record {
   multiplies = multiplies_by h m multiply;
   quotients = quotients_by h m divide;
   remainders = remainders_by h m divide;
   compares = compares_by h m compare;
+  rounds = λ f. rounds_by h m f (round f);
+  longs = λ f. longs_by h m f (pack f) (long f);
+  rems = λ f. rems_by h m f (pack f) (rem f);
+  mul_adds = λ f. mul_adds_by h m f (pack f) (combine f) multiply (mul_add f);
+  clamps = clamps_by h m clamp;
 }

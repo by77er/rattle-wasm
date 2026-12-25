@@ -1,0 +1,534 @@
+-- `FloatHelpers.rem_helper` computes the remainder of two floats, as C's `fmod` does.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use WasmBackend.FloatHelpers as H
+from RattleFunction.Proofs.Blocks use by_test
+use RattleIeee.Arithmetic as A
+from RattleIeee.Bits use hid, nan_bits, of_bits, ones, to_bits, top
+from RattleIeee.Float use binary32, binary64, Float, Format, canonical_nan, down, fin, inf, is_nan, low, nan, prec, up, with_sign
+from RattleIeee.Round use round, size, units
+from RattleIntegers.Integer use ℤ
+from RattleSep.Proofs.Ieee.Bits use nan_bits_is, to_bits-of_bits
+from RattleIeee.Arithmetic use closest
+from RattleSep.Proofs.Ieee.Class use prec_pos
+from RattleSep.Proofs.Ieee.Digits use size-le, size_exact
+from RattleSep.Proofs.Ieee.Fits use down_pos, up_pos
+from RattleSep.Proofs.Ieee.Kept use drop, kept, round_is
+from RattleSep.Proofs.Ieee.Nan use is_nan-round
+from RattleSep.Proofs.Ieee.Nearest use closest_whole
+from RattleSep.Proofs.Ieee.Numbers use pow-lt, pow_mono
+from Wasm.Floats use canonical_bits, format, settled
+from Wasm.Interpreter use Host, compute
+from Wasm.Step use Stack, State, Store
+use Wasm.Syntax as W
+from Wasm.Syntax use Code, Module, done, function_in, i64_of, own, ◌then◌, ◌⨾◌
+from WasmBackend.Proof.Calling use leads_call
+from WasmBackend.Proof.FloatParts use
+    Finite, digits, digits_are, digits_word, field, field_is, field_word, finite_parts, parts_small, sign_is, special_parts,
+    weight, weight_is, weight_word
+from WasmBackend.Proof.Helping use returns_by
+from WasmBackend.Proof.Near use Near, near_exact, pow_prec, round_same, unit_bits, units_bits
+from WasmBackend.Proof.Packing use Stands, flag_of, mod_scale, no_factor, packs_by, power, sign_word
+from WasmBackend.Proof.Runs use
+    Exits, Leads, exits_after, exits_before, exits_br, exits_br_if, leads_as, leads_br_if, leads_done, leads_if, leads_loop,
+    leads_straight, leads_then, loops
+from native.Bits use bit_and-two-pow-sub-one, two-pow-pos
+from native.Bool use eqb, leb, ltb
+from native.Nat use
+    mod-eq_of_lt, mod-lt, mod-mul-mod, mul-div_cancel, mul-le-mul, mul-le-mul_right, mul-lt-mul_of_pos_right, mul-pos, mul_assoc, pow-add
+from std.Bool use Bool, cond, false, not, true, true≢false, ◌||◌
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- A float from its digits
+
+-- A finite float is what its own digits round to.
+pub digits_back : (f : Format) (a : ℕ) → a < 2 * top f → field f a < ones f
+    → to_bits f (round f (leb (top f) a) (digits f a * 2 ^ weight f a) (2 ^ low f)) ≡ a
+digits_back f a small below =
+    let d = digits f a in
+    let w = weight f a in
+    let den = 2 ^ low f in
+    let positive = two-pow-pos (low f) in
+    let (short, long, _) = parts_small f a in
+    let whole : d * 2 ^ w * den / den ≡ d * 2 ^ w = mul-div_cancel (d * 2 ^ w) positive in
+    let drops : drop (prec f) (d * 2 ^ w * den) den ≡ w = ap (λ (n : ℕ). size n - prec f) whole ∙ dropped f d w short long in
+    let keeps : kept (prec f) (d * 2 ^ w * den) den ≡ d =
+      ap (λ (k : ℕ). closest (d * 2 ^ w * den) (den * 2 ^ k)) drops
+      ∙ ap (λ (n : ℕ). closest n (den * 2 ^ w)) (omega only)
+      ∙ closest_whole d (den * 2 ^ w) (mul-pos positive (two-pow-pos w)) in
+    ap (to_bits f) (round_is f (leb (top f) a) (d * 2 ^ w) den
+      ∙ ap (λ (q : ℕ). units f (leb (top f) a) q (drop (prec f) (d * 2 ^ w * den) den)) keeps
+      ∙ ap (units f (leb (top f) a) d) drops)
+    ∙ units_bits f (leb (top f) a) d w (omega only short) long
+    ∙ together f small below
+  where
+    dropped : (f : Format) (d w : ℕ) → d < 2 * hid f → (0 < w → hid f ≤ d) → size (d * 2 ^ w) - prec f ≡ w
+    dropped f d zero short _ =
+        let few = size-le (d * 1) (prec f) (omega only (short, pow_prec f)) in omega only few
+    dropped f d (suc w) short long =
+        let more : hid f ≤ d = long omega in
+        let j = prec f - 1 + suc w in
+        let split : 2 ^ j ≡ hid f * 2 ^ suc w = pow-add 2 (prec f - 1) (suc w) in
+        let is : size (d * 2 ^ suc w) ≡ suc j = size_exact (d * 2 ^ suc w) j (rw split (mul-le-mul_right (2 ^ suc w) more))
+          (omega only (split, pow-add 2 1 j, mul-lt-mul_of_pos_right short (two-pow-pos (suc w)))) in
+        omega only (is, prec_pos f)
+
+    together : (f : Format) → a < 2 * top f → field f a < ones f
+        → cond (leb (top f) a) (top f) 0 + unit_bits f (digits f a) (weight f a) ≡ a
+    together binary32 small below = grind_qf only (small, below)
+    together binary64 small below = grind_qf only (small, below)
+
+-- ---- The remainder's value
+
+some_factor : (x c r : ℕ) → x * c ≡ r → 0 < r → 0 < x
+some_factor zero c r is positive = absurd (omega only (is, positive))
+some_factor (suc _) _ _ _ _ = omega
+
+mod _ (f : Format) (a b : ℕ) (a_is : Finite f a) (b_is : Finite f b) (some_digit : 0 < digits f b) where
+  -- The numbers, in smallest values.
+  abbrev pub dividend : ℕ
+  dividend = digits f a * 2 ^ weight f a
+
+  abbrev pub divisor : ℕ
+  divisor = digits f b * 2 ^ weight f b
+
+  divisor_positive : 0 < divisor
+  divisor_positive = mul-pos some_digit (two-pow-pos (weight f b))
+
+  pub rem_is : A.rem f (of_bits f a) (of_bits f b) ≡ round f (leb (top f) a) (dividend % divisor) (2 ^ low f)
+  rem_is =
+      let m = a_is.m in let e = a_is.e in let n = b_is.m in let d = b_is.e in
+      let N1 = m * up e * down d in
+      let N2 = n * up d * down e in
+      let D = down e * down d in
+      let L = 2 ^ low f in
+      let first : N1 * L ≡ dividend * D = omega only (ap (λ (x : ℕ). x * down d) a_is.value) in
+      let second : N2 * L ≡ divisor * D = omega only (ap (λ (x : ℕ). x * down e) b_is.value) in
+      let D_positive : 0 < D = mul-pos (down_pos e) (down_pos d) in
+      let N2_positive : 0 < N2 = some_factor N2 L (divisor * D) second (mul-pos divisor_positive D_positive) in
+      let n_positive : 0 < n = some_factor n (up d * down e) N2 (omega only) N2_positive in
+      let n_some : eqb n 0 ≡ false = grind_qf only n_positive in
+      let scaled : N1 % N2 * L ≡ dividend % divisor * D =
+        sym (mod_scale N1 N2 L N2_positive (two-pow-pos (low f)))
+        ∙ ap (λ (x : ℕ). x % (N2 * L)) first ∙ ap (λ (x : ℕ). dividend * D % x) second
+        ∙ mod_scale dividend divisor D divisor_positive D_positive in
+      rw (a_is.is, b_is.is, n_some) (round_same f (leb (top f) a) (N1 % N2) D (dividend % divisor) L D_positive (two-pow-pos (low f)) scaled)
+
+  -- Where the dividend's exponent is lower, it is less.
+  lower_less : weight f a < weight f b → dividend < divisor
+  lower_less lower =
+      let (a_short, _, _) = parts_small f a in
+      let (_, b_long, _) = parts_small f b in
+      let wide : 2 * 2 ^ weight f a ≤ 2 ^ weight f b = omega only (pow_mono {i = suc (weight f a)} {j = weight f b} lower, pow-add 2 1 (weight f a)) in
+      omega only (mul-lt-mul_of_pos_right a_short (two-pow-pos (weight f a)), mul-le-mul_right (2 ^ weight f b) (b_long (omega only lower)),
+        mul-le-mul_right (hid f) wide)
+
+  pub lower_rem : a < 2 * top f → field f a < ones f → weight f a < weight f b → to_bits f (A.rem f (of_bits f a) (of_bits f b)) ≡ a
+  lower_rem small below lower =
+      ap (to_bits f) (rem_is ∙ ap (λ (n : ℕ). round f (leb (top f) a) n (2 ^ low f)) (mod-eq_of_lt (lower_less lower)))
+      ∙ digits_back f a small below
+
+  -- What the loop leaves: digits of the divisor's exponent.
+  abbrev pub left : ℕ
+  left = digits f a * 2 ^ (weight f a - weight f b) % digits f b
+
+  pub rem_digits_are : weight f b ≤ weight f a → dividend % divisor ≡ left * 2 ^ weight f b
+  rem_digits_are higher =
+      let g = weight f a - weight f b in
+      let split : dividend ≡ digits f a * 2 ^ g * 2 ^ weight f b =
+        omega only (ap (λ (p : ℕ). digits f a * p) (power (weight f a) (g + weight f b) (omega only higher) ∙ pow-add 2 g (weight f b))) in
+      ap (λ (n : ℕ). n % divisor) split ∙ mod_scale (digits f a * 2 ^ g) (digits f b) (2 ^ weight f b) some_digit (two-pow-pos (weight f b))
+
+  -- As `pack` takes it.
+  pub rem_stands : (S : ℕ) → low f ≤ S → weight f b ≤ weight f a
+      → Stands S (dividend % divisor) (2 ^ low f) left (weight f b + (S - low f))
+  rem_stands S enough higher = record {
+    v = left;
+    u = 1;
+    u_positive = omega;
+    near = subst (λ (n : ℕ). Near n 1 left) (omega only) (near_exact left 1 omega);
+    sure = inl (omega only);
+    value =
+      let first : 2 ^ S ≡ 2 ^ (S - low f) * 2 ^ low f = power S (S - low f + low f) (omega only enough) ∙ pow-add 2 (S - low f) (low f) in
+      let second = pow-add 2 (weight f b) (S - low f) in
+      rw (rem_digits_are higher, first, second) (omega only);
+  }
+
+-- ---- What has no remainder
+
+pub rem_special : (f : Format) (a b : ℕ) → field f a ≡ ones f → is_nan (A.rem f (of_bits f a) (of_bits f b)) ≡ true
+rem_special f a b is = elim (special_parts f a is) [
+  | inl (s, inf_is) ↦ rw inf_is refl
+  | inr a_nan ↦ by_nan (of_bits f a) a_nan
+]
+  where
+    by_nan : (x : Float) → is_nan x ≡ true → is_nan (A.rem f x (of_bits f b)) ≡ true
+    by_nan (nan _ _ _) _ = refl
+    by_nan (inf _) never = absurd (cc only never)
+    by_nan (fin _ _ _) never = absurd (cc only never)
+
+-- ---- The loop
+
+-- How many digits a round takes, and what it leaves.
+abbrev taken : ℕ → ℕ
+taken g = (11 + (2 ^ 64 - (((11 + (2 ^ 64 - g)) % 2 ^ 64) * cond (ltb g 11) 1 0 % 2 ^ 64))) % 2 ^ 64
+
+taken_is : (g : ℕ) → g < 2 ^ 12 → (taken g ≤ 11) × (taken g ≤ g) × ((g - taken g + 10) / 11 ≡ (g + 10) / 11 - 1)
+taken_is g small = grind_qf only small
+
+step_is : (x g t d : ℕ) → 0 < d → d < 2 ^ 53 → t ≤ 11
+    → (x * 2 ^ g % d) * 2 ^ (t % 64) % 2 ^ 64 % d ≡ x * 2 ^ (g + t) % d
+step_is x g t d positive d_small few =
+    let same : t % 64 ≡ t = omega only few in
+    let r = x * 2 ^ g % d in
+    let less : r < d = mod-lt (x * 2 ^ g) positive in
+    let power_small : 2 ^ t ≤ 2 ^ 11 = pow_mono {i = t} {j = 11} few in
+    let fits : r * 2 ^ t < 2 ^ 64 = omega only (mul-le-mul {n₁ = r} {m₁ = 2 ^ t} {n₂ = 2 ^ 53 - 1} {m₂ = 2 ^ 11} (omega only (less, d_small)) power_small) in
+    rw (same, mod-eq_of_lt fits)
+      (mod-mul-mod (x * 2 ^ g) (2 ^ t) d ∙ ap (λ (n : ℕ). n % d) (omega only (ap (λ (p : ℕ). x * p) (pow-add 2 g t))))
+
+-- ---- The helper's run
+
+abbrev special_word : (f : W.FloatTy) (b x : ℕ) → ℕ
+special_word f b x = bit_or (cond (eqb x (ones (format f))) 1 0)
+    (cond (leb (ones (format f) * hid (format f)) ((bit_and b (top (format f) - 1) + (2 ^ 64 - 1)) % 2 ^ 64)) 1 0)
+
+mod _ (h : Host) (m : Module) (f : W.FloatTy) (store : Store) where
+  abbrev at : (a b x y r d t : ℕ) → State
+  at a b x y r d t = record { store = store; locals = [ i64_of a, i64_of b, i64_of x, i64_of y, i64_of r, i64_of d, i64_of t ] }
+
+  starts : (a b : ℕ)
+      → Leads h m (at a b 0 0 0 0 0) []
+          (H.field_code f 0 then W.local_set 2 ⨾ (H.field_code f 1 then W.local_set 3
+            ⨾ W.local_get 2 ⨾ W.const (i64_of (ones (format f))) ⨾ W.compare W.i64 W.eq
+            ⨾ W.local_get 1 ⨾ W.const (i64_of (top (format f) - 1)) ⨾ W.binary W.i64 W.and ⨾ W.const (i64_of 1) ⨾ W.binary W.i64 W.sub
+            ⨾ W.const (i64_of (ones (format f) * hid (format f))) ⨾ W.compare W.i64 (W.ge W.unsigned)
+            ⨾ W.binary W.i32 W.or ⨾ done))
+          (at a b (field_word f a) (field_word f b) 0 0 0) [ W.i32_of (special_word f b (field_word f a)) ]
+  unfolding compute
+  starts a b = leads_straight h m _ refl
+
+  parts_run : (a b x y : ℕ)
+      → Leads h m (at a b x y 0 0 0) [] (H.rem_parts f)
+          (at a b (weight_word x) (weight_word y) (digits_word f a x) (digits_word f b y) 0) []
+  unfolding compute
+  parts_run a b x y = leads_straight h m _ refl
+
+  abbrev loop_body : Code
+  loop_body = W.local_get 2 ⨾ W.eqz W.i64 ⨾ W.br_if 1 ⨾ (H.rem_round f then W.br 0 ⨾ done)
+
+  round_runs : (a b g y r d t : ℕ) → eqb d 0 ≡ false
+      → Leads h m (at a b g y r d t) [] (H.rem_round f)
+          (at a b ((g + (2 ^ 64 - taken g)) % 2 ^ 64) y (r * 2 ^ (taken g % 64) % 2 ^ 64 % d) d (taken g)) []
+  unfolding compute
+  round_runs a b g y r d t some_digit = leads_straight h m _ (rw some_digit refl)
+
+  mod _ (a b x y d G : ℕ) (d_positive : 0 < d) (d_small : d < 2 ^ 53) (G_small : G < 2 ^ 12) where
+    d_some : eqb d 0 ≡ false
+    d_some = grind_qf only d_positive
+
+    -- With g digits left to take.
+    abbrev after : (g t : ℕ) → State
+    after g t = at a b g y (x * 2 ^ (G - g) % d) d t
+
+    abbrev Inv : ℕ → State → Type 0
+    Inv k s = (g : ℕ) × (t : ℕ) × (s ≡ after g t) × (g ≤ G) × (k ≡ (g + 10) / 11)
+
+    round_exits : (g t : ℕ) → 0 < g → g ≤ G → Exits h m (after g t) [] loop_body 0 (after (g - taken g) (taken g)) []
+    unfolding compute
+    round_exits g t filled within =
+        let kept : eqb (cond (eqb g 0) 1 0) 0 ≡ true = grind_qf only filled in
+        let (few, most, _) = taken_is g (omega only (within, G_small)) in
+        let g_is : (g + (2 ^ 64 - taken g)) % 2 ^ 64 ≡ g - taken g = omega only (most, within, G_small) in
+        let r_is : x * 2 ^ (G - g) % d * 2 ^ (taken g % 64) % 2 ^ 64 % d ≡ x * 2 ^ (G - (g - taken g)) % d =
+          step_is x (G - g) (taken g) d d_positive d_small few
+          ∙ ap (λ (n : ℕ). x * 2 ^ n % d) (omega only (most, within)) in
+        exits_after h m (leads_straight h m (W.local_get 2 ⨾ W.eqz W.i64 ⨾ done) refl)
+          (exits_after h m (leads_br_if h m 1 kept)
+            (exits_after h m
+              (leads_as h m (ap (λ (n : ℕ). at a b n y (x * 2 ^ (G - g) % d * 2 ^ (taken g % 64) % 2 ^ 64 % d) d (taken g)) g_is
+                  ∙ ap (λ (n : ℕ). at a b (g - taken g) y n d (taken g)) r_is) refl
+                (round_runs a b g y (x * 2 ^ (G - g) % d) d t d_some))
+              (exits_br h m 0)))
+
+    last_exits : (t : ℕ) → Exits h m (after 0 t) [] loop_body 1 (after 0 t) []
+    unfolding compute
+    last_exits t =
+        exits_after h m (leads_straight h m (W.local_get 2 ⨾ W.eqz W.i64 ⨾ done) refl)
+          (exits_before h m (exits_br_if h m 1 refl))
+
+    again : (k : ℕ) (s : State) → Inv (suc k) s → (s₁ : State) × Exits h m s [] loop_body 0 s₁ [] × Inv k s₁
+    again k s (g, t, is, within, count) =
+        let filled : 0 < g = omega only count in
+        let (_, most, fewer) = taken_is g (omega only (within, G_small)) in
+        (after (g - taken g) (taken g),
+          subst (λ s'. Exits h m s' [] loop_body 0 (after (g - taken g) (taken g)) []) (sym is) (round_exits g t filled within),
+          (g - taken g, taken g, refl, omega only within, omega only (count, fewer)))
+
+    out : (s : State) → Inv 0 s → (s' : State) × Exits h m s [] loop_body 1 s' [] × Inv 0 s'
+    out s (g, t, is, within, count) =
+        let none : g ≡ 0 = omega only count in
+        let here : s ≡ after 0 t = is ∙ ap (λ (g : ℕ). after g t) none in
+        (s, subst (λ s'. Exits h m s' [] loop_body 1 s' []) (sym here) (last_exits t), (g, t, is, within, count))
+
+    loop_runs : (t : ℕ) × Leads h m (at a b G y (x % d) d 0) [] (W.block W.plain (W.loop W.plain loop_body ⨾ done) ⨾ done)
+        (at a b 0 y (x * 2 ^ G % d) d t) []
+    loop_runs =
+        let first : Inv ((G + 10) / 11) (after G 0) = (G, 0, refl, omega, refl) in
+        let looped = loops h m loop_body Inv (Inv 0) again out ((G + 10) / 11) (after G 0) first in
+        let (g, t, is, _, count) = looped.final in
+        let none : g ≡ 0 = omega only count in
+        let whole : after 0 t ≡ at a b 0 y (x * 2 ^ G % d) d t = ap (λ (n : ℕ). at a b 0 y (x * 2 ^ n % d) d t) omega in
+        let none_yet : G - G ≡ 0 = omega in
+        let once : x * 2 ^ (G - G) ≡ x = ap (λ (n : ℕ). x * 2 ^ n) none_yet ∙ omega in
+        let start : after G 0 ≡ at a b G y (x % d) d 0 =
+          ap (λ (n : ℕ). at a b G y (n % d) d 0) once in
+        (t, subst (λ s'. Leads h m s' [] (W.block W.plain (W.loop W.plain loop_body ⨾ done) ⨾ done) (at a b 0 y (x * 2 ^ G % d) d t) []) start
+          (leads_as h m (is ∙ ap (λ (g : ℕ). after g t) none ∙ whole) refl
+            (leads_loop h m loop_body Inv (Inv 0) again out ((G + 10) / 11) (after G 0) first)))
+
+  before_loop : (a b g y x d : ℕ) → eqb d 0 ≡ false
+      → Leads h m (at a b g y x d 0) []
+          (W.local_get 4 ⨾ W.local_get 5 ⨾ W.binary W.i64 (W.rem W.unsigned) ⨾ W.local_set 4
+            ⨾ W.local_get 2 ⨾ W.local_get 3 ⨾ W.binary W.i64 W.sub ⨾ W.local_set 2 ⨾ done)
+          (at a b ((g + (2 ^ 64 - y)) % 2 ^ 64) y (x % d) d 0) []
+  unfolding compute
+  before_loop a b g y x d some_digit = leads_straight h m _ (rw some_digit refl)
+
+  after_loop : (a b y r d t : ℕ)
+      → Leads h m (at a b 0 y r d t) []
+          (H.sign_code f 0 then W.const (i64_of 0) ⨾ W.local_get 4 ⨾ W.local_get 3 ⨾ W.const (i64_of (H.scale - low (format f))) ⨾ W.binary W.i64 W.add ⨾ done)
+          (at a b 0 y r d t) [ i64_of ((y + (H.scale - low (format f))) % 2 ^ 64), i64_of r, i64_of 0, i64_of (a / 2 ^ (H.sign_place f % 64)) ]
+  unfolding compute
+  after_loop a b y r d t = leads_straight h m _ refl
+
+-- ---- What the test sees
+
+abbrev odd_divisor : (f : W.FloatTy) (b : ℕ) → Bool
+odd_divisor f b = leb (ones (format f) * hid (format f)) ((b % top (format f) + (2 ^ 64 - 1)) % 2 ^ 64)
+
+special_is : (f : W.FloatTy) (b x : ℕ) → eqb (special_word f b x) 0 ≡ not (eqb x (ones (format f)) || odd_divisor f b)
+special_is f b x = ap (λ (n : ℕ). eqb (special_with n) 0) (masked f) ∙ by_flags (eqb x (ones (format f))) (odd_divisor f b)
+  where
+    special_with : ℕ → ℕ
+    special_with n = bit_or (cond (eqb x (ones (format f))) 1 0) (cond (leb (ones (format f) * hid (format f)) ((n + (2 ^ 64 - 1)) % 2 ^ 64)) 1 0)
+
+    masked : (f : W.FloatTy) → bit_and b (top (format f) - 1) ≡ b % top (format f)
+    masked W.f32 = bit_and-two-pow-sub-one 31 b
+    masked W.f64 = bit_and-two-pow-sub-one 63 b
+
+    by_flags : (p q : Bool) → eqb (bit_or (cond p 1 0) (cond q 1 0)) 0 ≡ not (p || q)
+    by_flags true true = refl
+    by_flags true false = refl
+    by_flags false true = refl
+    by_flags false false = refl
+
+plain_divisor : (f : W.FloatTy) (b : ℕ) → odd_divisor f b ≡ false → (nan_bits (format f) b ≡ false) × (field (format f) b < ones (format f) → 0 < digits (format f) b)
+plain_divisor W.f32 b is = (grind_qf only is, grind_qf only is)
+plain_divisor W.f64 b is = (grind_qf only is, grind_qf only is)
+
+odd_divisor_is : (f : W.FloatTy) (b : ℕ) → odd_divisor f b ≡ true
+    → (nan_bits (format f) b ≡ true) ⊎ ((digits (format f) b ≡ 0) × (field (format f) b < ones (format f)))
+odd_divisor_is W.f32 b is = by_test (eqb (b % 2 ^ 31) 0) (λ none. inr (grind_qf only none)) (λ not_none. inl (grind_qf only (is, not_none)))
+odd_divisor_is W.f64 b is = by_test (eqb (b % 2 ^ 63) 0) (λ none. inr (grind_qf only none)) (λ not_none. inl (grind_qf only (is, not_none)))
+
+rem_nan : (f : Format) (x y : Float) → is_nan y ≡ true → is_nan (A.rem f x y) ≡ true
+rem_nan f (nan _ _ _) _ _ = refl
+rem_nan f (inf _) _ _ = refl
+rem_nan f (fin _ _ _) (nan _ _ _) _ = refl
+rem_nan f (fin _ _ _) (inf _) never = absurd (cc only never)
+rem_nan f (fin _ _ _) (fin _ _ _) never = absurd (cc only never)
+
+rem_none : (f : Format) (x : Float) (b : ℕ) → digits f b ≡ 0 → field f b < ones f → is_nan (A.rem f x (of_bits f b)) ≡ true
+rem_none f x b none below =
+    let it = finite_parts f b below in
+    let nothing : it.m * (up it.e * 2 ^ low f) ≡ 0 = omega only (it.value, ap (λ (n : ℕ). n * 2 ^ weight f b * down it.e) none) in
+    let zero_is : it.m ≡ 0 = no_factor it.m (up it.e * 2 ^ low f) (mul-pos (up_pos it.e) (two-pow-pos (low f))) nothing in
+    rw it.is (by_dividend x it.m it.e zero_is)
+  where
+    by_dividend : (x : Float) (n : ℕ) (d : ℤ) {t : Bool} → n ≡ 0 → is_nan (A.rem f x (fin t n d)) ≡ true
+    by_dividend (nan _ _ _) _ _ _ = refl
+    by_dividend (inf _) _ _ _ = refl
+    by_dividend (fin _ _ _) n d is = rw is refl
+
+-- By an infinity, the remainder is the dividend.
+rem_infinite : (f : Format) (a : ℕ) (t : Bool) → field f a < ones f → A.rem f (of_bits f a) (inf t) ≡ of_bits f a
+rem_infinite f a t below = let it = finite_parts f a below in rw it.is refl
+
+pub settled_nan : (f : W.FloatTy) (x : Float) → is_nan x ≡ true → settled f x ≡ canonical_bits f
+settled_nan f x is = rw is refl
+
+pub settled_number : (f : W.FloatTy) (x : Float) → is_nan x ≡ false → settled f x ≡ to_bits (format f) x
+settled_number f x is = rw is refl
+
+-- ---- What the helper gives
+
+first_of : (x n : ℕ) (q : Bool) → x ≤ n → eqb x n || q ≡ false → x < n
+first_of x n true _ never = absurd (by_first (eqb x n) never)
+  where
+    by_first : (p : Bool) → p || true ≡ false → ⊥
+    by_first true never = cc only never
+    by_first false never = cc only never
+first_of x n false most is = grind_qf only (most, is)
+
+second_of : (p q : Bool) → p || q ≡ false → q ≡ false
+second_of true _ never = absurd (cc only never)
+second_of false _ is = is
+
+some_ones : (f : Format) → 2 < ones f
+some_ones binary32 = omega
+some_ones binary64 = omega
+
+sizes : (f : W.FloatTy) {a b : ℕ} → field (format f) a ≤ ones (format f)
+    → (digits (format f) b < 2 * hid (format f)) × (0 < weight (format f) b → hid (format f) ≤ digits (format f) b) × (field (format f) b ≤ ones (format f))
+    → (digits (format f) b < 2 ^ 53) × (weight (format f) a < 2048) × ((64 ≤ H.scale - low (format f)) × (H.scale - low (format f) ≤ H.scale))
+sizes W.f32 a_small (d_small, _, _) = (omega only d_small, omega only a_small, (omega, omega))
+sizes W.f64 a_small (d_small, _, _) = (omega only d_small, omega only a_small, (omega, omega))
+
+const_runs : (h : Host) (m : Module) (s : State) (n : ℕ) → Leads h m s [] (W.const (i64_of n) ⨾ done) s [ i64_of n ]
+unfolding compute
+const_runs h m s n = leads_straight h m _ refl
+
+dividend_runs : (h : Host) (m : Module) (f : W.FloatTy) (store : Store) (a b x y r d t : ℕ)
+    → Leads h m (at h m f store a b x y r d t) [] (W.local_get 0 ⨾ done) (at h m f store a b x y r d t) [ i64_of a ]
+unfolding compute
+dividend_runs h m f store a b x y r d t = leads_straight h m _ refl
+
+test_runs : (h : Host) (m : Module) (f : W.FloatTy) (store : Store) (a b x y r d t : ℕ)
+    → Leads h m (at h m f store a b x y r d t) [] (W.local_get 2 ⨾ W.local_get 3 ⨾ W.compare W.i64 (W.lt W.unsigned) ⨾ done)
+        (at h m f store a b x y r d t) [ W.i32_of (cond (ltb x y) 1 0) ]
+unfolding compute
+test_runs h m f store a b x y r d t = leads_straight h m _ refl
+
+pub rems_by : (h : Host) (m : Module) (f : W.FloatTy)
+    → function_in m (H.pack_function f) ≡ some (own (H.pack_helper f)) → function_in m (H.rem_function f) ≡ some (own (H.rem_helper f))
+    → (s : State) (a b : ℕ) (vs : Stack) → a < 2 * top (format f) → b < 2 * top (format f)
+    → Leads h m s (i64_of b ∷ i64_of a ∷ vs) (W.call (H.rem_function f) ⨾ done) s
+        (i64_of (settled f (A.rem (format f) (of_bits (format f) a) (of_bits (format f) b))) ∷ vs)
+rems_by h m f packs is_own s a b vs a_small b_small =
+    let (s', same, body) : Gives = by_test (eqb (field (format f) a) (ones (format f)) || odd_divisor f b) none_left some_left in
+    leads_as h m (ap (λ (kept : Store). record s { store = kept }) same) refl
+      (leads_call h m {args = [ i64_of b, i64_of a ]} is_own refl (returns_by h m body))
+  where
+    F : Format
+    F = format f
+
+    result : ℕ
+    result = settled f (A.rem F (of_bits F a) (of_bits F b))
+
+    Gives : Type 0
+    Gives = (s' : State) × (s'.store ≡ s.store) × Leads h m (at h m f s.store a b 0 0 0 0 0) [] (H.rem_helper f).body s' [ i64_of result ]
+
+    joins : (s' : State) → s'.store ≡ s.store
+        → Leads h m (at h m f s.store a b (field F a) (field F b) 0 0 0) []
+            (cond (eqb (special_word f b (field F a)) 0)
+              (H.rem_parts f then W.local_get 2 ⨾ W.local_get 3 ⨾ W.compare W.i64 (W.lt W.unsigned)
+                ⨾ W.if (record { parameters = []; results = [ W.int W.i64 ] }) (W.local_get 0 ⨾ done) (H.rem_digits f) ⨾ done)
+              (W.const (i64_of (canonical_bits f)) ⨾ done)) s' [ i64_of result ]
+        → Gives
+    joins s' same it =
+        (s', same, leads_then h m
+          (leads_as h m (ap (λ (x : ℕ). at h m f s.store a b x (field_word f b) 0 0 0) (field_is f a a_small)
+              ∙ ap (λ (y : ℕ). at h m f s.store a b (field F a) y 0 0 0) (field_is f b b_small))
+            (ap (λ (x : ℕ). [ W.i32_of (special_word f b x) ]) (field_is f a a_small)) (starts h m f s.store a b))
+          (leads_if h m it))
+
+    none_left : eqb (field F a) (ones F) || odd_divisor f b ≡ true → Gives
+    none_left is =
+        joins (at h m f s.store a b (field F a) (field F b) 0 0 0) refl
+          (rw (special_is f b (field F a), is)
+            (leads_as h m refl (ap (λ (n : ℕ). [ i64_of n ]) (sym (settled_nan f (A.rem F (of_bits F a) (of_bits F b)) no_number)))
+              (const_runs h m _ (canonical_bits f))))
+      where
+        no_number : is_nan (A.rem F (of_bits F a) (of_bits F b)) ≡ true
+        no_number = by_test (eqb (field F a) (ones F))
+          (λ last. rem_special F a b (grind_qf only last))
+          (λ not_last. elim (odd_divisor_is f b (rw not_last at is)) [
+            | inl b_nan ↦ rem_nan F (of_bits F a) (of_bits F b) (sym (nan_bits_is F b) ∙ b_nan)
+            | inr (none, below) ↦ rem_none F (of_bits F a) b none below
+          ])
+
+    some_left : eqb (field F a) (ones F) || odd_divisor f b ≡ false → Gives
+    some_left is =
+        let (s', same, runs) : Rest = by_test (ltb (weight F a) (weight F b)) lower higher in
+        joins s' same (rw (special_is f b (field F a), is)
+          (leads_then h m
+            (leads_as h m
+              (ap (λ (x : ℕ). at h m f s.store a b x (weight_word (field F b)) (digits_word f a (field F a)) (digits_word f b (field F b)) 0) (weight_is f a a_small)
+                ∙ ap (λ (y : ℕ). at h m f s.store a b (weight F a) y (digits_word f a (field F a)) (digits_word f b (field F b)) 0) (weight_is f b b_small)
+                ∙ ap (λ (r : ℕ). at h m f s.store a b (weight F a) (weight F b) r (digits_word f b (field F b)) 0) (digits_are f a a_small)
+                ∙ ap (λ (d : ℕ). at h m f s.store a b (weight F a) (weight F b) (digits F a) d 0) (digits_are f b b_small)) refl
+              (parts_run h m f s.store a b (field F a) (field F b)))
+            (leads_then h m (test_runs h m f s.store a b (weight F a) (weight F b) (digits F a) (digits F b) 0) (leads_if h m runs))))
+      where
+        parted : State
+        parted = at h m f s.store a b (weight F a) (weight F b) (digits F a) (digits F b) 0
+
+        Rest : Type 0
+        Rest = (s' : State) × (s'.store ≡ s.store)
+            × Leads h m parted [] (cond (eqb (cond (ltb (weight F a) (weight F b)) 1 0) 0) (H.rem_digits f) (W.local_get 0 ⨾ done)) s' [ i64_of result ]
+
+        a_below : field F a < ones F
+        a_below = first_of (field F a) (ones F) (odd_divisor f b) (parts_small F a).2 is
+
+        plain : (nan_bits F b ≡ false) × (field F b < ones F → 0 < digits F b)
+        plain = plain_divisor f b (second_of (eqb (field F a) (ones F)) (odd_divisor f b) is)
+
+        lower : ltb (weight F a) (weight F b) ≡ true → Rest
+        lower is =
+            (parted, refl, rw is (leads_as h m refl (ap (λ (n : ℕ). [ i64_of n ]) (sym gives))
+              (dividend_runs h m f s.store a b (weight F a) (weight F b) (digits F a) (digits F b) 0)))
+          where
+            gives : result ≡ a
+            gives = by_test (ltb (field F b) (ones F))
+                (λ below.
+                  let b_below : field F b < ones F = grind_qf only below in
+                  let a_is = finite_parts F a a_below in
+                  let b_is = finite_parts F b b_below in
+                  settled_number f _ (ap is_nan (rem_is F a b a_is b_is (plain.1 b_below)) ∙ is_nan-round F _ _ _)
+                  ∙ lower_rem F a b a_is b_is (plain.1 b_below) a_small a_below (grind_qf only is))
+                (λ not_below. elim (special_parts F b (all_ones (parts_small F b).2 not_below)) [
+                  | inl (t, inf_is) ↦
+                      ap (λ (y : Float). settled f (A.rem F (of_bits F a) y)) inf_is ∙ ap (settled f) (rem_infinite F a t a_below)
+                      ∙ settled_number f _ (ap is_nan (finite_parts F a a_below).is) ∙ to_bits-of_bits F a a_small
+                  | inr b_nan ↦ absurd (true≢false (sym b_nan ∙ sym (nan_bits_is F b) ∙ plain.0))
+                ])
+              where
+                all_ones : {x y : ℕ} → x ≤ y → ltb x y ≡ false → x ≡ y
+                all_ones le not_less = grind_qf only (le, not_less)
+
+        higher : ltb (weight F a) (weight F b) ≡ false → Rest
+        higher is =
+            let up_to : weight F b ≤ weight F a = grind_qf only is in
+            let b_below : field F b < ones F = omega only (up_to, a_below, some_ones F) in
+            let a_is = finite_parts F a a_below in
+            let b_is = finite_parts F b b_below in
+            let digit = plain.1 b_below in
+            let small = sizes f (parts_small F a).2 (parts_small F b) in
+            let G = weight F a - weight F b in
+            let G_is : (weight F a + (2 ^ 64 - weight F b)) % 2 ^ 64 ≡ G = omega only (small.1, up_to) in
+            let e = weight F b + (H.scale - low F) in
+            let e_is : (weight F b + (H.scale - low F)) % 2 ^ 64 ≡ e = omega only (small.2, small.1, up_to) in
+            let r = left F a b a_is b_is digit in
+            let r_small : r < 2 ^ 64 = omega only (mod-lt (digits F a * 2 ^ G) digit, small.0) in
+            let neg = leb (top F) a in
+            let before =
+              leads_as h m (ap (λ (g : ℕ). at h m f s.store a b g (weight F b) (digits F a % digits F b) (digits F b) 0) G_is) refl
+                (before_loop h m f s.store a b (weight F a) (weight F b) (digits F a) (digits F b) (grind_qf only digit)) in
+            let (t, loops) = loop_runs h m f s.store a b (digits F a) (weight F b) (digits F b) G digit small.0 (omega only small.1) in
+            let last = at h m f s.store a b 0 (weight F b) r (digits F b) t in
+            let after =
+              leads_as h m refl (ap (λ (n : ℕ). [ i64_of n, i64_of r, i64_of 0, i64_of (a / 2 ^ (H.sign_place f % 64)) ]) e_is
+                  ∙ ap (λ (n : ℕ). [ i64_of e, i64_of r, i64_of 0, i64_of n ]) (sign_is f a a_small))
+                (after_loop h m f s.store a b (weight F b) r (digits F b) t) in
+            let packed = packs_by h m f packs last neg 0 r e (dividend F a b a_is b_is digit % divisor F a b a_is b_is digit) (2 ^ low F) []
+              omega r_small (two-pow-pos (low F)) (λ _. (omega only small.2, omega only (small.2, small.1, up_to)))
+              (subst (λ (n : ℕ). Stands H.scale (dividend F a b a_is b_is digit % divisor F a b a_is b_is digit) (2 ^ low F) n e) (omega only)
+                (rem_stands F a b a_is b_is digit H.scale (omega only small.2) up_to)) in
+            let gives : to_bits F (round F neg (dividend F a b a_is b_is digit % divisor F a b a_is b_is digit) (2 ^ low F)) ≡ result =
+              sym (settled_number f _ (ap is_nan (rem_is F a b a_is b_is digit) ∙ is_nan-round F _ _ _) ∙ ap (to_bits F) (rem_is F a b a_is b_is digit)) in
+            (last, refl, rw is (leads_then h m before (leads_then h m loops (leads_then h m after
+              (leads_as h m refl (ap (λ (n : ℕ). [ i64_of n ]) gives) packed)))))

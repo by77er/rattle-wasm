@@ -1,0 +1,495 @@
+-- Rounding to odd, which keeps what a later rounding needs, and rounding by whole numbers.
+--
+-- `Near v u r` says that `r` stands for the fraction v / u: `r` is on the same side of every even
+-- number as v / u is. So it is v / u itself, or it is odd and less than 1 away. Dropping low digits
+-- so, and adding or taking off even numbers, keep this, and what is rounded to a multiple of 4 comes
+-- out the same from `r` as from v / u.
+
+from Prim.Native.Nat use Ordering, compare, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIeee.Arithmetic use closest
+from RattleIeee.Bits use hid, of_bits, of_fields, ones, to_bits, top
+from RattleIeee.Float use Float, Format, binary32, binary64, emax, fin, inf, low, prec
+from RattleIeee.Round use count_trailing_zeros, minus, nearest, odd, round, size, units
+from RattleSep.Proofs.Ieee.Digits use odd_after_zeros, size-gt, size-le, size-lt, size_exact, size_reaches, zeros_divide
+from RattleSep.Proofs.Ieee.Exact use odd_of_shifted
+from RattleSep.Proofs.Ieee.Fields use InFields, pattern_of, to_bits-of_fields
+from RattleSep.Proofs.Ieee.Kept use drop, kept, kept-ge, kept-le, round_is
+from RattleSep.Proofs.Ieee.Nearest use closest_same, div_same
+from RattleSep.Proofs.Ieee.Class use prec_pos
+from RattleSep.Proofs.Ieee.Numbers use lt_of_pow-lt, pow-add, pow_mono, pow_pos, pow-lt
+from native.Bool use eqb, leb, ltb
+from native.Nat use
+    div-add-mod, div-add-mod', div-eq_of_lt-le, div-lt_iff_lt-mul, le-div_iff_mul-le, le_of_mul-le-mul_right,
+    div-eq_of_lt, lt_of_mul-lt-mul_right, mod-eq_of_lt, mod-lt, mul-le-mul_right, mul-lt-mul_of_pos_right, mul-pos
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub record Near (v u r : ℕ) : Type 0 where
+  pub above : (k : ℕ) → 2 * k * u < v → 2 * k < r
+  pub below : (k : ℕ) → v < 2 * k * u → r < 2 * k
+  pub at : (k : ℕ) → v ≡ 2 * k * u → r ≡ 2 * k
+
+pub near_exact : (r u : ℕ) → 0 < u → Near (r * u) u r
+near_exact r u positive = record {
+  above = λ k less. lt_of_mul-lt-mul_right u less;
+  below = λ k less. lt_of_mul-lt-mul_right u less;
+  at = λ k same. omega only (
+    le_of_mul-le-mul_right {m = r} {n = 2 * k} {k = u} (omega only same) positive,
+    le_of_mul-le-mul_right {m = 2 * k} {n = r} {k = u} (omega only same) positive);
+}
+
+pub near_then : {v u r w t : ℕ} → Near v u r → Near r w t → Near v (u * w) t
+near_then {v} {u} {r} {w} {t} first second = record {
+  above = λ k less. second.above k (omega only (first.above (k * w) (omega only less)));
+  below = λ k less. second.below k (omega only (first.below (k * w) (omega only less)));
+  at = λ k same. second.at k (omega only (first.at (k * w) (omega only same)));
+}
+
+-- Digits dropped, with the last one that stays set if any of them was.
+abbrev pub jam : (n w : ℕ) → ℕ
+jam n w = n / w + cond (eqb (n % w) 0) 0 (1 - n / w % 2)
+
+jam_whole : (n w : ℕ) → n % w ≡ 0 → jam n w ≡ n / w
+jam_whole n w none_left = rw none_left (omega only)
+
+jam_more : (n w : ℕ) → 0 < n % w → jam n w ≡ n / w + (1 - n / w % 2)
+jam_more n w some_left = grind_qf only some_left
+
+pub near_jam : (n w : ℕ) → 0 < w → Near n w (jam n w)
+near_jam n w positive = by_rest (n % w) refl
+  where
+    whole : n / w * w + n % w ≡ n
+    whole = div-add-mod' n w
+
+    by_rest : (r : ℕ) → n % w ≡ r → Near n w (jam n w)
+    by_rest zero none_left =
+        rw (jam_whole n w none_left)
+          (subst (λ m. Near m w (n / w)) (omega only (whole, none_left)) (near_exact (n / w) w positive))
+    by_rest (suc r) some_left =
+        let small : n % w < w = mod-lt n positive in
+        let past : (k : ℕ) → 2 * k * w < n → 2 * k < n / w + 1 =
+          λ k less. lt_of_mul-lt-mul_right w (omega only (less, whole, small)) in
+        let short : (k : ℕ) → n < 2 * k * w → n / w < 2 * k =
+          λ k less. lt_of_mul-lt-mul_right w (omega only (less, whole)) in
+        rw (jam_more n w (omega only some_left)) (record {
+          above = λ k less. omega only (past k less);
+          below = λ k less. omega only (short k less);
+          at = λ k same.
+              let up_to : 2 * k ≤ n / w = le_of_lt-suc (lt_of_mul-lt-mul_right w
+                (omega only (same, whole, small))) in
+              let not_past : n / w ≤ 2 * k = le_of_mul-le-mul_right {k = w} (omega only (same, whole)) positive in
+              absurd (omega only (same, whole, some_left, ap (◌* w) (both up_to not_past)));
+        })
+      where
+        le_of_lt-suc : {a b : ℕ} → a < b + 1 → a ≤ b
+        le_of_lt-suc less = omega only less
+
+        both : {a b : ℕ} → a ≤ b → b ≤ a → a ≡ b
+        both one other = omega only (one, other)
+
+-- Either k is x + d, or it is below x.
+split_at : (x k : ℕ) → ((d : ℕ) × (k ≡ x + d)) ⊎ (k < x)
+split_at x k = elim (le_total' x k) [
+  | inl past ↦ inl (k - x, omega only past)
+  | inr below ↦ inr below
+]
+  where
+    le_total' : (a b : ℕ) → (a ≤ b) ⊎ (b < a)
+    le_total' a b = omega only
+
+-- A smaller number of u's is less by u at least.
+fewer : (u k x : ℕ) → k < x → k * u + u ≤ x * u
+fewer u k x less = omega only (mul-le-mul_right u less)
+
+some_factor : (k u : ℕ) → 0 < 2 * k * u → 0 < k
+some_factor zero _ never = absurd (omega only never)
+some_factor (suc _) _ _ = omega
+
+mod _ {v u r : ℕ} (positive : 0 < u) (near : Near v u r) where
+  -- An even number more.
+  pub near_add : (x : ℕ) → Near (2 * x * u + v) u (2 * x + r)
+  near_add x = record {
+    above = λ k. elim (split_at x k) [
+      | inl (d, is) ↦ rw is λ less. omega only (near.above d (omega only less))
+      | inr before ↦ λ _. omega only before
+    ];
+    below = λ k. elim (split_at x k) [
+      | inl (d, is) ↦ rw is λ less. omega only (near.below d (omega only less))
+      | inr before ↦ λ less. absurd (omega only (less, fewer u k x before))
+    ];
+    at = λ k. elim (split_at x k) [
+      | inl (d, is) ↦ rw is λ same. omega only (near.at d (omega only same))
+      | inr before ↦ λ same. absurd (omega only (same, positive, fewer u k x before))
+    ];
+  }
+
+  -- Taken from an even number that is no less.
+  pub near_within : (x : ℕ) → v ≤ 2 * x * u → r ≤ 2 * x
+  near_within x room = elim (leq room) [
+    | inl less ↦ omega only (near.below x less)
+    | inr same ↦ omega only (near.at x same)
+  ]
+    where
+      leq : {a b : ℕ} → a ≤ b → (a < b) ⊎ (a ≡ b)
+      leq it = omega only it
+
+  pub near_sub : (x : ℕ) → v ≤ 2 * x * u → Near (2 * x * u - v) u (2 * x - r)
+  near_sub x room = record {
+    above = λ k. elim (split_at k x) [
+      | inl (d, is) ↦ rw is λ less. omega only (near.below d (omega only less))
+      | inr past ↦ λ less. absurd (omega only (less, fewer u x k past))
+    ];
+    below = λ k. elim (split_at k x) [
+      | inl (d, is) ↦ rw is λ less.
+          let more = near.above d (omega only (less, rw is at room)) in
+          omega only (more, some_factor k u (omega only less))
+      | inr past ↦ λ _. omega only past
+    ];
+    at = λ k. elim (split_at k x) [
+      | inl (d, is) ↦ rw is λ same. omega only (near.at d (omega only (same, rw is at room)))
+      | inr past ↦ λ same. absurd (omega only (same, positive, fewer u x k past))
+    ];
+  }
+
+  -- And back: where `r` is about an even number tells where v / u is.
+  pub near_reaches : (k : ℕ) → 2 * k ≤ r → 2 * k * u ≤ v
+  near_reaches k = refuted (near.below k)
+    where
+      refuted : {a b c d : ℕ} → (a < b → c < d) → d ≤ c → b ≤ a
+      refuted turns = grind_qf
+
+  pub near_short : (k : ℕ) → r < 2 * k → v < 2 * k * u
+  near_short k = refuted (near.above k) (near.at k)
+    where
+      refuted : {a b c d : ℕ} → (a < b → c < d) → (b ≡ a → d ≡ c) → d < c → b < a
+      refuted turns same = grind_qf
+
+-- ---- Rounding from what is near
+
+-- The whole number closest to v / (u * 4 d) is the one closest to r / (4 d).
+pub near_closest : {v u r : ℕ} → 0 < u → Near v u r → (d : ℕ) → 0 < d
+    → closest v (u * (4 * d)) ≡ closest r (4 * d)
+near_closest {v} {u} {r} u_positive near d d_positive =
+    let w = 4 * d in
+    let q = r / w in
+    let w_positive : 0 < w = omega only d_positive in
+    let rest : r % w < w = mod-lt r w_positive in
+    let whole : w * q + r % w ≡ r = div-add-mod r w in
+    let from_below : q * (u * w) ≤ v = omega only (near_reaches u_positive near (q * 2 * d) (omega only whole)) in
+    let from_above : v < (q + 1) * (u * w) = omega only (near_short u_positive near ((q + 1) * 2 * d) (omega only (whole, rest))) in
+    let same_q : v / (u * w) ≡ q = div-eq_of_lt-le (u * w) from_below from_above in
+    let left : u * w * q + v % (u * w) ≡ v = rw (← same_q) (div-add-mod v (u * w)) in
+    let half : ℕ = q * 2 * d + d in
+    let less : v % (u * w) * 2 < u * w → r % w * 2 < w = λ is. omega only (near.below half (omega only (is, left)), whole) in
+    let more : u * w < v % (u * w) * 2 → w < r % w * 2 = λ is. omega only (near.above half (omega only (is, left)), whole) in
+    let same : v % (u * w) * 2 ≡ u * w → r % w * 2 ≡ w = λ is. omega only (near.at half (omega only (is, left)), whole) in
+    rw same_q (ap (nearest q) (compared less more same))
+  where
+    compared : {a b c d : ℕ} → (a < b → c < d) → (b < a → d < c) → (a ≡ b → c ≡ d) → compare a b ≡ compare c d
+    compared {a} {b} {c} {d} less more same = grind_qf
+
+-- And v / u has as many digits as r, if r is 2 at least.
+pub near_size : {v u r : ℕ} → 0 < u → Near v u r → 2 ≤ r → size (v / u) ≡ size r
+near_size {v} {u} {r} u_positive near some =
+    let top : ℕ = size r - 2 in
+    let long : 1 < size r = size-gt r 1 some in
+    let is_top : size r ≡ suc (suc top) = omega only long in
+    let reaches : 2 * 2 ^ top ≤ r = omega only (size_reaches r (suc top) (omega only is_top)) in
+    let within : r < 2 * (2 * 2 ^ top) = omega only (size-lt r, ap (λ (k : ℕ). 2 ^ k) is_top) in
+    let up : 2 ^ suc top ≤ v / u = (le-div_iff_mul-le u_positive).1 (omega only (near_reaches u_positive near (2 ^ top) reaches)) in
+    let down : v / u < 2 ^ suc (suc top) =
+      (div-lt_iff_lt-mul u_positive).1 (omega only (near_short u_positive near (2 * 2 ^ top) within)) in
+    size_exact (v / u) (suc top) up down ∙ sym is_top
+
+-- ---- A rounded value's bits
+
+-- `odd` gives the same with one more digit allowed.
+pub odd_depth : (d : ℕ) (s : Bool) (q k l : ℕ) → q < 2 ^ d → odd (suc d) s q k l ≡ odd d s q k l
+odd_depth d s zero k l _ = refl
+odd_depth d s (suc p) k l short =
+    let q = suc p in
+    let t = count_trailing_zeros d q in
+    let m = q / 2 ^ t in
+    let whole : m * 2 ^ t ≡ q = zeros_divide d q in
+    let is_odd : m % 2 ≡ 1 = odd_after_zeros d q omega short in
+    let some : 0 < m = omega only is_odd in
+    let few : t < d = lt_of_pow-lt t d (omega only (whole, short, mul-le-mul_right (2 ^ t) some)) in
+    subst (λ n. odd (suc d) s n k l ≡ odd d s n k l) whole
+      (odd_of_shifted (suc d) s m t k l is_odd (omega only few) ∙ sym (odd_of_shifted d s m t k l is_odd few))
+
+-- The bits of q units of 2 ^ k smallest values, where q has at most a digit more than the format keeps, by one:
+-- the digits run over into the exponent's field, and past the largest value into the infinity.
+abbrev pub unit_bits : Format → (q k : ℕ) → ℕ
+unit_bits f q k = let b = k * hid f + q in cond (ltb b (ones f * hid f)) b (ones f * hid f)
+
+pub pow_prec : (f : Format) → 2 ^ prec f ≡ 2 * hid f
+pow_prec binary32 = refl
+pow_prec binary64 = refl
+
+-- Where the infinity starts, in smallest values.
+largest : (f : Format) → 2 ^ (low f + suc (emax f)) ≡ 2 * hid f * 2 ^ (ones f - 2)
+largest binary32 = refl
+largest binary64 = refl
+
+some_ones : (f : Format) → 2 < ones f
+some_ones binary32 = omega
+some_ones binary64 = omega
+
+all_ones : (f : Format) (s : Bool) → of_fields f s (ones f) 0 ≡ inf s
+all_ones binary32 _ = refl
+all_ones binary64 _ = refl
+
+normal_is : (f : Format) (s : Bool) (k t : ℕ) → suc k < ones f
+    → of_fields f s (suc k) t ≡ odd (prec f) s (hid f + t) k (low f)
+normal_is f _ k _ below = grind_qf
+
+-- One above the largest significand is the next power of two.
+runs_over : (f : Format) (s : Bool) (k : ℕ)
+    → odd (suc (prec f)) s (2 * hid f) k (low f) ≡ odd (prec f) s (hid f + 0) (suc k) (low f)
+runs_over f s k =
+    let one : (n : ℕ) → 1 * 2 ^ n ≡ 2 ^ n = λ n. omega only in
+    let places : k + prec f ≡ suc k + (prec f - 1) = omega only (prec_pos f) in
+    subst (λ n. odd (suc (prec f)) s n k (low f) ≡ odd (prec f) s (hid f + 0) (suc k) (low f)) (one _ ∙ pow_prec f)
+      (odd_of_shifted (suc (prec f)) s 1 (prec f) k (low f) refl omega
+        ∙ ap (λ n. fin s 1 (minus n (low f))) places
+        ∙ sym (subst (λ n. odd (prec f) s n (suc k) (low f) ≡ fin s 1 (minus (suc k + (prec f - 1)) (low f)))
+            (omega only (one (prec f - 1)))
+            (odd_of_shifted (prec f) s 1 (prec f - 1) (suc k) (low f) refl (omega only (prec_pos f)))))
+
+mod _ (f : Format) (s : Bool) where
+  finite_units : (q k : ℕ) → q * 2 ^ k < 2 * hid f * 2 ^ (ones f - 2)
+      → units f s q k ≡ odd (suc (prec f)) s q k (low f)
+  finite_units q k below = rw (largest f) grind_qf
+
+  infinite_units : (q k : ℕ) → 2 * hid f * 2 ^ (ones f - 2) ≤ q * 2 ^ k → units f s q k ≡ inf s
+  infinite_units q k above = rw (largest f) grind_qf
+
+  -- Where the exponent's field has room.
+  bits_fit : (q k : ℕ) → k * hid f + q < ones f * hid f → unit_bits f q k ≡ k * hid f + q
+  bits_fit q k fits = grind_qf only fits
+
+  bits_past : (q k : ℕ) → ones f * hid f ≤ k * hid f + q → unit_bits f q k ≡ ones f * hid f
+  bits_past q k past = grind_qf only past
+
+  below_last : (q k : ℕ) → q ≤ 2 * hid f → k < ones f - 2 → q * 2 ^ k < 2 * hid f * 2 ^ (ones f - 2)
+  below_last q k short early =
+      let h_some : 0 < 2 * hid f = omega only (pow_pos (prec f - 1)) in
+      let powers : 2 ^ k < 2 ^ (ones f - 2) = pow-lt early in
+      omega only (mul-le-mul_right (2 ^ k) short, mul-lt-mul_of_pos_right powers h_some)
+
+  Fielded : (q k : ℕ) → Type 0
+  Fielded q k = (x : ℕ) × (t : ℕ) × InFields f x t × (of_fields f s x t ≡ units f s q k)
+        × (unit_bits f q k ≡ x * hid f + t)
+
+  mod _ (q k : ℕ) where
+    subnormal : q < hid f → k ≡ 0 → Fielded q k
+    unfolding Fielded
+    subnormal small none = (0, q, (omega only (some_ones f), small),
+        rw none (sym (finite_units q 0 (below_last q 0 (omega only small) (omega only (some_ones f)))
+          ∙ odd_depth (prec f) s q 0 (low f) (omega only (small, pow_prec f)))),
+        rw none (bits_fit q 0 (omega only (small, fewer (hid f) 0 (ones f) (omega only (some_ones f))))))
+
+    normal : hid f ≤ q → q < 2 * hid f → suc k < ones f → Fielded q k
+    unfolding Fielded
+    normal long short below = (suc k, q - hid f, (omega only below, omega only (long, short)),
+        normal_is f s k (q - hid f) below
+          ∙ ap (λ n. odd (prec f) s n k (low f)) (omega only long)
+          ∙ sym (finite_units q k last ∙ odd_depth (prec f) s q k (low f) (omega only (short, pow_prec f))),
+        bits_fit q k (omega only (short, twice, fewer (hid f) k (ones f) (omega only below))) ∙ omega only long)
+      where
+        twice : k * hid f + 2 * hid f ≤ ones f * hid f
+        twice = omega only (mul-le-mul_right (hid f) (two_more below))
+          where
+            two_more : {a b : ℕ} → suc a < b → a + 2 ≤ b
+            two_more it = omega only it
+
+        last : q * 2 ^ k < 2 * hid f * 2 ^ (ones f - 2)
+        last =
+            omega only (mul-lt-mul_of_pos_right {k = 2 ^ k} short (pow_pos k),
+              mul-le-mul_right (2 * hid f) (pow_mono {i = k} {j = ones f - 2} (omega only below)))
+
+    over : q ≡ 2 * hid f → suc (suc k) < ones f → Fielded q k
+    unfolding Fielded
+    over is below = (suc (suc k), 0, (omega only below, pow_pos (prec f - 1)),
+        normal_is f s (suc k) 0 below ∙ sym (runs_over f s k)
+          ∙ sym (rw is (finite_units (2 * hid f) k (below_last (2 * hid f) k (omega only) (omega only below)))),
+        rw is (bits_fit (2 * hid f) k (omega only (mul-le-mul_right (hid f) (three_more below), pow_pos (prec f - 1)))
+          ∙ omega only))
+      where
+        three_more : {a b : ℕ} → suc (suc a) < b → a + 3 ≤ b
+        three_more it = omega only it
+
+    beyond : 2 * hid f * 2 ^ (ones f - 2) ≤ q * 2 ^ k → ones f * hid f ≤ k * hid f + q → Fielded q k
+    unfolding Fielded
+    beyond above past = (ones f, 0, (omega only, pow_pos (prec f - 1)),
+        all_ones f s ∙ sym (infinite_units q k above), bits_past q k past ∙ omega only)
+
+  pub units_are : (q k : ℕ) → q ≤ 2 * hid f → (0 < k → hid f ≤ q)
+      → (x : ℕ) × (t : ℕ) × InFields f x t × (of_fields f s x t ≡ units f s q k)
+        × (unit_bits f q k ≡ x * hid f + t)
+  unfolding Fielded
+  units_are q k short long = by_size (ltb q (hid f)) refl
+    where
+      by_end : hid f ≤ q → (last twice : Bool) → ltb (suc k) (ones f) ≡ last → eqb q (2 * hid f) ≡ twice → Fielded q k
+      by_end reaches true false is_last not_twice = normal q k reaches (grind_qf only (not_twice, short)) (grind_qf only is_last)
+      by_end reaches true true is_last is_twice = by_room (ltb (suc (suc k)) (ones f)) refl
+        where
+          two : q ≡ 2 * hid f
+          two = grind_qf only is_twice
+
+          by_room : (b : Bool) → ltb (suc (suc k)) (ones f) ≡ b → Fielded q k
+          by_room true is = over q k two (grind_qf only is)
+          by_room false is =
+              let edge : ones f ≤ k + 2 = grind_qf only is in
+              beyond q k
+                (rw two (omega only (mul-le-mul_right (2 * hid f) (pow_mono {i = ones f - 2} {j = k} (omega only edge)))))
+                (rw two (omega only (mul-le-mul_right (hid f) edge)))
+      by_end reaches false _ is_last _ =
+          let edge : ones f ≤ k + 1 = grind_qf only is_last in
+          let powers : 2 * 2 ^ (ones f - 2) ≤ 2 ^ k =
+            omega only (pow_mono {i = suc (ones f - 2)} {j = k} (omega only (edge, some_ones f))) in
+          beyond q k
+            (omega only (mul-le-mul_right (2 ^ k) reaches, mul-le-mul_right (hid f) powers))
+            (omega only (mul-le-mul_right (hid f) edge, reaches))
+
+      by_size : (b : Bool) → ltb q (hid f) ≡ b → Fielded q k
+      by_size true is =
+          let small : q < hid f = grind_qf only is in
+          subnormal q k small (none_of small long)
+        where
+          none_of : {n h j : ℕ} → n < h → (0 < j → h ≤ n) → j ≡ 0
+          none_of less turns = grind_qf
+      by_size false is = by_end (grind_qf only is) _ _ refl refl
+
+  pub units_bits : (q k : ℕ) → q ≤ 2 * hid f → (0 < k → hid f ≤ q)
+      → to_bits f (units f s q k) ≡ cond s (top f) 0 + unit_bits f q k
+  units_bits q k short long =
+      let (x, t, within, same, bits) = units_are q k short long in
+      rw (← same, to_bits-of_fields f s x t within, bits) refl
+
+-- ---- Rounding a fraction from 63 digits that are near it
+
+-- `t` has 63 digits and is near num / den, times 2 ^ b / 2 ^ e in smallest values. Then the digits that rounding drops
+-- are known from `e`, and what it keeps is known from `t`.
+mod _ (f : Format) (s : Bool) (num den t e b : ℕ) (den_positive : 0 < den)
+    (near : Near (num * 2 ^ low f * 2 ^ b) (den * 2 ^ e) t) (reaches : 2 ^ 62 ≤ t) (within : t < 2 ^ 63) where
+  abbrev pub dropped : ℕ
+  dropped = e + 63 - (b + prec f)
+
+  abbrev pub shifts : ℕ
+  shifts = dropped + b - e
+
+  abbrev n : ℕ
+  n = num * 2 ^ low f
+
+  u_positive : 0 < den * 2 ^ e
+  u_positive = mul-pos den_positive (pow_pos e)
+
+  drops : drop (prec f) n den ≡ dropped
+  drops = by_place (split_at b (e + 62))
+    where
+      above : 2 ^ 62 * (den * 2 ^ e) ≤ n * 2 ^ b
+      above = omega only (near_reaches u_positive near (2 ^ 61) (omega only reaches))
+
+      below : n * 2 ^ b < 2 ^ 63 * (den * 2 ^ e)
+      below = omega only (near_short u_positive near (2 ^ 62) (omega only within))
+
+      by_place : ((m : ℕ) × (e + 62 ≡ b + m)) ⊎ (e + 62 < b) → drop (prec f) n den ≡ dropped
+      by_place (inl (m, is)) =
+          let split : 2 ^ e * 2 ^ 62 ≡ 2 ^ b * 2 ^ m = sym (pow-add 2 e 62) ∙ ap (λ (i : ℕ). 2 ^ i) is ∙ pow-add 2 b m in
+          let least : 2 ^ m * den ≤ n =
+            le_of_mul-le-mul_right {m = 2 ^ m * den} {n = n} {k = 2 ^ b} (omega only (above, ap (◌* den) split)) (pow_pos b) in
+          let most : n < 2 ^ suc m * den =
+            lt_of_mul-lt-mul_right (2 ^ b) {m = n} {n = 2 ^ suc m * den} (omega only (below, ap (◌* den) split)) in
+          let digits : size (n / den) ≡ suc m =
+            size_exact (n / den) m ((le-div_iff_mul-le den_positive).1 least) ((div-lt_iff_lt-mul den_positive).1 most) in
+          rw digits (omega only is)
+      by_place (inr early) =
+          let power : 2 ^ 63 * 2 ^ e ≤ 2 ^ b = subst (λ p. p ≤ 2 ^ b) (pow-add 2 63 e) (pow_mono {i = 63 + e} {j = b} (omega only early)) in
+          let less : n < den = lt_of_mul-lt-mul_right (2 ^ b) {m = n} {n = den} (omega only (below, mul-le-mul_right den power)) in
+          rw (div-eq_of_lt less) (omega only early)
+
+  pub rounds_near : 2 ≤ shifts → e + shifts ≡ b + dropped
+      → to_bits f (round f s num den) ≡ cond s (top f) 0 + unit_bits f (closest t (2 ^ shifts)) dropped
+  rounds_near enough levels =
+      let keeps : kept (prec f) n den ≡ closest t (2 ^ shifts) =
+        ap (λ k. closest n (den * 2 ^ k)) drops
+        ∙ closest_same n (den * 2 ^ dropped) (n * 2 ^ b) (den * 2 ^ e * 2 ^ shifts)
+            (mul-pos den_positive (pow_pos dropped)) (mul-pos u_positive (pow_pos shifts))
+            (omega only (ap (λ (p : ℕ). n * den * p)
+              (sym (pow-add 2 e shifts) ∙ ap (λ (i : ℕ). 2 ^ i) levels ∙ pow-add 2 b dropped)))
+        ∙ ap (λ (w : ℕ). closest (n * 2 ^ b) (den * 2 ^ e * w)) by_four
+        ∙ near_closest u_positive near (2 ^ (shifts - 2)) (pow_pos (shifts - 2))
+        ∙ ap (closest t) (sym by_four) in
+      let few : kept (prec f) n den ≤ 2 * hid f = omega only (kept-le (prec f) n den, pow_prec f) in
+      let some : 0 < drop (prec f) n den → hid f ≤ kept (prec f) n den = kept-ge (prec f) n den (prec_pos f) in
+      units_bits f s (kept (prec f) n den) (drop (prec f) n den) few some
+        ∙ ap (λ q. cond s (top f) 0 + unit_bits f q (drop (prec f) n den)) keeps
+        ∙ ap (λ k. cond s (top f) 0 + unit_bits f (closest t (2 ^ shifts)) k) drops
+    where
+      by_four : 2 ^ shifts ≡ 4 * 2 ^ (shifts - 2)
+      by_four = ap (λ (i : ℕ). 2 ^ i) (omega only enough) ∙ pow-add 2 2 (shifts - 2)
+
+-- ---- Rounding to the closest by adding
+
+pub closest_by_adding : (t h : ℕ) → 0 < h → closest t (2 * h) ≡ (t + (h - 1) + t / (2 * h) % 2) / (2 * h)
+closest_by_adding t h positive = by_rest (split_at h (t % w))
+  where
+    w : ℕ
+    w = 2 * h
+
+    q : ℕ
+    q = t / w
+
+    whole : w * q + t % w ≡ t
+    whole = div-add-mod t w
+
+    small : t % w < 2 * h
+    small = mod-lt t (omega only positive)
+
+    odd_or_not : t / w % 2 ≤ 1
+    odd_or_not = omega
+
+    stays : t % w + (h - 1) + q % 2 < w → (t + (h - 1) + q % 2) / w ≡ q
+    stays less = div-eq_of_lt-le w (omega only whole) (omega only (whole, less))
+
+    goes : w ≤ t % w + (h - 1) + q % 2 → (t + (h - 1) + q % 2) / w ≡ suc q
+    goes more = div-eq_of_lt-le w (omega only (whole, more)) (omega only (whole, small, odd_or_not, positive))
+
+    by_rest : ((d : ℕ) × (t % w ≡ h + d)) ⊎ (t % w < h) → closest t w ≡ (t + (h - 1) + q % 2) / w
+    by_rest (inr less) = rw (stays (omega only (less, odd_or_not))) (nearest_lt less)
+      where
+        nearest_lt : t % w < h → closest t w ≡ q
+        nearest_lt it = grind_qf only it
+    by_rest (inl (suc d, is)) = rw (goes (omega only (is, positive))) (nearest_gt is)
+      where
+        nearest_gt : t % w ≡ h + suc d → closest t w ≡ suc q
+        nearest_gt it = grind_qf only it
+    by_rest (inl (zero, is)) = nearest_eq is ∙ by_parity (q % 2) refl
+      where
+        nearest_eq : t % w ≡ h + 0 → closest t w ≡ q + q % 2
+        nearest_eq it = grind_qf only it
+
+        by_parity : (p : ℕ) → q % 2 ≡ p → q + q % 2 ≡ (t + (h - 1) + q % 2) / w
+        by_parity zero even = rw (stays (omega only (is, positive, even)), even) (omega only)
+        by_parity (suc _) odd = rw (goes (omega only (is, positive, odd))) (omega only (odd, odd_or_not))
+
+-- Past all digits, nothing is left.
+pub closest_none : (t w : ℕ) → 2 * t < w → closest t w ≡ 0
+closest_none t w far = grind_qf (div-eq_of_lt {n = t} {m = w} (omega only far), mod-eq_of_lt {n = t} {m = w} (omega only far))
+
+-- ---- Rounding goes by the fraction alone
+
+pub round_same : (f : Format) (s : Bool) (a b c d : ℕ) → 0 < b → 0 < d → a * d ≡ c * b → round f s a b ≡ round f s c d
+round_same f s a b c d b_positive d_positive same =
+    let scaled : a * 2 ^ low f * d ≡ c * 2 ^ low f * b = omega only (ap (◌* 2 ^ low f) same) in
+    let wholes : a * 2 ^ low f / b ≡ c * 2 ^ low f / d = div_same _ _ _ _ b_positive d_positive scaled in
+    let drops : drop (prec f) (a * 2 ^ low f) b ≡ drop (prec f) (c * 2 ^ low f) d = ap (λ n. size n - prec f) wholes in
+    let p : ℕ = 2 ^ drop (prec f) (c * 2 ^ low f) d in
+    round_is f s a b
+    ∙ ap (λ k. units f s (closest (a * 2 ^ low f) (b * 2 ^ k)) k) drops
+    ∙ ap (λ q. units f s q (drop (prec f) (c * 2 ^ low f) d))
+        (closest_same (a * 2 ^ low f) (b * p) (c * 2 ^ low f) (d * p) (mul-pos b_positive (pow_pos _)) (mul-pos d_positive (pow_pos _))
+          (omega only (ap (◌* p) scaled)))
+    ∙ sym (round_is f s c d)

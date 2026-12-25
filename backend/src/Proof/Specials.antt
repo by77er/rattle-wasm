@@ -44,7 +44,10 @@ from std.Path use ap, subst, sym, ◌≡◌
 from WasmBackend.Proof.Atomics use follows_spawn, follows_wait, follows_wake
 from WasmBackend.Proof.AtomicOps use atomic_done
 from WasmBackend.Proof.Statements use done_by
-from WasmBackend.Proof.FloatOps use follows_binary, follows_rounding_cast
+from WasmBackend.Proof.FloatOps use follows_binary
+from WasmBackend.Proof.OneOperand use
+    follows_any_rounding_cast, follows_exact_cast, follows_saturating_cast, follows_truncating_cast, follows_unary
+use RattleLanguage.Syntax as Syn
 from WasmBackend.Proof.Vectors use simple_vector
 use WasmBackend.Proof.Functions as F
 from WasmBackend.Words use command_code
@@ -142,8 +145,20 @@ mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (stops : Stops h wasm) (
         follows_binary h wasm platform (answers (suc depth)) this scope touched t helps (Gives this result scope)
           (suc depth) link labels to bop ty a b code found
     specials scope labels to (rounding_cast mode old new a) code found =
-        follows_rounding_cast h wasm platform (answers (suc depth)) this scope touched t helps (Gives this result scope)
+        follows_any_rounding_cast h wasm platform (answers (suc depth)) this scope touched t helps (Gives this result scope)
           (suc depth) link labels to mode old new a code found
+    specials scope labels to (Syn.cast old new a) code found =
+        follows_exact_cast h wasm platform (answers (suc depth)) this scope touched t helps (Gives this result scope)
+          (suc depth) link labels to old new a code found
+    specials scope labels to (Syn.truncating_cast old new a) code found =
+        follows_truncating_cast h wasm platform (answers (suc depth)) this scope touched t helps (Gives this result scope)
+          (suc depth) link labels to old new a code found
+    specials scope labels to (Syn.saturating_cast old new a) code found =
+        follows_saturating_cast h wasm platform (answers (suc depth)) this scope touched t helps (Gives this result scope)
+          (suc depth) link labels to old new a code found
+    specials scope labels to (Syn.unary op ty a) code found =
+        follows_unary h wasm platform (answers (suc depth)) this scope touched t helps (Gives this result scope)
+          (suc depth) link labels to op ty a code found
     specials _ _ _ _ _ never = absurd (cc only never)
 
     -- `Rest`, from what is proved.

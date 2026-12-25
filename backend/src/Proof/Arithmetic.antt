@@ -104,7 +104,7 @@ same_ones (suc count) a = omega only (same_ones count a, low_ones_more count a)
 
 -- What the count of leading zeros says of a number that fits `width` bits.
 mod _ (a : ℕ) where
-  abbrev leading : (width : ℕ) → ℕ
+  abbrev pub leading : (width : ℕ) → ℕ
   leading width = run_length width (λ i. eqb (bit a (width - 1 - i)) 0)
 
   -- The bit at the top is the number's top part.

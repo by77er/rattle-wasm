@@ -1,0 +1,948 @@
+-- The operations with one operand that `Bodies.step_code` compiles: square root, rounding to a whole number,
+-- signs, and casts between integers and floats.
+--
+-- MIR's operation and WebAssembly's instruction give the same function of Rattle's IEEE 754 library, so what is
+-- left is the bits: an integer's word holds it in two's complement, and a float's holds its pattern, where any
+-- NaN's stands for the one of a `maybe_nan` (`FloatOps.Agrees`).
+
+from WasmBackend.Bodies use Link
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Instructions use Bits64
+from Rattle.assembler.specs.Machine use stored
+from RattleFunction.Proofs.Blocks use by_test
+from WasmBackend.Proof.Frame use StandsIn
+from WasmBackend.Proof.WordCode use code_frame_in, held_home, held_in, shows_in, small_in, view_in, to_word_runs
+from WasmBackend.Proof.Promoting use Shown as ShownIn, found_inside, powers, read_stored, shown_home
+from WasmBackend.Proof.Bounds use mask_is
+from WasmBackend.Proof.Passing use pushes_passed_in
+from WasmBackend.Words use Access, home_access, in_local, in_part, in_memory, one, refused, mask, held_value, to_word, word_code
+from native.Bool use eqb, leb
+from native.Nat use mod-eq_of_lt
+from native.List use length
+from Rattle.x64_refinement.specs.Convention use Holds, type_of, word_bytes
+from Rattle.x64_refinement.specs.Internal.Frame use a_float
+from Rattle.x64_refinement.specs.Lemmas.Values use
+    Represents, eq_of_eqb_Format, extend, holds_of_represents, on_x86, represents_of_holds, value_size
+from RattleDenotation.Context use concrete, has_type
+from RattleDenotation.Denotation use finish_with, normally, or_fault, run_action, write
+use RattleDenotation.Denotation as Den
+use RattleDenotation.Expressions as Mir
+from RattleDenotation.Expressions use Locals, gives_in, update, with_bits
+from RattleFunction.Agreement use Encodes, IsPublic
+use RattleIeee.Arithmetic as A
+from RattleIeee.Bits use nan_bits, of_bits, to_bits, top
+use RattleIeee.Compare as C
+from RattleIeee.Convert use rounded
+from RattleIeee.Float use
+    Float, Format, binary32, binary64, canonical_nan, canonicalize, fin, inf, is_nan, nan
+use RattleLanguage.Floats as LF
+from RattleLanguage.Operators use binary_mode, binary_value, rounded_value, unary_mode
+from RattleLanguage.Options use bind, is_some, only_if
+from RattleLanguage.Proofs.Floats use nans_are_choices
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use
+    BinaryOp, Mode, Operand, Ty, any_nan, assign, copy_sign, local_types, saturating, strict, wrapping
+use RattleLanguage.Syntax as Syn
+from RattleLanguage.Layout.Scalars use Layout
+from RattleLanguage.Target use Target, x86_64
+from RattleLanguage.Types use Concrete, Declarations, scalar
+from RattleLanguage.Value use Provenance
+use RattleLanguage.Value as V
+from RattleMemory.Memory use Memory
+from RattleMini.Frames use Home
+from RattleMini.Statements.Calls use Passed, a_number, address_at, as_word, is_word, word_at
+use RattleMachine.History
+from RattleMiniProof.Control.Passing use same_kind, stored_elsewhere, word_is_small
+from RattleMiniProof.Invariant use Heap
+from RattleMiniProof.Machine.Meaning use AllIn
+from RattleMiniProof.Objects.Claims use IsOf
+from RattleMiniProof.Objects.Typing use is_of_type, size_of_value
+from RattleSep.Proofs.Floats use
+    Denotes, a_number, a_pattern, binary_on, bits_are_pattern, cannot_round, truncated_on, on_floats, read_as_float,
+    rounded_on, rounded_same, same_type_is_common, the_nan
+from RattleSep.Proofs.Ieee.Bits use nan_bits_is, of_bits-fits, of_bits-to_bits, to_bits-of_bits
+from RattleSep.Proofs.Ieee.Fits use add-fits, div-fits, mul-fits, rounded-fits, sub-fits
+from RattleTrees.Node use ω
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use ◌>>=◌
+from Wasm.Interpreter use Host, Outcome, compute, finished, perform, run
+from Wasm.Step use Stack, State
+use Wasm.Syntax as W
+from Wasm.Syntax use Code, Instr, Module, done, float_of, i64_of, ◌then◌, ◌⨾◌
+from Wasm.Floats use canonical_bits, chosen, float_binary_of, float_compare_of, format, settled
+from WasmBackend.Proof.Commands use sets_local
+from WasmBackend.Proof.HostHistory use Seen, heard_after
+from RattleDenotation.Platform use calls_in
+from WasmBackend.Proof.Control use After, Follows, goes_on, may_fault, ran_out_seen, returns, spent
+from WasmBackend.Proof.Doubling use doubles_left, doubles_right
+from WasmBackend.Proof.Frame use Activation, Described, Scope, encoding_in, rights_in, scene_of, the_frame
+from WasmBackend.Proof.Homes use home_address, home_facts, is_ordered
+from WasmBackend.Proof.Moves use
+    At, Computation, arrives, giving, if_found, no_action, picking, reached
+from WasmBackend.Proof.Passing use IsInside, context_is_for_x86, word_for, word_found
+from WasmBackend.Proof.Reaches use Now, Platform, Trace, now_of, Answers, faults, pauses
+from WasmBackend.Proof.Returned use keeps_word, stored_frame
+from WasmBackend.Proof.Halves use word_is_short
+from WasmBackend.Proof.Returning use passed_is_small
+from WasmBackend.Proof.Runs use Leads, after_it, begins, leads_as, leads_done, leads_straight, leads_then
+from WasmBackend.Proof.WordCode use Helps
+from WasmBackend.Proof.Kept use Goes, Spends
+use WasmBackend.Bodies as B
+from native.Bool use ltb-eq-true_iff
+from native.List use get_elem?, set
+from std.Bool use Bool, cond, false, not, true, ◌||◌, ◌&&◌
+from std.List use List, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from RattleIntegers.Integer use modulo, negsuc, pos, ℤ
+from RattleLanguage.Operators use cast_value, clamp, exact, float_unary, saturated_value, truncated_value, unary_value
+from RattleLanguage.Syntax use IntTy, UnaryOp
+from RattleLanguage.Value use fits, is_signed, width
+from RattleIeee.Bits use hid, ones
+from RattleIeee.Convert use in_float, of_int, to_signed, whole
+from RattleIeee.Float use down, is_sign_negative, up, with_sign
+use RattleIeee.Float as Fl
+from RattleIeee.Round use round
+from RattleSep.Proofs.Floats use unary_on
+from RattleSep.Proofs.Ieee.Bits use two_fields
+from RattleSep.Proofs.Ieee.Fields use InFields, pattern_of, to_bits-of_fields
+from RattleSep.Proofs.Ieee.Fits use of_int-fits, round-fits, sqrt-fits, to_whole-fits
+from Rattle.x64_refinement.specs.Internal.Frame use an_int
+from Wasm.Floats use converted, is_minus, saturated, signed_as
+use Wasm.Numbers
+from WasmBackend.Proof.FloatOps use
+    Agrees, FloatOperand, Settles, agree1, agrees_in, cast_kept, float_word, low, most_of_pattern, operand_format,
+    delivers, operand_of, result_represents, settled_most, settled_settles, small_of_pattern, target_type, typed_format
+use WasmBackend.Proof.FloatOps as FO
+from WasmBackend.Proof.Halves use argument_holds
+from WasmBackend.Proof.FloatRuns use to_bits_runs, to_float_runs, unary_leads
+from WasmBackend.Proof.Converting use clamped
+from WasmBackend.Proof.FloatParts use sign_bits, sign_of_bits
+from RattleTriples.Tests use T
+from WasmBackend.Proof.Arithmetic use extended
+from RattleMiniProof.Simple.Wholes use is_int, passes
+from Rattle.assembler.specs.Loaded use sign_extend
+from Rattle.x64_refinement.specs.Internal.Value.Words use IsWordSized, scalar_of
+from native.Bits use bit_and-two-pow-sub-one
+use RattleSep.Proofs.Ieee.Class
+from Wasm.Floats use float_unary_of
+from WasmBackend.Proof.HostCalls use operand_small, pushes_operand
+
+-- ---- Signs
+
+-- The bits of a sign's change, for a word that holds the operand.
+sign_represents : {P : Provenance → Type 0} (f : W.FloatTy) (w : ℕ) (v r : V.Value) (it : FloatOperand w v) (t : Bool)
+    → it.ty.format ≡ format f
+    → some (LF.float_value it.ty (with_sign t it.x)) ≡ some r
+    → Represents P (signed_as f t (low f w)) r
+sign_represents {P} f w v r it t same found =
+    rw (← some-injective _ _ found) (by_kind it.ty.is_maybe_nan refl)
+  where
+    word : ℕ
+    word = signed_as f t (low f w)
+
+    settles : Settles it.ty.format (with_sign t it.x) word
+    settles = subst (λ g. Settles g (with_sign t it.x) word) (sym same) (by_agree (agrees_in f w same it.agrees))
+      where
+        pattern : LF.is_pattern (format f) word ≡ true
+        pattern = by_float f (low f w)
+          where
+            by_float : (f : W.FloatTy) (a : ℕ) → LF.is_pattern (format f) (signed_as f t a) ≡ true
+            by_float W.f32 a = grind_qf
+            by_float W.f64 a = grind_qf
+
+        nans : nan_bits (format f) word ≡ is_nan (of_bits (format f) (low f w))
+        nans = by_float f (low f w) ∙ nan_bits_is (format f) (low f w)
+          where
+            by_float : (f : W.FloatTy) (a : ℕ) → nan_bits (format f) (signed_as f t a) ≡ nan_bits (format f) a
+            by_float W.f32 a = grind_qf
+            by_float W.f64 a = grind_qf
+
+        keeps : (y : Float) → is_nan (with_sign t y) ≡ is_nan y
+        keeps _ = grind_qf
+
+        by_agree : Agrees (of_bits (format f) (low f w)) it.x → Settles (format f) (with_sign t it.x) word
+        by_agree (inl is) =
+            rw (← is) (pattern, nans ∙ sym (keeps _), λ _. sign_bits (format f) t (low f w))
+        by_agree (inr (is, canonical)) =
+            rw canonical (pattern, nans ∙ is, λ never. absurd (cc only never))
+
+    by_kind : (m : Bool) → it.ty.is_maybe_nan ≡ m
+        → Represents P word (LF.float_value (record it.ty { is_maybe_nan = m }) (with_sign t it.x))
+    by_kind true _ = FO.maybe_represents {P = P} it.ty.format (with_sign t it.x) word settles
+    by_kind false plain =
+        let bits : to_bits it.ty.format (with_sign t it.x) ≡ word =
+          rw (← it.exact plain, same, FO.extend_low f w) (sign_bits (format f) t (low f w)) in
+        (rw bits settles.0, sym bits)
+
+-- ---- Steps
+
+-- The operand on the stack, from its word: itself, or its float.
+abbrev pub value_in : Option W.FloatTy → (w : ℕ) → W.Value
+value_in none w = i64_of w
+value_in (some f) w = float_of f (low f w)
+
+abbrev pub value_out : Option W.FloatTy → (w : ℕ) → W.Value
+value_out none w = i64_of w
+value_out (some f) w = float_of f w
+
+-- What the step's code computes, and that MIR's result is held by it.
+pub record Works (h : Host) (wasm : Module) (this : Activation) (before : Memory) (own : Concrete)
+    (conv : V.Value → Option V.Value) (step : B.Step) : Type 0 where
+  pub word : ℕ → ℕ
+  pub leads : (s : State) (w : ℕ) (vs : Stack) → w < 2 ^ 64
+      → Leads h wasm s (value_in step.from w ∷ vs) step.code s (value_out step.into (word w) ∷ vs)
+  pub gives : (w : ℕ) (v r : V.Value) → w < 2 ^ 64
+      → Holds this.context.declarations (encoding_in this before) v (word_bytes w)
+      → IsOf this.context.declarations v own
+      → conv v ≡ some r
+      → (word w < 2 ^ 64) × (word w ≤ step.most) × Represents (IsPublic (Described this) before) (word w) r
+  pub float_most : (f : W.FloatTy) → step.into ≡ some f → step.most ≡ B.float_most f
+
+
+-- ---- Integers' words
+
+-- An integer that the code can widen has a word.
+widens : (ty : IntTy) (c : Code) → B.widen ty ≡ some c → IsWordSized ty
+widens IntTy.u128 _ never = absurd (cc only never)
+widens IntTy.i128 _ never = absurd (cc only never)
+widens IntTy.u8 _ _ = tt
+widens IntTy.u16 _ _ = tt
+widens IntTy.u32 _ _ = tt
+widens IntTy.u64 _ _ = tt
+widens IntTy.i8 _ _ = tt
+widens IntTy.i16 _ _ = tt
+widens IntTy.i32 _ _ = tt
+widens IntTy.i64 _ _ = tt
+
+-- Where an integer of at most 64 bits is.
+abbrev pub Within : (signed : Bool) → ℤ → Type 0
+Within false (pos n) = n < 2 ^ 64
+Within false (negsuc _) = ⊥
+Within true (pos n) = n < 2 ^ 63
+Within true (negsuc n) = n < 2 ^ 63
+
+pub within : (ty : IntTy) (n : ℤ) → fits ty n ≡ true → IsWordSized ty → Within (is_signed ty) n
+within IntTy.u128 _ _ never = absurd never
+within IntTy.i128 _ _ never = absurd never
+within IntTy.u8 (pos n) in_range _ = grind_qf only in_range
+within IntTy.u8 (negsuc _) never _ = grind_qf only never
+within IntTy.u16 (pos n) in_range _ = grind_qf only in_range
+within IntTy.u16 (negsuc _) never _ = grind_qf only never
+within IntTy.u32 (pos n) in_range _ = grind_qf only in_range
+within IntTy.u32 (negsuc _) never _ = grind_qf only never
+within IntTy.u64 (pos n) in_range _ = grind_qf only in_range
+within IntTy.u64 (negsuc _) never _ = grind_qf only never
+within IntTy.i8 (pos n) in_range _ = grind_qf only in_range
+within IntTy.i8 (negsuc n) in_range _ = grind_qf only in_range
+within IntTy.i16 (pos n) in_range _ = grind_qf only in_range
+within IntTy.i16 (negsuc n) in_range _ = grind_qf only in_range
+within IntTy.i32 (pos n) in_range _ = grind_qf only in_range
+within IntTy.i32 (negsuc n) in_range _ = grind_qf only in_range
+within IntTy.i64 (pos n) in_range _ = grind_qf only in_range
+within IntTy.i64 (negsuc n) in_range _ = grind_qf only in_range
+
+-- The float of an integer, from its 64-bit word.
+converted_is : (f : W.FloatTy) (ty : IntTy) (n : ℤ) → fits ty n ≡ true → IsWordSized ty
+    → converted f 64 (B.sign_of ty) (modulo n (2 ^ 64)) ≡ of_int (format f) n
+converted_is f ty n in_range sized = by_sign (is_signed ty) n (within ty n in_range sized)
+  where
+    by_sign : (b : Bool) (n : ℤ) → Within b n
+        → converted f 64 (cond b W.signed W.unsigned) (modulo n (2 ^ 64)) ≡ of_int (format f) n
+    by_sign false (pos n) below = rw (mod-eq_of_lt below) refl
+    by_sign false (negsuc _) never = absurd never
+    by_sign true (pos n) below =
+        let is : n % 2 ^ 64 ≡ n = omega only below in
+        let sign : leb (2 ^ 63) n ≡ false = grind_qf only below in
+        rw (is, sign) refl
+    by_sign true (negsuc n) below =
+        let is : n % 2 ^ 64 ≡ n = omega only below in
+        let sign : leb (2 ^ 63) (2 ^ 64 - suc n) ≡ true = grind_qf only below in
+        let size : 2 ^ 64 - (2 ^ 64 - suc n) ≡ suc n = omega only below in
+        rw (is, sign, size) refl
+
+mod _ (h : Host) (wasm : Module) (s : State) where
+  widen_leads : (ty : IntTy) (c : Code) → B.widen ty ≡ some c → (w : ℕ) (vs : Stack) → w < 2 ^ 64
+      → Leads h wasm s (i64_of w ∷ vs) c s (i64_of (extend (an_int ty) w) ∷ vs)
+  unfolding compute
+  widen_leads IntTy.u8 c found w vs _ =
+      rw (← some-injective _ _ found)
+        (leads_as h wasm refl (ap (λ n. i64_of n ∷ vs) (bit_and-two-pow-sub-one 8 w)) (leads_straight h wasm _ refl))
+  widen_leads IntTy.u16 c found w vs _ =
+      rw (← some-injective _ _ found)
+        (leads_as h wasm refl (ap (λ n. i64_of n ∷ vs) (bit_and-two-pow-sub-one 16 w)) (leads_straight h wasm _ refl))
+  widen_leads IntTy.u32 c found w vs _ =
+      rw (← some-injective _ _ found)
+        (leads_as h wasm refl (ap (λ n. i64_of n ∷ vs) (bit_and-two-pow-sub-one 32 w)) (leads_straight h wasm _ refl))
+  widen_leads IntTy.u64 c found w vs _ = rw (← some-injective _ _ found) (leads_done h wasm)
+  widen_leads IntTy.i8 c found w vs _ =
+      rw (← some-injective _ _ found)
+        (leads_as h wasm refl (ap (λ n. i64_of n ∷ vs) (extended 8 w omega omega)) (leads_straight h wasm _ refl))
+  widen_leads IntTy.i16 c found w vs _ =
+      rw (← some-injective _ _ found)
+        (leads_as h wasm refl (ap (λ n. i64_of n ∷ vs) (extended 16 w omega omega)) (leads_straight h wasm _ refl))
+  widen_leads IntTy.i32 c found w vs _ =
+      rw (← some-injective _ _ found)
+        (leads_as h wasm refl (ap (λ n. i64_of n ∷ vs) (extended 32 w omega omega)) (leads_straight h wasm _ refl))
+  widen_leads IntTy.i64 c found w vs _ =
+      rw (← some-injective _ _ found) (leads_done h wasm)
+  widen_leads IntTy.u128 _ never _ _ _ = absurd (cc only never)
+  widen_leads IntTy.i128 _ never _ _ _ = absurd (cc only never)
+
+-- ---- What a cast gives
+
+-- Any of MIR's casts between numbers.
+pub data Casts (to : Ty) (v r : V.Value) : Type 0 where
+  exactly : cast_value to v ≡ some r → Casts to v r
+  dropping : truncated_value to v ≡ some r → Casts to v r
+  stopping : saturated_value to v ≡ some r → Casts to v r
+  rounding : (mode : Mode) → rounded_value mode to v ≡ some r → Casts to v r
+
+-- An integer becomes the nearest float.
+pub from_int : (to : Ty) (own : IntTy) (n : ℤ) (r : V.Value) (ty : LF.FloatTy) → LF.as_float_type to ≡ some ty
+    → Casts to (V.int own n) r
+    → (mode : Mode) × (LF.float_result mode ty (of_int ty.format n) ≡ some r)
+from_int (Ty.float fmt) own n r ty is (exactly gives) =
+    let (_, it) = passes (in_float fmt n) _ gives in
+    (strict, rw (← some-injective _ _ is) it)
+from_int (Ty.maybe_nan fmt) own n r ty is (exactly gives) =
+    let (_, it) = passes (in_float fmt n) _ gives in
+    (strict, rw (← some-injective _ _ is) it)
+from_int (Ty.float fmt) own n r ty is (rounding any_nan gives) = (any_nan, rw (← some-injective _ _ is) gives)
+from_int (Ty.float fmt) own n r ty is (rounding strict gives) = (strict, rw (← some-injective _ _ is) gives)
+from_int (Ty.float fmt) own n r ty is (rounding wrapping never) = absurd (cc only never)
+from_int (Ty.float fmt) own n r ty is (rounding saturating never) = absurd (cc only never)
+from_int (Ty.maybe_nan fmt) own n r ty is (rounding any_nan never) = absurd (cc only never)
+from_int (Ty.maybe_nan fmt) own n r ty is (rounding strict gives) = (strict, rw (← some-injective _ _ is) gives)
+from_int (Ty.maybe_nan fmt) own n r ty is (rounding wrapping never) = absurd (cc only never)
+from_int (Ty.maybe_nan fmt) own n r ty is (rounding saturating never) = absurd (cc only never)
+from_int (Ty.float _) _ _ _ _ _ (dropping never) = absurd (cc only never)
+from_int (Ty.float _) _ _ _ _ _ (stopping never) = absurd (cc only never)
+from_int (Ty.maybe_nan _) _ _ _ _ _ (dropping never) = absurd (cc only never)
+from_int (Ty.maybe_nan _) _ _ _ _ _ (stopping never) = absurd (cc only never)
+from_int _ _ _ _ _ is _ = absurd (cc only is)
+
+-- The integer that a cast gives: the float without its fraction, at an end of the range if it is beyond.
+abbrev pub stopped : IntTy → Float → ℤ
+stopped to x = clamp to (to_signed (width to) x)
+
+-- What is in range is there already.
+in_place : (to : IntTy) (n : ℤ) (r : V.Value) (x : Float) → (fits to n ≡ true → n ≡ stopped to x)
+    → exact to n ≡ some r → r ≡ V.int to (stopped to x)
+in_place to n r x same gives =
+    let (in_range, is) = only_if_found _ _ gives in sym is ∙ ap (V.int to) (same in_range)
+
+-- What a whole number that fits is, or a number without its fraction: where the range is, so is the stop.
+whole_stops : (to : IntTy) (f : Format) (x : Float) → IsWordSized to → whole f x ≡ true
+    → fits to (to_signed 64 x) ≡ true → to_signed 64 x ≡ stopped to x
+whole_stops IntTy.u8 f (fin s m e) _ is_whole in_range = grind_qf only (is_whole, in_range)
+whole_stops IntTy.u16 f (fin s m e) _ is_whole in_range = grind_qf only (is_whole, in_range)
+whole_stops IntTy.u32 f (fin s m e) _ is_whole in_range = grind_qf only (is_whole, in_range)
+whole_stops IntTy.u64 f (fin s m e) _ is_whole in_range = grind_qf only (is_whole, in_range)
+whole_stops IntTy.i8 f (fin s m e) _ is_whole in_range = grind_qf only (is_whole, in_range)
+whole_stops IntTy.i16 f (fin s m e) _ is_whole in_range = grind_qf only (is_whole, in_range)
+whole_stops IntTy.i32 f (fin s m e) _ is_whole in_range = grind_qf only (is_whole, in_range)
+whole_stops IntTy.i64 f (fin s m e) _ is_whole in_range = grind_qf only (is_whole, in_range)
+whole_stops IntTy.u128 _ (fin _ _ _) never _ _ = absurd never
+whole_stops IntTy.i128 _ (fin _ _ _) never _ _ = absurd never
+whole_stops _ _ (nan _ _ _) _ never _ = absurd (cc only never)
+whole_stops _ _ (inf _) _ never _ = absurd (cc only never)
+
+part_stops : (to : IntTy) (x : Float) → IsWordSized to → is_nan x ≡ false
+    → fits to (to_signed (width to + 1) x) ≡ true → to_signed (width to + 1) x ≡ stopped to x
+part_stops IntTy.u8 (fin s m e) _ _ in_range = grind_qf only in_range
+part_stops IntTy.u8 (inf s) _ _ in_range = grind_qf only in_range
+part_stops IntTy.u16 (fin s m e) _ _ in_range = grind_qf only in_range
+part_stops IntTy.u16 (inf s) _ _ in_range = grind_qf only in_range
+part_stops IntTy.u32 (fin s m e) _ _ in_range = grind_qf only in_range
+part_stops IntTy.u32 (inf s) _ _ in_range = grind_qf only in_range
+part_stops IntTy.u64 (fin s m e) _ _ in_range = grind_qf only in_range
+part_stops IntTy.u64 (inf s) _ _ in_range = grind_qf only in_range
+part_stops IntTy.i8 (fin s m e) _ _ in_range = grind_qf only in_range
+part_stops IntTy.i8 (inf s) _ _ in_range = grind_qf only in_range
+part_stops IntTy.i16 (fin s m e) _ _ in_range = grind_qf only in_range
+part_stops IntTy.i16 (inf s) _ _ in_range = grind_qf only in_range
+part_stops IntTy.i32 (fin s m e) _ _ in_range = grind_qf only in_range
+part_stops IntTy.i32 (inf s) _ _ in_range = grind_qf only in_range
+part_stops IntTy.i64 (fin s m e) _ _ in_range = grind_qf only in_range
+part_stops IntTy.i64 (inf s) _ _ in_range = grind_qf only in_range
+part_stops IntTy.u128 _ never _ _ = absurd never
+part_stops IntTy.i128 _ never _ _ = absurd never
+part_stops _ (nan _ _ _) _ never _ = absurd (cc only never)
+
+whole_on : (to : IntTy) {ty : LF.FloatTy} {v : V.Value} {x : Float} → Denotes ty v x
+    → cast_value (Ty.int to) v ≡ cond (whole ty.format x) (exact to (to_signed 64 x)) none
+whole_on _ (a_pattern _ _) = refl
+whole_on _ (a_number _ _) = refl
+whole_on _ (the_nan _) = refl
+
+stopping_on : (to : IntTy) {ty : LF.FloatTy} {v : V.Value} {x : Float} → Denotes ty v x
+    → saturated_value (Ty.int to) v ≡ some (V.int to (stopped to x))
+stopping_on _ (a_pattern _ _) = refl
+stopping_on _ (a_number _ _) = refl
+stopping_on _ (the_nan _) = refl
+
+to_int : (to : IntTy) (ty : LF.FloatTy) (v r : V.Value) (x : Float) → Denotes ty v x → IsWordSized to
+    → Casts (Ty.int to) v r → r ≡ V.int to (stopped to x)
+to_int to ty v r x denotes sized (exactly gives) =
+    let (is_whole, found) = passes (whole ty.format x) _ (sym (whole_on to denotes) ∙ gives) in
+    in_place to (to_signed 64 x) r x (whole_stops to ty.format x sized is_whole) found
+to_int to ty v r x denotes sized (dropping gives) = by_nan (is_nan x) refl (sym (truncated_on to denotes) ∙ gives)
+  where
+    by_nan : (b : Bool) → is_nan x ≡ b → cond b none (exact to (to_signed (width to + 1) x)) ≡ some r → r ≡ V.int to (stopped to x)
+    by_nan true _ never = absurd (cc only never)
+    by_nan false is_number found = in_place to (to_signed (width to + 1) x) r x (part_stops to x sized is_number) found
+to_int to ty v r x denotes sized (stopping gives) = sym (some-injective _ _ (sym (stopping_on to denotes) ∙ gives))
+to_int to ty v r x denotes sized (rounding mode gives) =
+    absurd (by_test (cannot_round mode (Ty.int to)) (sym (rounded_on mode (Ty.int to) denotes) ∙ gives))
+  where
+    by_test : (b : Bool) → cond b none none ≡ some r → ⊥
+    by_test true never = absurd (cc only never)
+    by_test false never = absurd (cc only never)
+
+-- ---- Integers from floats
+
+-- The word that the code leaves, from the float's bits.
+narrowed : IntTy → Float → ℕ
+narrowed IntTy.u8 x = clamped (saturated 64 W.signed x) 0 (2 ^ 8 - 1)
+narrowed IntTy.u16 x = clamped (saturated 64 W.signed x) 0 (2 ^ 16 - 1)
+narrowed IntTy.i8 x = clamped (saturated 64 W.signed x) (2 ^ 64 - 2 ^ 7) (2 ^ 7 - 1)
+narrowed IntTy.i16 x = clamped (saturated 64 W.signed x) (2 ^ 64 - 2 ^ 15) (2 ^ 15 - 1)
+narrowed IntTy.u64 x = saturated 64 W.unsigned x
+narrowed IntTy.i64 x = saturated 64 W.signed x
+narrowed IntTy.u32 x = saturated 32 W.unsigned x
+narrowed IntTy.i32 x = Wasm.Numbers.extend W.signed 32 64 (saturated 32 W.signed x)
+narrowed _ _ = 0
+
+-- It holds MIR's integer.
+abbrev Narrows : IntTy → Float → Type 0
+Narrows to x =
+    (narrowed to x ≤ B.int_most to) × (fits to (stopped to x) ≡ true) × (narrowed to x ≡ modulo (stopped to x) (2 ^ 64))
+
+narrows : (to : IntTy) (f : W.FloatTy) (c : Code) → B.narrow to f ≡ some c → (x : Float) → Narrows to x
+unfolding narrowed
+narrows IntTy.u64 f c _ (fin s m e) = (grind_qf only, grind_qf only, grind_qf only)
+narrows IntTy.u64 f c _ (inf s) = (grind_qf only, grind_qf only, grind_qf only)
+narrows IntTy.u64 f c _ (nan _ _ _) = (omega only, refl, refl)
+narrows IntTy.i64 f c _ (fin s m e) = (grind_qf only, grind_qf only, grind_qf only)
+narrows IntTy.i64 f c _ (inf s) = (grind_qf only, grind_qf only, grind_qf only)
+narrows IntTy.i64 f c _ (nan _ _ _) = (omega only, refl, refl)
+narrows IntTy.u32 f c _ (fin s m e) = (grind_qf only, grind_qf only, grind_qf only)
+narrows IntTy.u32 f c _ (inf s) = (grind_qf only, grind_qf only, grind_qf only)
+narrows IntTy.u32 f c _ (nan _ _ _) = (omega only, refl, refl)
+narrows IntTy.i32 f c _ (fin s m e) = (grind_qf only, grind_qf only, grind_qf only)
+narrows IntTy.i32 f c _ (inf s) = (grind_qf only, grind_qf only, grind_qf only)
+narrows IntTy.i32 f c _ (nan _ _ _) = (omega only, refl, refl)
+narrows IntTy.u8 f c _ (fin s m e) = (grind_qf only, grind_qf only, grind_qf only)
+narrows IntTy.u8 f c _ (inf s) = (grind_qf only, grind_qf only, grind_qf only)
+narrows IntTy.u8 f c _ (nan _ _ _) = (grind_qf only, grind_qf only, grind_qf only)
+narrows IntTy.u16 f c _ (fin s m e) = (grind_qf only, grind_qf only, grind_qf only)
+narrows IntTy.u16 f c _ (inf s) = (grind_qf only, grind_qf only, grind_qf only)
+narrows IntTy.u16 f c _ (nan _ _ _) = (grind_qf only, grind_qf only, grind_qf only)
+narrows IntTy.u128 _ _ never _ = absurd (cc only never)
+narrows IntTy.i8 f c _ (fin s m e) = (grind_qf only, grind_qf only, grind_qf only)
+narrows IntTy.i8 f c _ (inf s) = (grind_qf only, grind_qf only, grind_qf only)
+narrows IntTy.i8 f c _ (nan _ _ _) = (grind_qf only, grind_qf only, grind_qf only)
+narrows IntTy.i16 f c _ (fin s m e) = (grind_qf only, grind_qf only, grind_qf only)
+narrows IntTy.i16 f c _ (inf s) = (grind_qf only, grind_qf only, grind_qf only)
+narrows IntTy.i16 f c _ (nan _ _ _) = (grind_qf only, grind_qf only, grind_qf only)
+narrows IntTy.i128 _ _ never _ = absurd (cc only never)
+
+narrow_sized : (to : IntTy) (f : W.FloatTy) (c : Code) → B.narrow to f ≡ some c → IsWordSized to
+narrow_sized IntTy.u128 _ _ never = absurd (cc only never)
+narrow_sized IntTy.i128 _ _ never = absurd (cc only never)
+narrow_sized IntTy.u8 _ _ _ = tt
+narrow_sized IntTy.u16 _ _ _ = tt
+narrow_sized IntTy.u32 _ _ _ = tt
+narrow_sized IntTy.u64 _ _ _ = tt
+narrow_sized IntTy.i8 _ _ _ = tt
+narrow_sized IntTy.i16 _ _ _ = tt
+narrow_sized IntTy.i32 _ _ _ = tt
+narrow_sized IntTy.i64 _ _ _ = tt
+
+mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (s : State) where
+  stops_run : (f : W.FloatTy) (a least most : ℕ) (vs : Stack)
+      → Leads h wasm s (float_of f a ∷ vs) (B.narrow_within f least most) s
+          (i64_of (clamped (saturated 64 W.signed (of_bits (format f) a)) least most) ∷ vs)
+  unfolding compute
+  stops_run W.f32 a least most vs =
+      leads_then h wasm (leads_straight h wasm (W.change (W.truncate_saturating W.i64 W.f32 W.signed) ⨾ W.const (i64_of least) ⨾ W.const (i64_of most) ⨾ done) refl)
+        (helps.clamps s _ least most vs)
+  stops_run W.f64 a least most vs =
+      leads_then h wasm (leads_straight h wasm (W.change (W.truncate_saturating W.i64 W.f64 W.signed) ⨾ W.const (i64_of least) ⨾ W.const (i64_of most) ⨾ done) refl)
+        (helps.clamps s _ least most vs)
+
+  narrow_leads : (to : IntTy) (f : W.FloatTy) (c : Code) → B.narrow to f ≡ some c → (a : ℕ) (vs : Stack)
+      → Leads h wasm s (float_of f a ∷ vs) c s (i64_of (narrowed to (of_bits (format f) a)) ∷ vs)
+  unfolding compute narrowed
+  narrow_leads IntTy.u64 W.f32 c found a vs = rw (← some-injective _ _ found) (leads_straight h wasm _ refl)
+  narrow_leads IntTy.u64 W.f64 c found a vs = rw (← some-injective _ _ found) (leads_straight h wasm _ refl)
+  narrow_leads IntTy.i64 W.f32 c found a vs = rw (← some-injective _ _ found) (leads_straight h wasm _ refl)
+  narrow_leads IntTy.i64 W.f64 c found a vs = rw (← some-injective _ _ found) (leads_straight h wasm _ refl)
+  narrow_leads IntTy.u32 W.f32 c found a vs = rw (← some-injective _ _ found) (leads_straight h wasm _ refl)
+  narrow_leads IntTy.u32 W.f64 c found a vs = rw (← some-injective _ _ found) (leads_straight h wasm _ refl)
+  narrow_leads IntTy.i32 W.f32 c found a vs = rw (← some-injective _ _ found) (leads_straight h wasm _ refl)
+  narrow_leads IntTy.i32 W.f64 c found a vs = rw (← some-injective _ _ found) (leads_straight h wasm _ refl)
+  narrow_leads IntTy.u8 f c found a vs = rw (← some-injective _ _ found) (stops_run f a 0 (2 ^ 8 - 1) vs)
+  narrow_leads IntTy.u16 f c found a vs = rw (← some-injective _ _ found) (stops_run f a 0 (2 ^ 16 - 1) vs)
+  narrow_leads IntTy.u128 _ _ never _ _ = absurd (cc only never)
+  narrow_leads IntTy.i8 f c found a vs = rw (← some-injective _ _ found) (stops_run f a (2 ^ 64 - 2 ^ 7) (2 ^ 7 - 1) vs)
+  narrow_leads IntTy.i16 f c found a vs = rw (← some-injective _ _ found) (stops_run f a (2 ^ 64 - 2 ^ 15) (2 ^ 15 - 1) vs)
+  narrow_leads IntTy.i128 _ _ never _ _ = absurd (cc only never)
+
+narrowed_blind : (to : IntTy) (s q : Bool) (p : ℕ) → narrowed to (nan s q p) ≡ narrowed to canonical_nan
+unfolding narrowed
+narrowed_blind _ _ _ _ = grind_qf
+
+int_word : (to : IntTy) (w : ℕ) → IsWordSized to → w ≤ B.int_most to → w < 2 ^ 64
+int_word IntTy.u128 _ never _ = absurd never
+int_word IntTy.i128 _ never _ = absurd never
+int_word _ _ _ most = omega only most
+
+int_scalar : (ty : IntTy) (n : ℤ) → IsWordSized ty → scalar_of (V.int ty n) ≡ some (an_int ty)
+int_scalar IntTy.u128 _ never = absurd never
+int_scalar IntTy.i128 _ never = absurd never
+int_scalar _ _ _ = refl
+
+signed_most : (f : W.FloatTy) (t : Bool) (a : ℕ) → signed_as f t a ≤ B.float_most f
+signed_most W.f32 _ _ = grind_qf
+signed_most W.f64 _ _ = grind_qf
+
+is_int_type : (own : Concrete) (ty : IntTy) → B.int_type own ≡ some ty → own ≡ scalar (Ty.int ty)
+is_int_type (scalar (Ty.int _)) _ is = ap (λ t. scalar (Ty.int t)) (some-injective _ _ is)
+is_int_type _ _ never = absurd (cc only never)
+
+signs_agree : (f : W.FloatTy) (w : ℕ) (v : V.Value) (it : FloatOperand w v) → it.ty.format ≡ format f → (change : Bool → Bool)
+    → LF.float_value it.ty (with_sign (change (is_minus f (low f w))) it.x)
+      ≡ LF.float_value it.ty (with_sign (change (is_sign_negative it.x)) it.x)
+signs_agree f w v it same change = by_kind it.ty.is_maybe_nan refl
+  where
+    from_equal : of_bits (format f) (low f w) ≡ it.x → is_minus f (low f w) ≡ is_sign_negative it.x
+    from_equal is = sym (sign_of_bits (format f) (low f w)) ∙ ap is_sign_negative is
+
+    nan_only : (g : Format) (s t : Bool)
+        → LF.float_value (record { format = g; is_maybe_nan = true }) (with_sign s canonical_nan)
+          ≡ LF.float_value (record { format = g; is_maybe_nan = true }) (with_sign t canonical_nan)
+    nan_only _ _ _ = refl
+
+    by_kind : (m : Bool) → it.ty.is_maybe_nan ≡ m
+        → LF.float_value (record it.ty { is_maybe_nan = m }) (with_sign (change (is_minus f (low f w))) it.x)
+          ≡ LF.float_value (record it.ty { is_maybe_nan = m }) (with_sign (change (is_sign_negative it.x)) it.x)
+    by_kind false plain =
+        ap (λ b. LF.float_value (record it.ty { is_maybe_nan = false }) (with_sign (change b) it.x))
+          (from_equal (ap (of_bits (format f)) (sym (FO.extend_low f w))
+            ∙ subst (λ g. of_bits g (extend (a_float g) w) ≡ it.x) same (it.exact plain)))
+    by_kind true _ = by_agree (agrees_in f w same it.agrees)
+      where
+        by_agree : Agrees (of_bits (format f) (low f w)) it.x
+            → LF.float_value (record it.ty { is_maybe_nan = true }) (with_sign (change (is_minus f (low f w))) it.x)
+              ≡ LF.float_value (record it.ty { is_maybe_nan = true }) (with_sign (change (is_sign_negative it.x)) it.x)
+        by_agree (inl is) = ap (λ b. LF.float_value (record it.ty { is_maybe_nan = true }) (with_sign (change b) it.x)) (from_equal is)
+        by_agree (inr (_, canonical)) = rw canonical (nan_only it.ty.format (change (is_minus f (low f w))) (change (is_sign_negative canonical_nan)))
+
+converts : (h : Host) (wasm : Module) (f : W.FloatTy) (sign : W.Sign) (s : State) (a : ℕ) (vs : Stack)
+    → Leads h wasm s (i64_of a ∷ vs) (one (W.change (W.convert f W.i64 sign))) s (float_of f (settled f (converted f 64 sign a)) ∷ vs)
+unfolding compute
+converts h wasm W.f32 _ s a vs = leads_straight h wasm _ refl
+converts h wasm W.f64 _ s a vs = leads_straight h wasm _ refl
+
+pub settled_small : (f : W.FloatTy) (x : Float) → T (RattleSep.Proofs.Ieee.Class.fits (format f) x) → settled f x < 2 * top (format f)
+settled_small f x fit = by_most f (settled_most f x (bits_are_pattern (format f) x fit))
+  where
+    by_most : (f : W.FloatTy) {n : ℕ} → n ≤ B.float_most f → n < 2 * top (format f)
+    by_most W.f32 most = omega only most
+    by_most W.f64 most = omega only most
+
+mod _ (h : Host) (wasm : Module) (helps : Helps h wasm) (this : Activation) (before : Memory) where
+  abbrev Public : Provenance → Type 0
+  Public = IsPublic (Described this) before
+
+  decl : Declarations
+  decl = this.context.declarations
+
+  -- What a float's word denotes.
+  pub float_in : (own : Concrete) (f : W.FloatTy) → B.float_type own ≡ some f → (w : ℕ) (v : V.Value) → w < 2 ^ 64
+      → Holds this.context.declarations (encoding_in this before) v (word_bytes w)
+      → IsOf this.context.declarations v own
+      → (it : FloatOperand w v) × (it.ty.format ≡ format f)
+  float_in own f own_f w v small holds typed =
+      let x86 = context_is_for_x86 this in
+      let (_, as_a, fmt_a) = typed_format this.context.declarations x86 (Described this) before own f v own_f typed in
+      let it = operand_of this.context.declarations x86 (Described this) before w v small holds as_a in
+      (it, operand_format it as_a fmt_a)
+
+  pub low_small : (f : W.FloatTy) (w : ℕ) → w < 2 ^ 64 → low f w < 2 * top (format f)
+  low_small W.f32 w small = omega only small
+  low_small W.f64 w small = omega only small
+
+  -- An operation that rounds.
+  rounding_works : (own : Concrete) (f : W.FloatTy) → B.float_type own ≡ some f
+      → (op : UnaryOp) (mode : Mode) (code : Code) (OP : Format → Float → Float)
+      → ((ty : LF.FloatTy) (x : Float) → float_unary op ty x ≡ LF.float_result mode ty (OP ty.format x))
+      → ((s : State) (a : ℕ) (vs : Stack) → a < 2 * top (format f)
+          → Leads h wasm s (float_of f a ∷ vs) code s (float_of f (settled f (OP (format f) (of_bits (format f) a))) ∷ vs))
+      → ((fmt : Format) (s q : Bool) (p : ℕ) → OP fmt (nan s q p) ≡ OP fmt canonical_nan)
+      → ((fmt : Format) (x : Float) → T (RattleSep.Proofs.Ieee.Class.fits fmt (OP fmt x)))
+      → Works h wasm this before own (unary_value op) (B.float_step f code)
+  rounding_works own f own_f op mode code OP is_result runs blind has_fit = record {
+    word = λ w. settled f (OP (format f) (of_bits (format f) (low f w)));
+    leads = λ s w vs small. runs s (low f w) vs (low_small f w small);
+    gives = λ w v r small holds typed found.
+        let (it, same) = float_in own f own_f w v small holds typed in
+        let x = of_bits (format f) (low f w) in
+        let pattern = bits_are_pattern (format f) (OP (format f) it.x) (has_fit (format f) it.x) in
+        let sees : OP (format f) x ≡ OP (format f) it.x = agree1 (OP (format f)) (blind (format f)) (agrees_in f w same it.agrees) in
+        let settles : Settles (format f) (OP (format f) it.x) (settled f (OP (format f) x)) =
+          rw sees (settled_settles f (OP (format f) it.x) pattern (of_bits-to_bits (format f) _ (has_fit (format f) it.x))) in
+        let most = settled_most f (OP (format f) it.x) pattern in
+        let gives : LF.float_result mode it.ty (OP it.ty.format it.x) ≡ some r =
+          sym (is_result it.ty it.x) ∙ sym (unary_on op it.denotes) ∙ found in
+        (rw sees (float_word f _ most), rw sees most,
+          result_represents mode it.ty (OP it.ty.format it.x) _ r (rw same settles) gives);
+    float_most = λ g is. ap B.float_most (some-injective _ _ is);
+  }
+
+  -- A sign's change, which keeps a NaN's bits.
+  sign_works : (own : Concrete) (f : W.FloatTy) → B.float_type own ≡ some f
+      → (op : UnaryOp) (o : W.FloatUnaryOp) (change : Bool → Bool)
+      → ((ty : LF.FloatTy) (x : Float) → float_unary op ty x ≡ some (LF.float_value ty (with_sign (change (is_sign_negative x)) x)))
+      → ((a : ℕ) → chosen f (float_unary_of f o a) ≡ signed_as f (change (is_minus f a)) a)
+      → Works h wasm this before own (unary_value op) (B.float_step f (one (W.float_unary f o)))
+  sign_works own f own_f op o change is_result is_chosen = record {
+    word = λ w. signed_as f (change (is_minus f (low f w))) (low f w);
+    leads = λ s w vs _. leads_as h wasm refl (ap (λ n. float_of f n ∷ vs) (is_chosen (low f w))) (unary_leads h wasm s f o (low f w) vs);
+    gives = λ w v r small holds typed found.
+        let (it, same) = float_in own f own_f w v small holds typed in
+        let t = change (is_minus f (low f w)) in
+        let most = signed_most f t (low f w) in
+        let gives : some (LF.float_value it.ty (with_sign t it.x)) ≡ some r =
+          ap some (signs_agree f w v it same change) ∙ sym (is_result it.ty it.x) ∙ sym (unary_on op it.denotes) ∙ found in
+        (float_word f _ most, most, sign_represents f w v r it t same gives);
+    float_most = λ g is. ap B.float_most (some-injective _ _ is);
+  }
+
+  int_works : (own : Concrete) (ty : IntTy) → own ≡ scalar (Ty.int ty) → (new : Concrete) (f : W.FloatTy) → B.float_type new ≡ some f
+      → (c : Code) → B.widen ty ≡ some c
+      → (conv : V.Value → Option V.Value) → ((k : Ty) → new ≡ scalar k → (v r : V.Value) → conv v ≡ some r → Casts k v r)
+      → Works h wasm this before own conv
+          (record { from = none; code = c then one (W.change (W.convert f W.i64 (B.sign_of ty))); into = some f; most = B.float_most f })
+  int_works own ty own_is new f new_f c is_c conv casts = record {
+    word = λ w. settled f (converted f 64 (B.sign_of ty) (extend (an_int ty) w));
+    leads = λ s w vs small. leads_then h wasm (widen_leads h wasm s ty c is_c w vs small) (convert_leads f (B.sign_of ty) s (extend (an_int ty) w) vs);
+    gives = λ w v r small holds typed found.
+        let (n, v_is) = is_int this.context.declarations ty v (subst (IsOf this.context.declarations v) own_is typed) in
+        let sized = widens ty c is_c in
+        let (in_range, word_is, _) =
+          represents_of_holds this.context.declarations (context_is_for_x86 this) (Described this) before w (V.int ty n) (an_int ty)
+            (int_scalar ty n sized) small (subst (λ u. Holds this.context.declarations (encoding_in this before) u (word_bytes w)) v_is holds) in
+        let (k, new_k, tyk, k_ty, tyk_f) = target_type new f new_f in
+        let (mode, gives) = from_int k ty n r tyk k_ty (subst (λ u. Casts k u r) v_is (casts k new_k v r found)) in
+        let z = of_int (format f) n in
+        let sees : converted f 64 (B.sign_of ty) (extend (an_int ty) w) ≡ z =
+          ap (converted f 64 (B.sign_of ty)) word_is ∙ converted_is f ty n in_range sized in
+        let fit = of_int-fits (format f) n in
+        let pattern = bits_are_pattern (format f) z fit in
+        let settles : Settles (format f) z (settled f (converted f 64 (B.sign_of ty) (extend (an_int ty) w))) =
+          rw sees (settled_settles f z pattern (of_bits-to_bits (format f) z fit)) in
+        let most = settled_most f z pattern in
+        (rw sees (float_word f _ most), rw sees most,
+          result_represents mode tyk (of_int tyk.format n) _ r (rw tyk_f settles) gives);
+    float_most = λ g is. ap B.float_most (some-injective _ _ is);
+  }
+    where
+      convert_leads : (f : W.FloatTy) (sign : W.Sign) (s : State) (a : ℕ) (vs : Stack)
+          → Leads h wasm s (i64_of a ∷ vs) (one (W.change (W.convert f W.i64 sign))) s (float_of f (settled f (converted f 64 sign a)) ∷ vs)
+      convert_leads f sign s a vs = converts h wasm f sign s a vs
+
+  whole_works : (own : Concrete) (f : W.FloatTy) → B.float_type own ≡ some f → (to : IntTy)
+      → (c : Code) → B.narrow to f ≡ some c
+      → (conv : V.Value → Option V.Value) → ((v r : V.Value) → conv v ≡ some r → Casts (Ty.int to) v r)
+      → Works h wasm this before own conv (record { from = some f; code = c; into = none; most = B.int_most to })
+  whole_works own f own_f to c is_c conv casts = record {
+    word = λ w. narrowed to (of_bits (format f) (low f w));
+    leads = λ s w vs _. narrow_leads h wasm helps s to f c is_c (low f w) vs;
+    gives = λ w v r small holds typed found.
+        let (it, same) = float_in own f own_f w v small holds typed in
+        let sized = narrow_sized to f c is_c in
+        let sees : narrowed to (of_bits (format f) (low f w)) ≡ narrowed to it.x = agree1 (narrowed to) (blind to) (agrees_in f w same it.agrees) in
+        let (most, in_range, is) = narrows to f c is_c it.x in
+        let is_r = to_int to it.ty v r it.x it.denotes sized (casts v r found) in
+        rw (sees, is_r) (int_word to _ sized most, most, (in_range, is, sized));
+    float_most = λ g never. absurd (cc only never);
+  }
+    where
+      blind : (to : IntTy) (s q : Bool) (p : ℕ) → narrowed to (nan s q p) ≡ narrowed to canonical_nan
+      blind to s q p = narrowed_blind to s q p
+
+  -- ---- Each step
+
+  unary_works : (op : UnaryOp) (own : Concrete) (step : B.Step) → B.unary_step op own ≡ some step
+      → Works h wasm this before own (unary_value op) step
+  unary_works op own step found =
+      let (f, own_f, found1) = bind_found (B.float_type own) _ found in
+      let (code, is_code, same) = bind_found (B.unary_float op f) _ found1 in
+      rw (← some-injective _ _ same) (by_op op f own_f code is_code)
+    where
+      by_op : (op : UnaryOp) (f : W.FloatTy) → B.float_type own ≡ some f → (code : Code) → B.unary_float op f ≡ some code
+          → Works h wasm this before own (unary_value op) (B.float_step f code)
+      by_op UnaryOp.neg f own_f code is =
+          rw (← some-injective _ _ is) (sign_works own f own_f UnaryOp.neg W.neg not (λ ty x. ap (λ y. some (LF.float_value ty y)) (neg_is x)) (λ _. refl))
+        where
+          neg_is : (x : Float) → Fl.neg x ≡ with_sign (not (is_sign_negative x)) x
+          neg_is (nan _ _ _) = refl
+          neg_is (inf _) = refl
+          neg_is (fin _ _ _) = refl
+      by_op (UnaryOp.abs strict) f own_f code is =
+          rw (← some-injective _ _ is) (sign_works own f own_f (UnaryOp.abs strict) W.abs (λ _. false) (λ _ _. refl) (λ _. refl))
+      by_op (UnaryOp.sqrt mode) f own_f code is =
+          rw (← some-injective _ _ is) (rounding_works own f own_f (UnaryOp.sqrt mode) mode _ A.sqrt (λ _ _. refl) (λ s a vs _. unary_leads h wasm s f W.sqrt a vs) (λ _ _ _ _. refl) (λ fmt x. sqrt-fits fmt x))
+      by_op (UnaryOp.to_whole mode A.toward_zero) f own_f code is =
+          rw (← some-injective _ _ is) (rounding_works own f own_f (UnaryOp.to_whole mode A.toward_zero) mode _ (A.to_whole A.toward_zero) (λ _ _. refl) (λ s a vs _. unary_leads h wasm s f W.trunc a vs) (λ _ _ _ _. refl) (λ fmt x. to_whole-fits A.toward_zero fmt x))
+      by_op (UnaryOp.to_whole mode A.toward_negative) f own_f code is =
+          rw (← some-injective _ _ is) (rounding_works own f own_f (UnaryOp.to_whole mode A.toward_negative) mode _ (A.to_whole A.toward_negative) (λ _ _. refl) (λ s a vs _. unary_leads h wasm s f W.floor a vs) (λ _ _ _ _. refl) (λ fmt x. to_whole-fits A.toward_negative fmt x))
+      by_op (UnaryOp.to_whole mode A.toward_positive) f own_f code is =
+          rw (← some-injective _ _ is) (rounding_works own f own_f (UnaryOp.to_whole mode A.toward_positive) mode _ (A.to_whole A.toward_positive) (λ _ _. refl) (λ s a vs _. unary_leads h wasm s f W.ceil a vs) (λ _ _ _ _. refl) (λ fmt x. to_whole-fits A.toward_positive fmt x))
+      by_op (UnaryOp.to_whole mode A.ties_even) f own_f code is =
+          rw (← some-injective _ _ is) (rounding_works own f own_f (UnaryOp.to_whole mode A.ties_even) mode _ (A.to_whole A.ties_even) (λ _ _. refl) (λ s a vs _. unary_leads h wasm s f W.nearest a vs) (λ _ _ _ _. refl) (λ fmt x. to_whole-fits A.ties_even fmt x))
+      by_op (UnaryOp.to_whole mode A.ties_away) f own_f code is =
+          rw (← some-injective _ _ is) (rounding_works own f own_f (UnaryOp.to_whole mode A.ties_away) mode _ (A.to_whole A.ties_away) (λ _ _. refl)
+            (λ s a vs small. leads_then h wasm (to_bits_runs h wasm s f a vs) (leads_then h wasm (helps.rounds f s a vs small)
+              (to_float_runs h wasm s f _ vs (settled_small f _ (to_whole-fits A.ties_away (format f) (of_bits (format f) a))))))
+            (λ _ _ _ _. refl) (λ fmt x. to_whole-fits A.ties_away fmt x))
+      by_op _ _ _ _ never = absurd (cc only never)
+
+  -- A cast from `old` to `new`, whichever MIR's cast is.
+  cast_works : (old new : Concrete) (step : B.Step) → B.cast_step old new ≡ some step
+      → (conv : V.Value → Option V.Value) → ((k : Ty) → new ≡ scalar k → (v r : V.Value) → conv v ≡ some r → Casts k v r)
+      → Works h wasm this before old conv step
+  cast_works old new step found conv casts = by_old (B.int_type old) refl found
+    where
+      by_old : (o : Option IntTy) → B.int_type old ≡ o
+          → elim o [ some ty ↦ B.from_int_step ty new | none ↦ bind (B.int_type new) (B.to_int_step old) ] ≡ some step
+          → Works h wasm this before old conv step
+      by_old (some ty) is found' =
+          let (f, new_f, found1) = bind_found (B.float_type new) _ found' in
+          let (c, is_c, same) = bind_found (B.widen ty) _ found1 in
+          rw (← some-injective _ _ same) (int_works old ty (is_int_type old ty is) new f new_f c is_c conv casts)
+      by_old none _ found' =
+          let (ty, is, found1) = bind_found (B.int_type new) (B.to_int_step old) found' in
+          let (f, old_f, found2) = bind_found (B.float_type old) _ found1 in
+          let (c, is_c, same) = bind_found (B.narrow ty f) _ found2 in
+          rw (← some-injective _ _ same)
+            (whole_works old f old_f ty c is_c conv (casts (Ty.int ty) (is_int_type new ty is)))
+
+-- ---- The statement
+
+mod _ (h : Host) (wasm : Module) (platform : Platform) (answers : Answers) (this : Activation) (scope : Scope this)
+    (touched : List History.Access) (t : ℕ) (helps : Helps h wasm) (Gives : Memory → V.Value → State → Stack → Type 0)
+    (limit : ℕ) (link : Link) where
+  abbrev target : Target
+  target = platform.target
+
+  abbrev cf : WasmBackend.Words.Frame
+  cf = code_frame_in this.promoted (the_frame this)
+
+  -- After the step: the result's word or float, and where it goes.
+  value_kept : (into : Option W.FloatTy) (most : ℕ) (home : Home) (kept : Code)
+      → ((f : W.FloatTy) → into ≡ some f → most ≡ B.float_most f)
+      → B.value_kept cf link this.context this.plan t into most home ≡ some kept
+      → (g : Bool) × (k0 : Code)
+        × (FO.keep_any h wasm platform answers this scope touched t helps Gives limit link most g home ≡ some k0)
+        × ((s s' : State) (n : ℕ) (vs : Stack) → Leads h wasm s (held_value g n ∷ vs) k0 s' vs
+            → Leads h wasm s (value_out into n ∷ vs) kept s' vs)
+  value_kept none most home kept _ found = (false, kept, found, λ s s' n vs keeps. keeps)
+  value_kept (some f) most home kept same found =
+      rw (same f refl) (FO.cast_kept h wasm platform answers this scope touched t helps Gives limit link f home kept found)
+
+  -- The code for the operand.
+  pub value_pushed : {before : Memory} {locals : Locals} {s : State} (st : StandsIn this scope touched t before locals s)
+      (from : Option W.FloatTy) (a : Operand) (v : V.Value) (c : Code)
+      → B.value_pushed cf link this.context this.plan t from a ≡ some c
+      → Mir.read this.context locals a ≡ some v
+      → (vs : Stack)
+      → (w : ℕ) × (w < 2 ^ 64) × Holds this.context.declarations (encoding_in this before) v (word_bytes w)
+        × Leads h wasm s vs c s (value_in from w ∷ vs)
+  value_pushed {before} st none a v c found is_read vs =
+      let (word, is_word, is_code) = bind_found (B.argument_word this.context this.plan a) _ found in
+      let hp : Heap = record { memory = before; touched = st.seen } in
+      let (_, holds, _) = argument_holds this hp st.frame st.well_formed a word v is_word is_read in
+      (RattleMiniProof.Machine.Meaning.value (the_frame this) st.bytes word, operand_small this st a word is_word, holds,
+        pushes_operand h wasm this t helps link st a word c is_word is_code vs)
+  value_pushed {before} st (some f) a v c found is_read vs =
+      let (it, is_it, is_code) = bind_found (as_word this.context this.plan a) _ found in
+      let (inside, holds, _) = word_found this a it v is_it is_read st.frame st.well_formed.has_bytes in
+      (word_for this st.bytes it, passed_is_small this st.bytes it, holds,
+        FO.pushes_float h wasm platform answers this scope touched t helps Gives limit link st f it c is_code inside vs)
+
+  pub follows_step : (labels : ℕ → ℕ) (to : ℕ) (rvalue : Syn.Rvalue) (ty : Ty) (a : Operand) (mode : Mode)
+      (conv : V.Value → Option V.Value)
+      → ((locals : Locals) → Den.run_statement this.context (local_types this.f) (assign to rvalue) locals
+          ≡ (run_action (bind (bind (Mir.read_as this.context locals ty a) conv) (gives_in mode))
+              >>= finish_with this.context (local_types this.f) locals to))
+      → (own : Concrete) → concrete this.context ty ≡ some own
+      → (step : B.Step) → ((before : Memory) → Works h wasm this before own conv step)
+      → (code : Code) → B.step_code cf link this.context this.plan t (some step) to a ≡ some code
+      → Follows h wasm platform answers (StandsIn this scope touched t) Gives limit labels
+          (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
+  follows_step labels to rvalue ty a mode conv evaluates own is_own step works code found rest fuel here locals s vs st heard within =
+      let before = here.memory in
+      let (home, is_home, found1) = bind_found (this.plan.home to) _ found in
+      let (pushed, is_pushed, found2) = bind_found (B.value_pushed cf link this.context this.plan t step.from a) _ found1 in
+      let (kept, is_kept, found3) = bind_found (B.value_kept cf link this.context this.plan t step.into step.most home) _ found2 in
+      let it = works before in
+      let (g, k0, is_k0, joins_k) = value_kept step.into step.most home kept it.float_most is_kept in
+      let next = finish_with this.context (local_types this.f) locals to in
+      let at : At target (FO.Ends h wasm platform answers this scope touched t helps Gives limit link step.most before locals s vs to g k0 code) before
+            (run_action (bind (bind (Mir.read_as this.context locals ty a) conv) (gives_in mode)) >>= next) =
+        if_found target next (bind (Mir.read_as this.context locals ty a) conv) (gives_in mode) λ r found_r.
+          let (v, found_v, is_r) = bind_found (Mir.read_as this.context locals ty a) _ found_r in
+          let (v0, read_v, ok_v) = bind_found (Mir.read this.context locals a) _ found_v in
+          let (typed, same_v) = only_if_found _ _ ok_v in
+          let (w, small, holds, pushes) = value_pushed st step.from a v pushed is_pushed (read_v ∙ ap some same_v) vs in
+          let is_own_type = is_of_type this.context v ty own is_own (subst (λ u. has_type this.context u ty ≡ true) same_v typed) in
+          let (small_r, most_r, rep) = it.gives w v r small holds is_own_type is_r in
+          delivers target next mode r (it.word w) rep λ u rep_u.
+            arrives (refl, u, it.word w, small_r, most_r, rep_u, refl, λ s' keeps.
+              subst (λ c. Leads h wasm s vs c s' vs) (some-injective _ _ found3)
+                (leads_then h wasm pushes (leads_then h wasm (it.leads s w vs small) (joins_k s s' (it.word w) vs keeps)))) in
+      FO.finish_at h wasm platform answers this scope touched t helps Gives limit link st heard rest fuel within to home is_home step.most g k0 is_k0 code _
+        (subst (At target (FO.Ends h wasm platform answers this scope touched t helps Gives limit link step.most before locals s vs to g k0 code) before)
+          (sym (evaluates locals)) at)
+
+  -- Code that makes a float's word, from however many operands.
+  pub follows_made : (labels : ℕ → ℕ) (to : ℕ) (rvalue : Syn.Rvalue) (mode : Mode) (value : Locals → Option V.Value)
+      → ((locals : Locals) → Den.run_statement this.context (local_types this.f) (assign to rvalue) locals
+          ≡ (run_action (bind (value locals) (gives_in mode)) >>= finish_with this.context (local_types this.f) locals to))
+      → (f : W.FloatTy) (made : Code)
+      → ({before : Memory} {locals : Locals} {s : State} (st : StandsIn this scope touched t before locals s) (r : V.Value) (vs : Stack)
+          → value locals ≡ some r
+          → (n : ℕ) × (n ≤ B.float_most f) × Represents (IsPublic (Described this) before) n r × Leads h wasm s vs made s (i64_of n ∷ vs))
+      → (code : Code) → B.word_kept cf link this.context this.plan t f made to ≡ some code
+      → Follows h wasm platform answers (StandsIn this scope touched t) Gives limit labels
+          (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
+  follows_made labels to rvalue mode value evaluates f made works code found rest fuel here locals s vs st heard within =
+      let before = here.memory in
+      let (home, is_home, found1) = bind_found (this.plan.home to) _ found in
+      let (kept, is_kept, found2) = bind_found (B.keep_most cf link this.context this.plan t (B.float_most f) home) _ found1 in
+      let next = finish_with this.context (local_types this.f) locals to in
+      let at : At target (FO.Ends h wasm platform answers this scope touched t helps Gives limit link (B.float_most f) before locals s vs to false kept code) before
+            (run_action (bind (value locals) (gives_in mode)) >>= next) =
+        if_found target next (value locals) (gives_in mode) λ r found_r.
+          let (n, most, rep, makes) = works st r vs found_r in
+          delivers target next mode r n rep λ u rep_u.
+            arrives (refl, u, n, float_word f n most, most, rep_u, refl, λ s' keeps.
+              subst (λ c. Leads h wasm s vs c s' vs) (some-injective _ _ found2) (leads_then h wasm makes keeps)) in
+      FO.finish_at h wasm platform answers this scope touched t helps Gives limit link st heard rest fuel within to home is_home (B.float_most f) false kept is_kept code _
+        (subst (At target (FO.Ends h wasm platform answers this scope touched t helps Gives limit link (B.float_most f) before locals s vs to false kept code) before)
+          (sym (evaluates locals)) at)
+
+  -- From an integer of 128 bits.
+  follows_long : (labels : ℕ → ℕ) (to : ℕ) (rvalue : Syn.Rvalue) (old new : Ty) (a : Operand) (mode : Mode)
+      (convert : Ty → V.Value → Option V.Value)
+      → ((k : Ty) (v r : V.Value) → convert k v ≡ some r → Casts k v r)
+      → ((locals : Locals) → Den.run_statement this.context (local_types this.f) (assign to rvalue) locals
+          ≡ (run_action (bind (Mir.cast_by this.context locals convert old new a) (gives_in mode))
+              >>= finish_with this.context (local_types this.f) locals to))
+      → (code : Code) → B.long_code cf link this.context this.plan t old new to a ≡ some code
+      → Follows h wasm platform answers (StandsIn this scope touched t) Gives limit labels
+          (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
+  follows_long labels to rvalue old new a mode convert casts evaluates code found =
+      let (signed, is_signed_long, found1) = bind_found (bind (concrete this.context old) B.long_type) _ found in
+      let (f, is_f, found2) = bind_found (bind (concrete this.context new) B.float_type) _ found1 in
+      let (halves, are_halves, found3) = bind_found (B.halves_of this.plan a) _ found2 in
+      let (lo, is_lo, found4) = bind_found (word_code cf halves.0) _ found3 in
+      let (hi, is_hi, found5) = bind_found (word_code cf halves.1) _ found4 in
+      follows_made labels to rvalue mode (λ locals. Mir.cast_by this.context locals convert old new a) evaluates f _
+        (λ st r vs is_r. ?works) code found5
+
+  -- A cast from a float, or from an integer of at most 64 bits.
+  follows_short_cast : (labels : ℕ → ℕ) (to : ℕ) (rvalue : Syn.Rvalue) (old new : Ty) (a : Operand) (mode : Mode)
+      (convert : Ty → V.Value → Option V.Value)
+      → ((k : Ty) (v r : V.Value) → convert k v ≡ some r → Casts k v r)
+      → ((locals : Locals) → Den.run_statement this.context (local_types this.f) (assign to rvalue) locals
+          ≡ (run_action (bind (Mir.cast_by this.context locals convert old new a) (gives_in mode))
+              >>= finish_with this.context (local_types this.f) locals to))
+      → (code : Code) → B.step_code cf link this.context this.plan t (bind (concrete this.context old) λ from. bind (concrete this.context new) λ into. B.cast_step from into) to a
+          ≡ some code
+      → Follows h wasm platform answers (StandsIn this scope touched t) Gives limit labels
+          (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
+  follows_short_cast labels to rvalue old new a mode convert casts evaluates code found =
+      let (step, is_step, found1) = bind_found
+        (bind (concrete this.context old) λ from. bind (concrete this.context new) λ into. B.cast_step from into) _ found in
+      let (from, is_from, is_step1) = bind_found (concrete this.context old) _ is_step in
+      let (into, is_into, is_step2) = bind_found (concrete this.context new) _ is_step1 in
+      follows_step labels to rvalue old a mode _ evaluates from is_from step
+        (λ before. cast_works h wasm helps this before from into step is_step2 _ λ k into_k v r gives.
+          let (into', is_into', gives') = bind_found (concrete this.context new) _ gives in
+          let same : into' ≡ scalar k = some-injective _ _ (sym is_into' ∙ is_into) ∙ into_k in
+          casts k v r (subst (λ c. elim c [ scalar ty ↦ convert ty v | _ ↦ none ] ≡ some r) same gives'))
+        code found1
+
+  -- A cast, whichever it is, but from a float to a float.
+  follows_cast : (labels : ℕ → ℕ) (to : ℕ) (rvalue : Syn.Rvalue) (old new : Ty) (a : Operand) (mode : Mode)
+      (convert : Ty → V.Value → Option V.Value)
+      → ((k : Ty) (v r : V.Value) → convert k v ≡ some r → Casts k v r)
+      → ((locals : Locals) → Den.run_statement this.context (local_types this.f) (assign to rvalue) locals
+          ≡ (run_action (bind (Mir.cast_by this.context locals convert old new a) (gives_in mode))
+              >>= finish_with this.context (local_types this.f) locals to))
+      → (code : Code) → B.cast_code cf link this.context this.plan t old new to a ≡ some code
+      → Follows h wasm platform answers (StandsIn this scope touched t) Gives limit labels
+          (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
+  follows_cast labels to rvalue old new a mode convert casts evaluates code found = by_code _ refl found
+    where
+      by_code : (o : Option Code)
+          → B.step_code cf link this.context this.plan t (bind (concrete this.context old) λ from. bind (concrete this.context new) λ into. B.cast_step from into) to a ≡ o
+          → B.either o (λ _. B.long_code cf link this.context this.plan t old new to a) ≡ some code
+          → Follows h wasm platform answers (StandsIn this scope touched t) Gives limit labels
+              (λ locals. Den.run_statement this.context (local_types this.f) (assign to rvalue) locals) code
+      by_code (some c) is same = follows_short_cast labels to rvalue old new a mode convert casts evaluates code (is ∙ same)
+      by_code none _ found' = follows_long labels to rvalue old new a mode convert casts evaluates code found'
+
+  pub follows_unary : (labels : ℕ → ℕ) (to : ℕ) (op : UnaryOp) (ty : Ty) (a : Operand) (code : Code)
+      → B.float_code cf link this.context this.plan t to (Syn.unary op ty a) ≡ some code
+      → Follows h wasm platform answers (StandsIn this scope touched t) Gives limit labels
+          (λ locals. Den.run_statement this.context (local_types this.f) (assign to (Syn.unary op ty a)) locals) code
+  follows_unary labels to op ty a code found =
+      let (step, is_step, found1) = bind_found (bind (concrete this.context ty) (B.unary_step op)) _ found in
+      let (own, is_own, is_step1) = bind_found (concrete this.context ty) _ is_step in
+      follows_step labels to (Syn.unary op ty a) ty a (unary_mode op) (unary_value op) (λ _. refl) own is_own step
+        (λ before. unary_works h wasm helps this before op own step is_step1) code found1
+
+  pub follows_exact_cast : (labels : ℕ → ℕ) (to : ℕ) (old new : Ty) (a : Operand) (code : Code)
+      → B.float_code cf link this.context this.plan t to (Syn.cast old new a) ≡ some code
+      → Follows h wasm platform answers (StandsIn this scope touched t) Gives limit labels
+          (λ locals. Den.run_statement this.context (local_types this.f) (assign to (Syn.cast old new a)) locals) code
+  follows_exact_cast labels to old new a code found =
+      follows_cast labels to (Syn.cast old new a) old new a strict cast_value (λ _ _ _. exactly) (λ _. refl) code found
+
+  pub follows_truncating_cast : (labels : ℕ → ℕ) (to : ℕ) (old new : Ty) (a : Operand) (code : Code)
+      → B.float_code cf link this.context this.plan t to (Syn.truncating_cast old new a) ≡ some code
+      → Follows h wasm platform answers (StandsIn this scope touched t) Gives limit labels
+          (λ locals. Den.run_statement this.context (local_types this.f) (assign to (Syn.truncating_cast old new a)) locals) code
+  follows_truncating_cast labels to old new a code found =
+      follows_cast labels to (Syn.truncating_cast old new a) old new a strict truncated_value (λ _ _ _. dropping) (λ _. refl) code found
+
+  pub follows_saturating_cast : (labels : ℕ → ℕ) (to : ℕ) (old new : Ty) (a : Operand) (code : Code)
+      → B.float_code cf link this.context this.plan t to (Syn.saturating_cast old new a) ≡ some code
+      → Follows h wasm platform answers (StandsIn this scope touched t) Gives limit labels
+          (λ locals. Den.run_statement this.context (local_types this.f) (assign to (Syn.saturating_cast old new a)) locals) code
+  follows_saturating_cast labels to old new a code found =
+      follows_cast labels to (Syn.saturating_cast old new a) old new a strict saturated_value (λ _ _ _. stopping) (λ _. refl) code found
+
+  -- From a float, or from an integer.
+  pub follows_any_rounding_cast : (labels : ℕ → ℕ) (to : ℕ) (mode : Mode) (old new : Ty) (a : Operand) (code : Code)
+      → B.float_code cf link this.context this.plan t to (Syn.rounding_cast mode old new a) ≡ some code
+      → Follows h wasm platform answers (StandsIn this scope touched t) Gives limit labels
+          (λ locals. Den.run_statement this.context (local_types this.f) (assign to (Syn.rounding_cast mode old new a)) locals) code
+  follows_any_rounding_cast labels to mode old new a code found =
+      by_code (B.rounding_code cf link this.context this.plan t old new to a) refl found
+    where
+      by_code : (o : Option Code) → B.rounding_code cf link this.context this.plan t old new to a ≡ o
+          → B.either o (λ _. B.cast_code cf link this.context this.plan t old new to a) ≡ some code
+          → Follows h wasm platform answers (StandsIn this scope touched t) Gives limit labels
+              (λ locals. Den.run_statement this.context (local_types this.f) (assign to (Syn.rounding_cast mode old new a)) locals) code
+      by_code (some c) is same =
+          FO.follows_rounding_cast h wasm platform answers this scope touched t helps Gives limit link labels to mode old new a code (is ∙ same)
+      by_code none _ found' =
+          follows_cast labels to (Syn.rounding_cast mode old new a) old new a mode (rounded_value mode) (λ _ _ _. rounding mode) (λ _. refl) code found'

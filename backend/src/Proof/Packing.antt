@@ -1,0 +1,519 @@
+-- `FloatHelpers.pack_helper` gives the bits of the float nearest a number, from a 128-bit magnitude that is near it.
+
+from Prim.Native.Nat use bit_and, bit_or, max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleFunction.Proofs.Blocks use by_test
+from WasmBackend.Proof.Arithmetic use leading, leading_bounds
+from RattleIeee.Arithmetic use closest
+from RattleSep.Proofs.Ieee.Numbers use eqb-suc-zero, pow-lt, pow_mono
+from WasmBackend.Proof.Near use round_same, rounds_near, closest_by_adding, closest_none, unit_bits, Near, jam, near_exact, near_jam, near_then
+from WasmBackend.Proof.Calling use leads_call
+from WasmBackend.Proof.Helping use returns_by
+from native.Bits use bit_and-bit_or_self, bit_and-zero, bit_or_comm, bit_and-two-pow-sub-one, bit_or-zero, bit_or_step, two-pow-pos
+from native.Bool use eqb, leb, ltb
+from native.Nat use le_of_mul-le-mul_right, lt_of_mul-lt-mul_right, add-mul-div_right, add-mul-mod_self_right, div-lt_iff_lt-mul, mul_comm, div-add-mod', div-div-eq-div-mul, div-eq_of_lt-le, mod-eq_of_lt, mod-lt, mul-pos, mul-le-mul_right, mul-lt-mul_of_pos_right, pow-add
+use WasmBackend.FloatHelpers as H
+from Wasm.Interpreter use Host, compute
+from Wasm.Step use Stack, State, Store, entered
+from Wasm.Syntax use Module, done, function_in, i64_of, own, ◌then◌, ◌⨾◌
+from WasmBackend.Proof.Runs use Leads, leads_as, leads_done, leads_if, leads_straight, leads_then
+from RattleIeee.Bits use hid, ones, to_bits, top
+from RattleIeee.Round use round
+from RattleIeee.Float use Format, low, prec
+from Wasm.Floats use format
+use Wasm.Syntax as W
+from std.Bool use Bool, cond, false, not, true
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Digits lost to the last one
+
+pub power : (a b : ℕ) → a ≡ b → 2 ^ a ≡ 2 ^ b
+power _ _ same = ap (λ (e : ℕ). 2 ^ e) same
+
+pub or_last : (q b : ℕ) → b ≤ 1 → bit_or q b ≡ q + cond (eqb b 0) 0 (1 - q % 2)
+or_last q zero _ = bit_or-zero q ∙ omega only
+or_last q (suc zero) _ = bit_or_step q 1 ∙ rw (bit_or-zero (q / 2)) omega
+or_last q (suc (suc _)) never = absurd (omega only never)
+
+pub mod_scale : (x d c : ℕ) → 0 < d → 0 < c → x * c % (d * c) ≡ x % d * c
+mod_scale x d c d_positive c_positive =
+    let whole = div-add-mod' x d in
+    let as_sum : x * c ≡ x % d * c + x / d * (d * c) = omega only (ap (◌* c) whole) in
+    ap (◌% (d * c)) as_sum ∙ add-mul-mod_self_right (x % d * c) (x / d) (d * c)
+    ∙ mod-eq_of_lt (mul-lt-mul_of_pos_right {m = x % d} {n = d} {k = c} (mod-lt x d_positive) c_positive)
+
+-- A quotient by a product, and what it leaves, in two steps.
+pub two_steps : (n a b : ℕ) → 0 < a → 0 < b → (n / (a * b) ≡ n / a / b) × (n % (a * b) ≡ n / a % b * a + n % a)
+two_steps n a b a_positive b_positive =
+    let first = div-add-mod' n a in
+    let second = div-add-mod' (n / a) b in
+    let q = sym (div-div-eq-div-mul n a b) in
+    let whole = div-add-mod' n (a * b) in
+    (q, omega only (whole, first, ap (◌* a) second, ap (λ (x : ℕ). x * (a * b)) q))
+
+-- The word that a test for not 0 leaves.
+abbrev pub flag_of : (n : ℕ) → ℕ
+flag_of n = cond (not (eqb n 0)) 1 0
+
+pub same_zero : (x y : ℕ) → (x ≡ 0 → y ≡ 0) → (y ≡ 0 → x ≡ 0) → eqb x 0 ≡ eqb y 0
+same_zero zero zero _ _ = refl
+same_zero (suc x) (suc y) _ _ = grind_qf only
+same_zero zero (suc _) there _ = absurd (omega only (there refl))
+same_zero (suc _) zero _ back = absurd (omega only (back refl))
+
+-- One more digit goes, and `rest` tells whether any before it was not 0.
+pub jam_last : (n a rest : ℕ) → 0 < a → (rest ≡ 0 → n % a ≡ 0) → (n % a ≡ 0 → rest ≡ 0)
+    → bit_or (n / a / 2) (bit_or (n / a % 2) (flag_of rest)) ≡ jam n (a * 2)
+jam_last n a rest positive there back =
+    let (q, r) = two_steps n a 2 positive omega in
+    let b = n / a % 2 in
+    let b_small : b < 2 = omega in
+    let low = or_last b (flag_of rest) grind_qf in
+    let bit = b + cond (eqb (flag_of rest) 0) 0 (1 - b % 2) in
+    let same : eqb bit 0 ≡ eqb (b * a + n % a) 0 = by_bit b b_small in
+    rw (low, or_last (n / a / 2) bit (small b b_small), q, r, same) refl
+  where
+    small : (b : ℕ) → b < 2 → b + cond (eqb (flag_of rest) 0) 0 (1 - b % 2) ≤ 1
+    small zero _ = grind_qf
+    small (suc zero) _ = grind_qf
+    small (suc (suc _)) never = absurd (omega only never)
+
+    from_flag : 0 + cond (eqb (flag_of rest) 0) 0 1 ≡ 0 → rest ≡ 0
+    from_flag it = grind_qf only it
+
+    to_flag : rest ≡ 0 → 0 + cond (eqb (flag_of rest) 0) 0 1 ≡ 0
+    to_flag it = grind_qf only it
+
+    by_bit : (b : ℕ) → b < 2 → eqb (b + cond (eqb (flag_of rest) 0) 0 (1 - b % 2)) 0 ≡ eqb (b * a + n % a) 0
+    by_bit zero _ = same_zero (0 + cond (eqb (flag_of rest) 0) 0 (1 - 0 % 2)) (0 * a + n % a) forwards backwards
+      where
+        forwards : 0 + cond (eqb (flag_of rest) 0) 0 (1 - 0 % 2) ≡ 0 → 0 * a + n % a ≡ 0
+        forwards none_left = omega only (there (from_flag (omega only none_left)))
+        backwards : 0 * a + n % a ≡ 0 → 0 + cond (eqb (flag_of rest) 0) 0 (1 - 0 % 2) ≡ 0
+        backwards none_left = omega only (to_flag (back (omega only none_left)))
+
+    by_bit (suc zero) _ = same_zero _ _ (λ never. absurd (omega only never)) (λ never. absurd (omega only (never, positive)))
+    by_bit (suc (suc _)) never = absurd (omega only never)
+
+pub no_factor : (x p : ℕ) → 0 < p → x * p ≡ 0 → x ≡ 0
+no_factor zero _ _ _ = refl
+no_factor (suc x) p positive never = absurd (omega only (never, positive))
+
+scaled_none : (x p : ℕ) → x ≡ 0 → x * p ≡ 0
+scaled_none x p none_left = ap (◌* p) none_left ∙ omega only
+
+pub jam_low : (n w low : ℕ) → low ≤ n / w → low ≤ jam n w
+jam_low n w low reaches = omega only reaches
+
+-- An odd digit stays, so the largest number of some digits keeps them.
+pub jam_high : (n w half : ℕ) → n / w < 2 * half → jam n w < 2 * half
+jam_high n w half below = grind_qf only below
+
+-- ---- The digits of a number of two words
+
+-- How many zeros a word starts with: a definition of its own, so that it stays a name.
+unfoldable pub zeros : ℕ → ℕ
+zeros h = leading h 64
+
+pub zeros_bounds : (h : ℕ) → h < 2 ^ 64 → (zeros h ≤ 64) × (h < 2 ^ (64 - zeros h)) × (zeros h < 64 → 2 ^ (64 - zeros h - 1) ≤ h)
+unfolding zeros
+zeros_bounds h small = leading_bounds h 64 small
+
+-- As the code computes them.
+mod _ (h l : ℕ) where
+  abbrev pub aligned : ℕ
+  aligned = (h * 2 ^ (zeros h % 64) % 2 ^ 64 + l / 2 ^ 1 / 2 ^ ((63 + (2 ^ 64 - zeros h)) % 2 ^ 64 % 64)) % 2 ^ 64
+
+  abbrev pub digits_of : ℕ
+  digits_of = bit_or (aligned / 2 ^ 1) (bit_or (bit_and aligned 1) (flag_of (l * 2 ^ (zeros h % 64) % 2 ^ 64)))
+
+mod _ (h l : ℕ) (h_positive : 0 < h) (h_small : h < 2 ^ 64) (l_small : l < 2 ^ 64) where
+  pub zeros_few : zeros h ≤ 63
+  zeros_few =
+      let (le, less, _) = zeros_bounds h h_small in
+      elim (cases le) [
+        | inl few ↦ few
+        | inr all ↦ absurd (none (subst (λ e. h < 2 ^ (64 - e)) all less))
+      ]
+    where
+      cases : zeros h ≤ 64 → (zeros h ≤ 63) ⊎ (zeros h ≡ 64)
+      cases it = omega only it
+      none : h < 2 ^ 0 → ⊥
+      none it = omega only (it, h_positive)
+
+  -- How far the number moves down.
+  abbrev pub weight : ℕ
+  weight = 2 ^ (65 - zeros h)
+
+  pub digits_are : (digits_of h l ≡ jam (h * 2 ^ 64 + l) weight) × (2 ^ 62 ≤ digits_of h l) × (digits_of h l < 2 ^ 63)
+  digits_are =
+      let z = zeros h in
+      let p = 2 ^ z in
+      let r = 2 ^ (64 - z) in
+      let M = h * 2 ^ 64 + l in
+      let few = zeros_few in
+      let (_, less, more) = zeros_bounds h h_small in
+      let pr : p * r ≡ 2 ^ 64 = sym (pow-add 2 z (64 - z)) ∙ power (z + (64 - z)) 64 (omega only few) in
+      let p_positive = two-pow-pos z in
+      let r_positive = two-pow-pos (64 - z) in
+      let shift : z % 64 ≡ z = omega only few in
+      let back : (63 + (2 ^ 64 - z)) % 2 ^ 64 % 64 ≡ 63 - z = omega only few in
+      let halved : l / 2 ^ 1 / 2 ^ (63 - z) ≡ l / r =
+        div-div-eq-div-mul l 2 (2 ^ (63 - z)) ∙ ap (λ (n : ℕ). l / n) (sym (pow-add 2 1 (63 - z)) ∙ power (1 + (63 - z)) (64 - z) (omega only few)) in
+      let as_sum : M ≡ l + h * p * r = omega only (ap (λ (n : ℕ). h * n) pr) in
+      let quotient : M / r ≡ l / r + h * p = ap (λ (n : ℕ). n / r) as_sum ∙ add-mul-div_right l (h * p) r_positive in
+      let left : M % r ≡ l % r = ap (λ (n : ℕ). n % r) as_sum ∙ add-mul-mod_self_right l (h * p) r in
+      let l_part : l / r < p = (div-lt_iff_lt-mul r_positive).1 (omega only (l_small, pr)) in
+      let h_part : h * p + p ≤ 2 ^ 64 = omega only (mul-le-mul_right {m = suc h} {n = r} p (omega only less), pr) in
+      let t_is : aligned h l ≡ M / r = rw (shift, back, halved, quotient) (omega only (h_part, l_part)) in
+      let rest_is : l * 2 ^ (z % 64) % 2 ^ 64 ≡ l % r * p =
+        rw shift (ap (λ (n : ℕ). l * p % n) (sym pr ∙ mul_comm p r) ∙ mod_scale l r p r_positive p_positive) in
+      let top : 2 ^ 63 ≤ h * p =
+        omega only (mul-le-mul_right {m = 2 ^ (64 - z - 1)} {n = h} p (more (omega only few)), sym (pow-add 2 (64 - z - 1) z) ∙ power (64 - z - 1 + z) 63 (omega only few)) in
+      let same : digits_of h l ≡ jam M (r * 2) =
+        rw (t_is, bit_and-two-pow-sub-one 1 (M / r), rest_is)
+          (jam_last M r (l % r * p) r_positive
+            (λ none_left. left ∙ no_factor (l % r) p p_positive none_left)
+            (λ none_left. scaled_none (l % r) p (sym left ∙ none_left))) in
+      let is_weight : r * 2 ≡ weight =
+        sym (pow-add 2 (64 - z) 1) ∙ power (64 - z + 1) (65 - z) (omega only few) in
+      let (q, _) = two_steps M r 2 r_positive omega in
+      let reaches : 2 ^ 63 ≤ M / r = omega only (quotient, top) in
+      let stays : M / r < 2 ^ 64 = omega only (quotient, h_part, l_part) in
+      (same ∙ ap (jam M) is_weight,
+        rw same (jam_low M (r * 2) (2 ^ 62) (omega only (q, reaches))),
+        rw same (jam_high M (r * 2) (2 ^ 62) (omega only (q, stays))))
+
+-- ---- A number that a magnitude is near
+
+-- `num / den` is `mantissa` 2^e / 2^S, but for digits that were lost: it is the number that
+-- (v / u) 2^e / 2^S is, and v / u is near `mantissa`. If any digit was lost, the mantissa is long.
+pub record Stands (S num den mantissa e : ℕ) : Type 0 where
+  pub v : ℕ
+  pub u : ℕ
+  pub u_positive : 0 < u
+  pub near : Near v u mantissa
+  pub sure : (v ≡ mantissa * u) ⊎ (2 ^ 64 ≤ mantissa)
+  pub value : num * 2 ^ S * u ≡ v * 2 ^ e * den
+
+pub near_same : {v u v' u' r : ℕ} → 0 < u → 0 < u' → v * u' ≡ v' * u → Near v u r → Near v' u' r
+near_same {v} {u} {v'} {u'} {r} u_positive u'_positive same near = record {
+  above = λ k less. near.above k (lt_of_mul-lt-mul_right u' (omega only (same, mul-lt-mul_of_pos_right less u_positive)));
+  below = λ k less. near.below k (lt_of_mul-lt-mul_right u' (omega only (same, mul-lt-mul_of_pos_right less u_positive)));
+  at = λ k is. near.at k (mul_same v (2 * k * u) u' u'_positive (omega only (same, ap (λ (n : ℕ). n * u) is)));
+}
+  where
+    mul_same : (a b c : ℕ) → 0 < c → a * c ≡ b * c → a ≡ b
+    mul_same a b c positive is = omega only (
+      le_of_mul-le-mul_right {m = a} {n = b} {k = c} (omega only is) positive,
+      le_of_mul-le-mul_right {m = b} {n = a} {k = c} (omega only is) positive)
+
+-- A whole word goes in front of a magnitude of one.
+pub moved_up : {S num den l e : ℕ} → l < 2 ^ 64 → 64 ≤ e → Stands S num den l e → Stands S num den (l * 2 ^ 64) (e - 64)
+moved_up {S} {num} {den} {l} {e} small room it =
+    let split : 2 ^ e ≡ 2 ^ 64 * 2 ^ (e - 64) = power e (64 + (e - 64)) (omega only room) ∙ pow-add 2 64 (e - 64) in
+    let exact : it.v ≡ l * it.u = elim it.sure [ inl is ↦ is | inr long ↦ absurd (omega only (long, small)) ] in
+    let v_is : it.v * 2 ^ 64 ≡ l * 2 ^ 64 * it.u = omega only exact in
+    record {
+      v = it.v * 2 ^ 64;
+      u = it.u;
+      u_positive = it.u_positive;
+      near = rw v_is (near_exact (l * 2 ^ 64) it.u it.u_positive);
+      sure = inl v_is;
+      value = it.value ∙ omega only (ap (λ (p : ℕ). it.v * p * den) split);
+    }
+
+-- The digits that are left.
+pub moved_down : {S num den m e w : ℕ} (j : ℕ) → w ≡ 2 ^ j → 0 < den → Stands S num den m e
+    → Near (num * 2 ^ S) (den * 2 ^ (e + j)) (jam m w)
+moved_down {S} {num} {den} {m} {e} {w} j is den_positive it =
+    let w_positive : 0 < w = subst (λ (n : ℕ). 0 < n) (sym is) (two-pow-pos j) in
+    near_same (mul-pos it.u_positive w_positive) (mul-pos den_positive (two-pow-pos (e + j)))
+      (omega only (ap (◌* w) it.value, ap (λ (p : ℕ). it.v * den * p) (pow-add 2 e j ∙ ap (λ (p : ℕ). 2 ^ e * p) (sym is))))
+      (near_then it.near (near_jam m w w_positive))
+
+-- ---- What the code does with 63 digits and their exponent
+
+mod _ (f : W.FloatTy) (e t : ℕ) where
+  -- As the code computes them.
+  abbrev pub field_of : ℕ
+  field_of = (e + (2 ^ 64 - H.fewest f)) % 2 ^ 64 * cond (ltb (H.fewest f) e) 1 0 % 2 ^ 64
+
+  abbrev pub gone_of : ℕ
+  gone_of = ((field_of + (H.scale - low (format f))) % 2 ^ 64 + (2 ^ 64 - e)) % 2 ^ 64
+
+  abbrev pub kept_of : ℕ
+  kept_of =
+      let half = (1 * 2 ^ ((gone_of + (2 ^ 64 - 1)) % 2 ^ 64 % 64) % 2 ^ 64 + (2 ^ 64 - 1)) % 2 ^ 64 in
+      ((t + half) % 2 ^ 64 + bit_and (t / 2 ^ (gone_of % 64)) 1) % 2 ^ 64 / 2 ^ (gone_of % 64)
+      * cond (ltb gone_of 64) 1 0 % 2 ^ 64
+
+  abbrev pub bits_of : ℕ
+  bits_of =
+      let bits = (field_of * 2 ^ (H.digit_count f % 64) % 2 ^ 64 + kept_of) % 2 ^ 64 in
+      ((bits + (2 ^ 64 - ones (format f) * hid (format f))) % 2 ^ 64 * cond (ltb bits (ones (format f) * hid (format f))) 1 0 % 2 ^ 64
+        + ones (format f) * hid (format f)) % 2 ^ 64
+
+mod _ (f : W.FloatTy) (e t : ℕ) (e_small : e ≤ H.scale + 2965) (reaches : 2 ^ 62 ≤ t) (within : t < 2 ^ 63) where
+  field_is : field_of f e t ≡ e + 63 - (H.scale - low (format f) + prec (format f))
+  field_is = by_type f
+    where
+      by_type : (f : W.FloatTy) → (e + (2 ^ 64 - H.fewest f)) % 2 ^ 64 * cond (ltb (H.fewest f) e) 1 0 % 2 ^ 64 ≡ e + 63 - (H.scale - low (format f) + prec (format f))
+      by_type W.f32 = grind_qf only e_small
+      by_type W.f64 = grind_qf only e_small
+
+  gone_is : (gone_of f e t ≡ e + 63 - (H.scale - low (format f) + prec (format f)) + (H.scale - low (format f)) - e) × (10 ≤ gone_of f e t) × (gone_of f e t < 2 ^ 12)
+  gone_is =
+      let (is, least, most) = by_type f in
+      (ap (λ (d : ℕ). ((d + (H.scale - low (format f))) % 2 ^ 64 + (2 ^ 64 - e)) % 2 ^ 64) field_is ∙ is,
+        rw field_is (omega only (is, least)), rw field_is (omega only (is, most)))
+    where
+      by_type : (f : W.FloatTy)
+          → let d = e + 63 - (H.scale - low (format f) + prec (format f)) in
+            let b = H.scale - low (format f) in
+            (((d + b) % 2 ^ 64 + (2 ^ 64 - e)) % 2 ^ 64 ≡ d + b - e) × (10 ≤ d + b - e) × (d + b - e < 2 ^ 12)
+      by_type W.f32 = (omega only e_small, omega only e_small, omega only e_small)
+      by_type W.f64 = (omega only e_small, omega only e_small, omega only e_small)
+
+  kept_is : (kept_of f e t ≡ closest t (2 ^ gone_of f e t)) × (kept_of f e t ≤ 2 ^ 53)
+  kept_is = by_test (ltb (gone_of f e t) 64)
+      (λ few.
+        let less : gone_of f e t < 64 = grind_qf only few in
+        let h = 2 ^ (gone_of f e t - 1) in
+        let twice : 2 ^ gone_of f e t ≡ 2 * h = power (gone_of f e t) (1 + (gone_of f e t - 1)) (omega only least) ∙ pow-add 2 1 (gone_of f e t - 1) in
+        let half_small : h < 2 ^ 63 = pow-lt {i = gone_of f e t - 1} {j = 63} (omega only (less, least)) in
+        let place : (gone_of f e t + (2 ^ 64 - 1)) % 2 ^ 64 % 64 ≡ gone_of f e t - 1 = omega only (less, least) in
+        let same : gone_of f e t % 64 ≡ gone_of f e t = omega only less in
+        let h_positive : 0 < h = two-pow-pos (gone_of f e t - 1) in
+        let half_is : (1 * h % 2 ^ 64 + (2 ^ 64 - 1)) % 2 ^ 64 ≡ h - 1 = omega only (half_small, h_positive) in
+        let odd : t / 2 ^ gone_of f e t % 2 ≤ 1 = omega in
+        let sum : ((t + (h - 1)) % 2 ^ 64 + t / 2 ^ gone_of f e t % 2) % 2 ^ 64 ≡ t + (h - 1) + t / 2 ^ gone_of f e t % 2 =
+          omega only (within, half_small, h_positive, odd) in
+        let q = (t + (h - 1) + t / 2 ^ gone_of f e t % 2) / 2 ^ gone_of f e t in
+        let q_is : q ≡ closest t (2 ^ gone_of f e t) =
+          ap (λ (w : ℕ). (t + (h - 1) + t / w % 2) / w) twice ∙ sym (closest_by_adding t h h_positive) ∙ ap (closest t) (sym twice) in
+        let wide : 2 ^ 10 ≤ 2 ^ gone_of f e t = pow_mono {i = 10} {j = gone_of f e t} least in
+        let fits : q < 2 ^ 53 + 1 =
+          (div-lt_iff_lt-mul {k = 2 ^ gone_of f e t} {x = t + (h - 1) + t / 2 ^ gone_of f e t % 2} {y = 2 ^ 53 + 1} (two-pow-pos (gone_of f e t))).1
+            (omega only (within, wide, twice, h_positive, odd)) in
+        let once : q * 1 % 2 ^ 64 ≡ q = omega only fits in
+        let is : kept_of f e t ≡ q =
+          rw (few, place, half_is, same, bit_and-two-pow-sub-one 1 (t / 2 ^ gone_of f e t), sum) once in
+        (is ∙ q_is, omega only (is, fits)))
+      (λ many.
+        let long : 64 ≤ gone_of f e t = grind_qf only many in
+        let is : kept_of f e t ≡ 0 = rw many (omega only) in
+        let far : 2 * t < 2 ^ gone_of f e t = omega only (within, pow_mono {i = 64} {j = gone_of f e t} long) in
+        (is ∙ sym (closest_none t (2 ^ gone_of f e t) far), omega only is))
+    where
+      least : 10 ≤ gone_of f e t
+      least = gone_is.1
+
+  bits_are : bits_of f e t ≡ unit_bits (format f) (closest t (2 ^ gone_of f e t)) (field_of f e t)
+  bits_are =
+      let d = e + 63 - (H.scale - low (format f) + prec (format f)) in
+      let q = closest t (2 ^ gone_of f e t) in
+      let few : q ≤ 2 ^ 53 = omega only (kept_is.0, kept_is.1) in
+      ap (put_together f (field_of f e t)) kept_is.0 ∙ ap (λ (d : ℕ). put_together f d q) field_is ∙ by_type f q few
+      ∙ ap (unit_bits (format f) q) (sym field_is)
+    where
+      put_together : (f : W.FloatTy) → ℕ → ℕ → ℕ
+      put_together f d q =
+          let bits = (d * 2 ^ (H.digit_count f % 64) % 2 ^ 64 + q) % 2 ^ 64 in
+          ((bits + (2 ^ 64 - ones (format f) * hid (format f))) % 2 ^ 64 * cond (ltb bits (ones (format f) * hid (format f))) 1 0 % 2 ^ 64
+        + ones (format f) * hid (format f)) % 2 ^ 64
+
+      by_type : (f : W.FloatTy) (q : ℕ) → q ≤ 2 ^ 53
+          → put_together f (e + 63 - (H.scale - low (format f) + prec (format f))) q
+            ≡ unit_bits (format f) q (e + 63 - (H.scale - low (format f) + prec (format f)))
+      by_type W.f32 q few = grind_qf only (few, e_small)
+      by_type W.f64 q few = grind_qf only (few, e_small)
+
+-- ---- The bits
+
+-- The word of a sign.
+abbrev pub sign_word : Bool → ℕ
+sign_word s = cond s 1 0
+
+-- A sign goes on top of the other bits.
+pub with_sign_bit : (f : W.FloatTy) (s : Bool) (n : ℕ) → n ≤ ones (format f) * hid (format f)
+    → (n + sign_word s * 2 ^ (H.sign_place f % 64) % 2 ^ 64) % 2 ^ 64 ≡ cond s (top (format f)) 0 + n
+with_sign_bit W.f32 true n below = omega only below
+with_sign_bit W.f32 false n below = omega only below
+with_sign_bit W.f64 true n below = omega only below
+with_sign_bit W.f64 false n below = omega only below
+
+-- What the code gives once a digit is in the first word.
+abbrev pub packed : (f : W.FloatTy) (s h l e : ℕ) → ℕ
+packed f s h l e =
+    (bits_of f ((((e + 65) % 2 ^ 64) + (2 ^ 64 - zeros h)) % 2 ^ 64) (digits_of h l)
+      + s * 2 ^ (H.sign_place f % 64) % 2 ^ 64) % 2 ^ 64
+
+pub packed_is : (f : W.FloatTy) (s : Bool) (num den h l e : ℕ) → 0 < den → 0 < h → h < 2 ^ 64 → l < 2 ^ 64
+    → e ≤ H.scale + 2900
+    → Stands H.scale num den (h * 2 ^ 64 + l) e
+    → packed f (sign_word s) h l e ≡ to_bits (format f) (round (format f) s num den)
+packed_is f s num den h l e den_positive h_positive h_small l_small e_small it =
+    let z = zeros h in
+    let few = zeros_few h l h_positive h_small l_small in
+    let (is, low_end, high_end) = digits_are h l h_positive h_small l_small in
+    let t = digits_of h l in
+    let E = e + (65 - z) in
+    let E_is : (((e + 65) % 2 ^ 64) + (2 ^ 64 - z)) % 2 ^ 64 ≡ E = omega only (few, e_small) in
+    let E_small : E ≤ H.scale + 2965 = omega only e_small in
+    let b = H.scale - low (format f) in
+    let split : num * 2 ^ H.scale ≡ num * 2 ^ low (format f) * 2 ^ b =
+      omega only (ap (λ (p : ℕ). num * p) (power H.scale (low (format f) + b) (low_fits f) ∙ pow-add 2 (low (format f)) b)) in
+    let near : Near (num * 2 ^ low (format f) * 2 ^ b) (den * 2 ^ E) t =
+      subst (λ (n : ℕ). Near n (den * 2 ^ E) t) split
+        (subst (Near (num * 2 ^ H.scale) (den * 2 ^ E)) (sym is) (moved_down (65 - z) refl den_positive it)) in
+    let (gone_same, least, _) = gone_is f E t E_small low_end high_end in
+    let rounds = rounds_near (format f) s num den t E b den_positive near low_end high_end
+      (omega only (gone_same, least)) (omega only (gone_same, least)) in
+    let bits : bits_of f E t ≡ unit_bits (format f) (closest t (2 ^ (E + 63 - (b + prec (format f)) + b - E))) (E + 63 - (b + prec (format f))) =
+      bits_are f E t E_small low_end high_end
+      ∙ ap (λ (g : ℕ). unit_bits (format f) (closest t (2 ^ g)) (field_of f E t)) gone_same
+      ∙ ap (unit_bits (format f) (closest t (2 ^ (E + 63 - (b + prec (format f)) + b - E)))) (field_is f E t E_small low_end high_end) in
+    ap (λ (e : ℕ). (bits_of f e t + sign_word s * 2 ^ (H.sign_place f % 64) % 2 ^ 64) % 2 ^ 64) E_is
+    ∙ with_sign_bit f s (bits_of f E t) (rw bits (unit_most (format f) _ _))
+    ∙ ap (λ (n : ℕ). cond s (top (format f)) 0 + n) bits
+    ∙ sym rounds
+  where
+    low_fits : (f : W.FloatTy) → H.scale ≡ low (format f) + (H.scale - low (format f))
+    low_fits W.f32 = refl
+    low_fits W.f64 = refl
+
+    unit_most : (f : Format) (q k : ℕ) → unit_bits f q k ≤ ones f * hid f
+    unit_most f q k = grind_qf
+
+-- ---- The helper's run
+
+mod _ (h : Host) (m : Module) (f : W.FloatTy) (store : Store) where
+  abbrev at : (s hi lo e a b c d g : ℕ) → State
+  at s hi lo e a b c d g = record {
+    store = store;
+    locals = [ i64_of s, i64_of hi, i64_of lo, i64_of e, i64_of a, i64_of b, i64_of c, i64_of d, i64_of g ];
+  }
+
+  word_moves : (s lo e : ℕ) → Leads h m (at s 0 lo e 0 0 0 0 0) [] (H.pack_word f) (at s lo 0 ((e + (2 ^ 64 - 64)) % 2 ^ 64) 0 0 0 0 0) []
+  unfolding compute
+  word_moves s lo e =
+      leads_then h m (leads_straight h m (W.local_get 1 ⨾ W.eqz W.i64 ⨾ done) refl)
+        (leads_if h m (leads_straight h m _ refl))
+
+  digits_run : (s hi lo e : ℕ) → hi < 2 ^ 64
+      → Leads h m (at s hi lo e 0 0 0 0 0) [] (H.pack_digits f)
+          (at s hi lo ((((e + 65) % 2 ^ 64) + (2 ^ 64 - zeros hi)) % 2 ^ 64) (zeros hi) (digits_of hi lo) 0 0 0) []
+  unfolding compute zeros
+  digits_run s hi lo e small = leads_straight h m _ refl
+
+  round_runs : (s hi lo e z t : ℕ)
+      → Leads h m (at s hi lo e z t 0 0 0) [] (H.pack_round f)
+          (at s hi lo e z t (field_of f e t) (gone_of f e t) ((field_of f e t * 2 ^ (H.digit_count f % 64) % 2 ^ 64 + kept_of f e t) % 2 ^ 64))
+          [ i64_of ((bits_of f e t + s * 2 ^ (H.sign_place f % 64) % 2 ^ 64) % 2 ^ 64) ]
+  unfolding compute
+  round_runs s hi lo e z t = leads_straight h m _ refl
+
+  rest : (neg : Bool) (hi lo e num den : ℕ) → 0 < hi → hi < 2 ^ 64 → lo < 2 ^ 64 → 0 < den → e ≤ H.scale + 2900
+      → Stands H.scale num den (hi * 2 ^ 64 + lo) e
+      → (s' : State) × (s'.store ≡ store)
+        × Leads h m (at (sign_word neg) hi lo e 0 0 0 0 0) [] (H.pack_digits f then H.pack_round f) s'
+          [ i64_of (to_bits (format f) (round (format f) neg num den)) ]
+  rest neg hi lo e num den filled hi_small lo_small den_positive e_small it =
+      (_, refl, leads_then h m (digits_run (sign_word neg) hi lo e hi_small)
+        (leads_as h m refl (ap (λ n. [ i64_of n ]) (packed_is f neg num den hi lo e den_positive filled hi_small lo_small e_small it))
+          (round_runs (sign_word neg) hi lo ((((e + 65) % 2 ^ 64) + (2 ^ 64 - zeros hi)) % 2 ^ 64) (zeros hi) (digits_of hi lo))))
+
+  -- The body, with a digit somewhere.
+  some_runs : (neg : Bool) (hi lo e num den : ℕ) → 0 < hi * 2 ^ 64 + lo → hi < 2 ^ 64 → lo < 2 ^ 64 → 0 < den
+      → 64 ≤ e → e ≤ H.scale + 2900
+      → Stands H.scale num den (hi * 2 ^ 64 + lo) e
+      → (s' : State) × (s'.store ≡ store)
+        × Leads h m (at (sign_word neg) hi lo e 0 0 0 0 0) [] (H.pack_word f then (H.pack_digits f then H.pack_round f)) s'
+            [ i64_of (to_bits (format f) (round (format f) neg num den)) ]
+  unfolding compute
+  some_runs neg zero lo e num den filled hi_small lo_small den_positive room e_small it =
+      let e_is : (e + (2 ^ 64 - 64)) % 2 ^ 64 ≡ e - 64 = omega only (room, e_small) in
+      let moved = moved_up lo_small room (subst (λ (n : ℕ). Stands H.scale num den n e) (omega only) it) in
+      let (s', same, runs) =
+        rest neg lo 0 ((e + (2 ^ 64 - 64)) % 2 ^ 64) num den (omega only filled) lo_small omega den_positive (omega only (e_is, e_small))
+          (rw e_is (subst (λ (n : ℕ). Stands H.scale num den n (e - 64)) (omega only) moved)) in
+      (s', same, leads_then h m (word_moves (sign_word neg) lo e) runs)
+  some_runs neg (suc hi) lo e num den filled hi_small lo_small den_positive room e_small it =
+      let (s', same, runs) = rest neg (suc hi) lo e num den (omega only) hi_small lo_small den_positive e_small it in
+      (s', same, leads_then h m
+        (leads_then h m (leads_straight h m (W.local_get 1 ⨾ W.eqz W.i64 ⨾ done) refl) (leads_if h m {inner = []} (rw (eqb-suc-zero hi) (leads_done h m)))) runs)
+
+-- Zero, with a sign.
+zero_bits : (f : W.FloatTy) (s : Bool) (den : ℕ) → 0 < den → to_bits (format f) (round (format f) s 0 den) ≡ cond s (top (format f)) 0
+zero_bits f s den positive = ap (to_bits (format f)) (round_same (format f) s 0 den 0 1 positive omega (omega only)) ∙ at_one f s
+  where
+    at_one : (f : W.FloatTy) (s : Bool) → to_bits (format f) (round (format f) s 0 1) ≡ cond s (top (format f)) 0
+    at_one W.f32 true = refl
+    at_one W.f32 false = refl
+    at_one W.f64 true = refl
+    at_one W.f64 false = refl
+
+stands_none : {S num den e : ℕ} → 0 < den → Stands S num den 0 e → num ≡ 0
+stands_none {S} {num} {den} {e} den_positive it =
+    let v_is : it.v ≡ 0 = elim it.sure [ inl is ↦ omega only is | inr never ↦ absurd (omega only never) ] in
+    let none : num * (2 ^ S * it.u) ≡ 0 = omega only (it.value, ap (λ (n : ℕ). n * (2 ^ e * den)) v_is) in
+    no_factor num (2 ^ S * it.u) (mul-pos (two-pow-pos S) it.u_positive) none
+
+pub or_none : (a b : ℕ) → bit_or a b ≡ 0 → a + b ≡ 0
+or_none a b is =
+    let first : a ≡ 0 = sym (bit_and-bit_or_self a b) ∙ ap (bit_and a) is ∙ bit_and-zero a in
+    let second : b ≡ 0 = sym (bit_and-bit_or_self b a) ∙ ap (bit_and b) (bit_or_comm b a ∙ is) ∙ bit_and-zero b in
+    omega only (first, second)
+
+-- What `pack` gives, called.
+pub packs_by : (h : Host) (m : Module) (f : W.FloatTy) → function_in m (H.pack_function f) ≡ some (own (H.pack_helper f))
+    → (s : State) (neg : Bool) (hi lo e num den : ℕ) (vs : Stack)
+    → hi < 2 ^ 64 → lo < 2 ^ 64 → 0 < den → (0 < hi * 2 ^ 64 + lo → (64 ≤ e) × (e ≤ H.scale + 2900))
+    → Stands H.scale num den (hi * 2 ^ 64 + lo) e
+    → Leads h m s (i64_of e ∷ i64_of lo ∷ i64_of hi ∷ i64_of (sign_word neg) ∷ vs) (W.call (H.pack_function f) ⨾ done) s
+        (i64_of (to_bits (format f) (round (format f) neg num den)) ∷ vs)
+unfolding compute
+packs_by h m f is_own s neg hi lo e num den vs hi_small lo_small den_positive room it =
+    let (s', same, body) = by_test (eqb (bit_or hi lo) 0)
+      (λ none.
+        let none' : bit_or hi lo ≡ 0 = grind_qf only none in
+        let is_zero : hi * 2 ^ 64 + lo ≡ 0 = omega only (or_none hi lo none') in
+        let num_is : num ≡ 0 = stands_none den_positive (subst (λ (n : ℕ). Stands H.scale num den n e) is_zero it) in
+        let test : eqb (cond (eqb (bit_or hi lo) 0) 1 0) 0 ≡ false = rw none refl in
+        ends (at h m f s.store (sign_word neg) hi lo e 0 0 0 0 0) refl
+          (rw test (leads_as h m refl (ap (λ n. [ i64_of n ]) (sign_alone ∙ sym (ap (λ (n : ℕ). to_bits (format f) (round (format f) neg n den)) num_is ∙ zero_bits f neg den den_positive))) (leads_straight h m _ refl))))
+      (λ some_left.
+        let filled : 0 < hi * 2 ^ 64 + lo = digit hi lo some_left in
+        let test : eqb (cond (eqb (bit_or hi lo) 0) 1 0) 0 ≡ true = rw some_left refl in
+        let (s', same, runs) = some_runs h m f s.store neg hi lo e num den filled hi_small lo_small den_positive (room filled).0 (room filled).1 it in
+        ends s' same (rw test runs)) in
+    leads_as h m (ap (λ (kept : Store). record s { store = kept }) same) refl
+      (leads_call h m {args = [ i64_of e, i64_of lo, i64_of hi, i64_of (sign_word neg) ]} is_own refl (returns_by h m body))
+  where
+    digit : (hi lo : ℕ) → eqb (bit_or hi lo) 0 ≡ false → 0 < hi * 2 ^ 64 + lo
+    digit zero zero never = absurd (cc only never)
+    digit zero (suc _) _ = omega only
+    digit (suc _) _ _ = omega only
+
+    sign_alone : sign_word neg * 2 ^ (H.sign_place f % 64) % 2 ^ 64 ≡ cond neg (top (format f)) 0
+    sign_alone = by_both f neg
+      where
+        by_both : (f : W.FloatTy) (neg : Bool) → sign_word neg * 2 ^ (H.sign_place f % 64) % 2 ^ 64 ≡ cond neg (top (format f)) 0
+        by_both W.f32 true = refl
+        by_both W.f32 false = refl
+        by_both W.f64 true = refl
+        by_both W.f64 false = refl
+
+    result : ℕ
+    result = to_bits (format f) (round (format f) neg num den)
+
+    first : State
+    first = at h m f s.store (sign_word neg) hi lo e 0 0 0 0 0
+
+    ends : (s' : State) → s'.store ≡ s.store
+        → Leads h m first [] (cond (eqb (cond (eqb (bit_or hi lo) 0) 1 0) 0) (H.pack_word f then (H.pack_digits f then H.pack_round f)) (W.local_get 0 ⨾ W.const (i64_of (H.sign_place f)) ⨾ W.binary W.i64 W.shl ⨾ done)) s' [ i64_of result ]
+        → (s' : State) × (s'.store ≡ s.store) × Leads h m first [] (H.pack_helper f).body s' [ i64_of result ]
+    ends s' same it = (s', same, leads_then h m (leads_straight h m (W.local_get 1 ⨾ W.local_get 2 ⨾ W.binary W.i64 W.or ⨾ W.eqz W.i64 ⨾ done) refl) (leads_if h m it))

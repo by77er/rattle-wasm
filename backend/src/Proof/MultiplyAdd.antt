@@ -1,0 +1,719 @@
+-- `FloatHelpers.mul_add_helper` computes a product and a sum with one rounding.
+
+from Prim.Native.Nat use bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use WasmBackend.FloatHelpers as H
+from RattleFunction.Proofs.Blocks use by_test
+use RattleIeee.Arithmetic as A
+from RattleIeee.Arithmetic use unlike
+from RattleIeee.Bits use hid, of_bits, ones, to_bits, top
+from RattleIeee.Float use Float, Format, canonical_nan, down, fin, inf, is_nan, low, nan, up
+from RattleIeee.Round use round
+from RattleIntegers.Integer use ℤ
+from RattleSep.Proofs.Ieee.Fits use down_pos
+from RattleSep.Proofs.Ieee.Nan use is_nan-round
+from RattleSep.Proofs.Ieee.Numbers use lt_of_pow-lt, pow_mono
+from Wasm.Floats use canonical_bits, chosen, format, settled
+from Wasm.Interpreter use Host, compute
+from Wasm.Step use Stack, State, Store
+use Wasm.Syntax as W
+from Wasm.Syntax use Code, Module, done, float_of, function_in, i64_of, own, ◌then◌, ◌⨾◌
+from WasmBackend.Helpers use multiply_high_function, multiply_high_helper
+from WasmBackend.Proof.Calling use leads_call
+from WasmBackend.Proof.Combining use Magnitude, combines_by
+from WasmBackend.Proof.FloatParts use
+    Finite, digits, digits_are, digits_word, field, field_is, field_word, finite_parts, parts_small, sign_is, special_parts,
+    weight, weight_is, weight_word
+from WasmBackend.Proof.FloatRuns use binary_leads, to_bits_runs, to_float_runs
+from WasmBackend.Proof.Helping use multiplies_by, returns_by
+from WasmBackend.Proof.Packing use flag_of, no_factor, power, sign_word, zeros, zeros_bounds, zeros_few
+from WasmBackend.Proof.Runs use Leads, leads_as, leads_done, leads_if, leads_straight, leads_then
+from native.Bits use two-pow-pos
+from native.Bool use eqb, leb, ltb
+from native.Nat use
+    div-le_self, le_of_mul-le-mul_right, mod-eq_of_lt, zero-div, zero-mul, lt_of_mul-lt-mul_right, mul-div_cancel, mul-le-mul, mul-le-mul_right, mul-lt-mul_of_pos_right, mul-pos, pow-add
+from std.Bool use Bool, beq, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Digits at the top of a word
+
+abbrev lifted : (d spare : ℕ) → ℕ
+lifted d spare = d * 2 ^ (zeros d % 64) % 2 ^ 64 / 2 ^ (spare % 64)
+
+record Lifted (d spare : ℕ) : Type 0 where
+  few : zeros d ≤ 63
+  many : 11 ≤ zeros d
+  is : lifted d spare ≡ d * 2 ^ (zeros d - spare)
+  reaches : 2 ^ (63 - spare) ≤ lifted d spare
+  stays : lifted d spare < 2 ^ (64 - spare)
+  digits : lifted d spare % 16 ≡ 0
+
+lifts : (d spare : ℕ) → 0 < d → d < 2 ^ 53 → 1 ≤ spare → spare ≤ 2 → Lifted d spare
+lifts d spare positive small some_spare few_spare =
+    let z = zeros d in
+    let (le, less, more) = zeros_bounds d (omega only small) in
+    let few = zeros_few d 0 positive (omega only small) omega in
+    let least = more (omega only few) in
+    let many : 11 ≤ z = omega only (lt_of_pow-lt (64 - z - 1) 53 (omega only (least, small))) in
+    let j = z - spare in
+    let p = 2 ^ spare in
+    let p_positive = two-pow-pos spare in
+    let there : z % 64 ≡ z = omega only few in
+    let same : spare % 64 ≡ spare = omega only few_spare in
+    let split : 2 ^ z ≡ 2 ^ j * p = power z (j + spare) (omega only (many, few_spare)) ∙ pow-add 2 j spare in
+    let least_is : 2 ^ 63 ≤ d * 2 ^ z =
+      omega only (mul-le-mul_right {m = 2 ^ (64 - z - 1)} {n = d} (2 ^ z) least, sym (pow-add 2 (64 - z - 1) z) ∙ power (64 - z - 1 + z) 63 (omega only few)) in
+    let most_is : d * 2 ^ z < 2 ^ 64 =
+      omega only (mul-lt-mul_of_pos_right {m = d} {n = 2 ^ (64 - z)} {k = 2 ^ z} less (two-pow-pos z), sym (pow-add 2 (64 - z) z) ∙ power (64 - z + z) 64 (omega only few)) in
+    let is : lifted d spare ≡ d * 2 ^ j =
+      rw (there, same, mod-eq_of_lt most_is) (ap (λ (n : ℕ). n / p) (omega only (ap (λ (n : ℕ). d * n) split)) ∙ mul-div_cancel (d * 2 ^ j) p_positive) in
+    let whole : lifted d spare * p ≡ d * 2 ^ z = omega only (ap (λ (n : ℕ). n * p) is, ap (λ (n : ℕ). d * n) split) in
+    let low : 2 ^ 63 ≡ 2 ^ (63 - spare) * p = power 63 (63 - spare + spare) (omega only few_spare) ∙ pow-add 2 (63 - spare) spare in
+    let high : 2 ^ 64 ≡ 2 ^ (64 - spare) * p = power 64 (64 - spare + spare) (omega only few_spare) ∙ pow-add 2 (64 - spare) spare in
+    let deep : 2 ^ j ≡ 16 * 2 ^ (j - 4) = power j (4 + (j - 4)) (omega only (many, few_spare)) ∙ pow-add 2 4 (j - 4) in
+    record {
+      few = few;
+      many = many;
+      is = is;
+      reaches = le_of_mul-le-mul_right {m = 2 ^ (63 - spare)} {n = lifted d spare} {k = p} (omega only (whole, low, least_is)) p_positive;
+      stays = lt_of_mul-lt-mul_right p {m = lifted d spare} {n = 2 ^ (64 - spare)} (omega only (whole, high, most_is));
+      digits = omega only (is, ap (λ (n : ℕ). d * n) deep);
+    }
+
+none_lifted : (spare : ℕ) → lifted 0 spare ≡ 0
+none_lifted spare = ap (λ (n : ℕ). n % 2 ^ 64 / 2 ^ (spare % 64)) (zero-mul (2 ^ (zeros 0 % 64))) ∙ zero-div (2 ^ (spare % 64))
+
+-- ---- The numbers
+
+scaled_value : (n D q E j e S L : ℕ) → L ≤ S → j + e ≡ E + (S - L) → n * 2 ^ L ≡ q * 2 ^ E * D → n * 2 ^ S ≡ q * 2 ^ j * 2 ^ e * D
+scaled_value n D q E j e S L enough exponents is =
+    let up_to : 2 ^ S ≡ 2 ^ L * 2 ^ (S - L) = power S (L + (S - L)) (omega only enough) ∙ pow-add 2 L (S - L) in
+    let same : 2 ^ j * 2 ^ e ≡ 2 ^ E * 2 ^ (S - L) = sym (pow-add 2 j e) ∙ power (j + e) (E + (S - L)) exponents ∙ pow-add 2 E (S - L) in
+    omega only (ap (λ (p : ℕ). n * p) up_to, ap (λ (p : ℕ). p * 2 ^ (S - L)) is, ap (λ (p : ℕ). q * p * D) same)
+
+nothing : {n D e : ℕ} (L : ℕ) → n * 2 ^ L ≡ 0 → e ≡ 0 → Magnitude n D 0 0 e
+nothing {n} {D} {e} L is none = record {
+  high_small = omega;
+  low_small = omega;
+  value = rw (no_factor n (2 ^ L) (two-pow-pos L) is) (omega only);
+  digits = refl;
+  long = inr none;
+  room = λ never. absurd (omega only never);
+  most = omega only none;
+}
+
+sixteenth : {n : ℕ} → n % 16 ≡ 0 → n ≡ 16 * (n / 16)
+sixteenth is = omega only is
+
+lows : (f : W.FloatTy) → (2 * low (format f) + 200 ≤ H.scale) × (low (format f) + 200 ≤ H.scale)
+lows W.f32 = (omega, omega)
+lows W.f64 = (omega, omega)
+
+digit_most : (f : W.FloatTy) (a : ℕ) → digits (format f) a < 2 ^ 53
+digit_most W.f32 a = omega only (parts_small (format W.f32) a).0
+digit_most W.f64 a = omega only (parts_small (format W.f64) a).0
+
+weight_most : (f : W.FloatTy) (a : ℕ) → weight (format f) a ≤ low (format f) + 1000
+weight_most W.f32 a = omega only (parts_small (format W.f32) a).2
+weight_most W.f64 a = omega only (parts_small (format W.f64) a).2
+
+mod _ (f : W.FloatTy) where
+  abbrev F : Format
+  F = format f
+
+  -- The product.
+  mod _ (a b n D : ℕ) (value : n * 2 ^ (2 * low F) ≡ digits F a * digits F b * 2 ^ (weight F a + weight F b) * D) where
+    abbrev product : ℕ
+    product = lifted (digits F a) 1 * lifted (digits F b) 1
+
+    abbrev product_weight : ℕ
+    product_weight = weight F a + weight F b + (H.scale + 2 - 2 * low F) - zeros (digits F a) - zeros (digits F b)
+
+    abbrev Goal : Type 0
+    Goal = (product < 2 ^ 126) × Magnitude n D (product / 2 ^ 64) (product % 2 ^ 64) (cond (eqb (product / 2 ^ 64) 0) 0 product_weight)
+
+    is_none : {x : ℕ} → eqb x 0 ≡ true → x ≡ 0
+    is_none it = grind_qf only it
+
+    is_some : {x : ℕ} → eqb x 0 ≡ false → 0 < x
+    is_some it = grind_qf only it
+
+    empty : product ≡ 0 → n * 2 ^ (2 * low F) ≡ 0 → Goal
+    empty is no_value = rw is (omega, nothing (2 * low F) no_value refl)
+
+    full : Lifted (digits F a) 1 → Lifted (digits F b) 1 → Goal
+    full one two =
+        let least : 2 ^ 62 * 2 ^ 62 ≤ product = mul-le-mul {n₁ = 2 ^ 62} {m₁ = 2 ^ 62} one.reaches two.reaches in
+        let most : product ≤ (2 ^ 63 - 1) * (2 ^ 63 - 1) =
+          mul-le-mul {n₂ = 2 ^ 63 - 1} {m₂ = 2 ^ 63 - 1} (omega only one.stays) (omega only two.stays) in
+        let high : eqb (product / 2 ^ 64) 0 ≡ false = grind_qf only least in
+        let whole : product / 2 ^ 64 * 2 ^ 64 + product % 2 ^ 64 ≡ product = omega in
+        let j = zeros (digits F a) - 1 + (zeros (digits F b) - 1) in
+        let (enough, _) = lows f in
+        let first = weight_most f a in
+        let second = weight_most f b in
+        let exponents : j + product_weight ≡ weight F a + weight F b + (H.scale - 2 * low F) = omega only (enough, one.few, one.many, two.few, two.many) in
+        let digits_is : product ≡ digits F a * digits F b * 2 ^ j =
+          omega only (ap (λ (n : ℕ). n * lifted (digits F b) 1) one.is, ap (λ (n : ℕ). digits F a * 2 ^ (zeros (digits F a) - 1) * n) two.is,
+            ap (λ (p : ℕ). digits F a * digits F b * p) (pow-add 2 (zeros (digits F a) - 1) (zeros (digits F b) - 1))) in
+        (omega only most, rw high record {
+          high_small = omega only most;
+          low_small = omega;
+          value = rw whole (scaled_value n D (digits F a * digits F b) (weight F a + weight F b) j product_weight H.scale (2 * low F) (omega only enough) exponents value
+            ∙ ap (λ (p : ℕ). p * 2 ^ product_weight * D) (sym digits_is));
+          digits = rw whole (omega only (ap (λ (n : ℕ). n * lifted (digits F b) 1) (sixteenth one.digits)));
+          long = inl (omega only (whole, least));
+          room = λ _. omega only (enough, one.few, two.few);
+          most = omega only (enough, first, second, one.many, two.many);
+        })
+
+    pub product_is : (product < 2 ^ 126) × Magnitude n D (product / 2 ^ 64) (product % 2 ^ 64) (cond (eqb (product / 2 ^ 64) 0) 0 product_weight)
+    product_is = by_test (eqb (digits F a) 0)
+        (λ none.
+          let is : digits F a ≡ 0 = is_none none in
+          empty (ap (λ (d : ℕ). lifted d 1 * lifted (digits F b) 1) is ∙ ap (λ (n : ℕ). n * lifted (digits F b) 1) (none_lifted 1) ∙ omega only)
+            (value ∙ ap (λ (d : ℕ). d * digits F b * 2 ^ (weight F a + weight F b) * D) is ∙ omega only))
+        (λ first. by_test (eqb (digits F b) 0)
+          (λ none.
+            let is : digits F b ≡ 0 = is_none none in
+            empty (ap (λ (d : ℕ). lifted (digits F a) 1 * lifted d 1) is ∙ ap (λ (n : ℕ). lifted (digits F a) 1 * n) (none_lifted 1) ∙ omega only)
+              (value ∙ ap (λ (d : ℕ). digits F a * d * 2 ^ (weight F a + weight F b) * D) is ∙ omega only))
+          (λ second. full (lifts (digits F a) 1 (is_some first) (digit_most f a) omega omega) (lifts (digits F b) 1 (is_some second) (digit_most f b) omega omega)))
+
+  mod _ (c n D : ℕ) (value : n * 2 ^ low F ≡ digits F c * 2 ^ weight F c * D) where
+    abbrev addend_weight : ℕ
+    addend_weight = weight F c + (H.scale - 62 - low F) - zeros (digits F c)
+
+    pub addend_is : Magnitude n D (lifted (digits F c) 2) 0 (cond (eqb (lifted (digits F c) 2) 0) 0 addend_weight)
+    addend_is = by_test (eqb (digits F c) 0) 
+        (λ none.
+          let is : digits F c ≡ 0 = grind_qf only none in
+          let word : lifted (digits F c) 2 ≡ 0 = ap (λ (d : ℕ). lifted d 2) is ∙ none_lifted 2 in
+          rw word (nothing (low F) (value ∙ ap (λ (d : ℕ). d * 2 ^ weight F c * D) is ∙ omega only) refl))
+        (λ filled.
+          let it = lifts (digits F c) 2 (grind_qf only filled) (digit_most f c) omega omega in
+          let word : eqb (lifted (digits F c) 2) 0 ≡ false = grind_qf only it.reaches in
+          let (_, enough) = lows f in
+          let most = weight_most f c in
+          let j = zeros (digits F c) - 2 + 64 in
+          let exponents : j + addend_weight ≡ weight F c + (H.scale - low F) = omega only (enough, it.few, it.many) in
+          let digits_is : lifted (digits F c) 2 * 2 ^ 64 + 0 ≡ digits F c * 2 ^ j =
+            omega only (ap (λ (n : ℕ). n * 2 ^ 64) it.is, ap (λ (p : ℕ). digits F c * p) (pow-add 2 (zeros (digits F c) - 2) 64)) in
+          rw word record {
+            high_small = it.stays;
+            low_small = omega;
+            value = scaled_value n D (digits F c) (weight F c) j addend_weight H.scale (low F) (omega only enough) exponents value
+              ∙ ap (λ (p : ℕ). p * 2 ^ addend_weight * D) (sym digits_is);
+            digits = omega;
+            long = inl (omega only it.reaches);
+            room = λ _. omega only (enough, it.few);
+            most = omega only (enough, most, it.many);
+          })
+
+-- The sum's two sides may change places.
+sum_comm : (f : Format) (s : Bool) (a : ℕ) (t : Bool) (b c : ℕ) → A.sum f s a t b c ≡ A.sum f t b s a c
+sum_comm f s a t b c = by_signs s t
+  where
+    apart : (s t : Bool) → cond (ltb a b) (round f t (b - a) c) (round f (s && ltb b a) (a - b) c)
+        ≡ cond (ltb b a) (round f s (a - b) c) (round f (t && ltb a b) (b - a) c)
+    apart s t = by_test (ltb a b)
+        (λ less. rw (less, other less) (ap (λ (x : Bool). round f x (b - a) c) (sym (and_true t))))
+        (λ not_less. by_test (ltb b a)
+          (λ over. rw (not_less, over) (ap (λ (x : Bool). round f x (a - b) c) (and_true s)))
+          (λ not_over.
+            let same : a - b ≡ b - a = grind_qf only (not_less, not_over) in
+            rw (not_less, not_over, and_false s, and_false t) (ap (λ (n : ℕ). round f false n c) same)))
+      where
+        and_true : (x : Bool) → x && true ≡ x
+        and_true true = refl
+        and_true false = refl
+
+        and_false : (x : Bool) → x && false ≡ false
+        and_false true = refl
+        and_false false = refl
+
+        other : ltb a b ≡ true → ltb b a ≡ false
+        other less = grind_qf only less
+
+    by_signs : (s t : Bool) → A.sum f s a t b c ≡ A.sum f t b s a c
+    by_signs true true = ap (λ (n : ℕ). round f true n c) omega
+    by_signs false false = ap (λ (n : ℕ). round f false n c) omega
+    by_signs true false = apart true false
+    by_signs false true = apart false true
+
+mod _ (f : Format) (a b c : ℕ) (a_is : Finite f a) (b_is : Finite f b) (c_is : Finite f c) where
+  abbrev first_side : ℕ
+  first_side = a_is.m * up a_is.e * (b_is.m * up b_is.e) * down c_is.e
+
+  abbrev second_side : ℕ
+  second_side = c_is.m * up c_is.e * (down a_is.e * down b_is.e)
+
+  abbrev under : ℕ
+  under = down a_is.e * down b_is.e * down c_is.e
+
+  under_positive : 0 < under
+  under_positive = mul-pos (mul-pos (down_pos a_is.e) (down_pos b_is.e)) (down_pos c_is.e)
+
+  mul_add_is : A.mul_add f (of_bits f a) (of_bits f b) (of_bits f c)
+      ≡ A.sum f (unlike (leb (top f) a) (leb (top f) b)) first_side (leb (top f) c) second_side under
+  mul_add_is = rw (a_is.is, b_is.is, c_is.is) refl
+
+  first_value : first_side * 2 ^ (2 * low f) ≡ digits f a * digits f b * 2 ^ (weight f a + weight f b) * under
+  first_value =
+      let L = 2 ^ low f in
+      let twice : 2 ^ (2 * low f) ≡ L * L = power (2 * low f) (low f + low f) omega ∙ pow-add 2 (low f) (low f) in
+      omega only (
+        ap (λ (p : ℕ). first_side * p) twice,
+        ap (λ (x : ℕ). x * (b_is.m * up b_is.e * L) * down c_is.e) a_is.value,
+        ap (λ (x : ℕ). digits f a * 2 ^ weight f a * down a_is.e * x * down c_is.e) b_is.value,
+        ap (λ (p : ℕ). digits f a * digits f b * p * under) (pow-add 2 (weight f a) (weight f b)))
+
+  second_value : second_side * 2 ^ low f ≡ digits f c * 2 ^ weight f c * under
+  second_value = omega only (ap (λ (x : ℕ). x * (down a_is.e * down b_is.e)) c_is.value)
+
+-- ---- What is no number
+
+abbrev no_number : Float → Bool
+no_number (fin _ _ _) = false
+no_number _ = true
+
+special_is : (f : Format) (a : ℕ) → field f a ≡ ones f → no_number (of_bits f a) ≡ true
+special_is f a is = elim (special_parts f a is) [
+  | inl (s, inf_is) ↦ rw inf_is refl
+  | inr a_nan ↦ by_nan (of_bits f a) a_nan
+]
+  where
+    by_nan : (x : Float) → is_nan x ≡ true → no_number x ≡ true
+    by_nan (nan _ _ _) _ = refl
+    by_nan (inf _) _ = refl
+    by_nan (fin _ _ _) never = absurd (cc only never)
+
+product_special : (f : Format) (x y : Float) → no_number x || no_number y ≡ true → no_number (A.mul f x y) ≡ true
+product_special f (nan _ _ _) y _ = refl
+product_special f (inf _) (nan _ _ _) _ = refl
+product_special f (inf _) (inf _) _ = refl
+product_special f (inf _) (fin t n d) _ = grind_qf
+product_special f (fin _ _ _) (nan _ _ _) _ = refl
+product_special f (fin s m e) (inf _) _ = grind_qf
+product_special f (fin _ _ _) (fin _ _ _) never = absurd (cc only never)
+
+by_steps : (f : Format) (x y z : Float) → no_number x || no_number y ≡ true → A.mul_add f x y z ≡ A.add f (A.mul f x y) z
+by_steps f (nan _ _ _) y _ _ = refl
+by_steps f (inf _) y _ _ = refl
+by_steps f (fin _ _ _) (nan _ _ _) _ _ = refl
+by_steps f (fin _ _ _) (inf _) _ _ = refl
+by_steps f (fin _ _ _) (fin _ _ _) _ never = absurd (cc only never)
+
+-- Its bits say as much, whatever bits a NaN has.
+stays_special : (f : W.FloatTy) (p z : Float) → no_number p ≡ true
+    → A.add (format f) (of_bits (format f) (settled f p)) z ≡ A.add (format f) p z
+stays_special W.f32 (nan _ _ _) z _ = refl
+stays_special W.f64 (nan _ _ _) z _ = refl
+stays_special W.f32 (inf true) z _ = refl
+stays_special W.f64 (inf true) z _ = refl
+stays_special W.f32 (inf false) z _ = refl
+stays_special W.f64 (inf false) z _ = refl
+stays_special _ (fin _ _ _) _ never = absurd (cc only never)
+
+special_addend : (f : Format) (x y z : Float) → no_number x ≡ false → no_number y ≡ false → no_number z ≡ true
+    → A.mul_add f x y z ≡ A.add f z z
+special_addend f (fin _ _ _) (fin _ _ _) (nan _ _ _) _ _ _ = refl
+special_addend f (fin _ _ _) (fin _ _ _) (inf true) _ _ _ = refl
+special_addend f (fin _ _ _) (fin _ _ _) (inf false) _ _ _ = refl
+special_addend f (nan _ _ _) _ _ never _ _ = absurd (cc only never)
+special_addend f (inf _) _ _ never _ _ = absurd (cc only never)
+special_addend f (fin _ _ _) (nan _ _ _) _ _ never _ = absurd (cc only never)
+special_addend f (fin _ _ _) (inf _) _ _ never _ = absurd (cc only never)
+special_addend f (fin _ _ _) (fin _ _ _) (fin _ _ _) _ _ never = absurd (cc only never)
+
+-- ---- The helper's run
+
+mod _ (h : Host) (m : Module) (f : W.FloatTy) (store : Store) where
+  abbrev at : (a b c r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 : ℕ) → State
+  at a b c r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 = record {
+    store = store;
+    locals = [ i64_of a, i64_of b, i64_of c, i64_of r3, i64_of r4, i64_of r5, i64_of r6, i64_of r7, i64_of r8, i64_of r9, i64_of r10,
+      i64_of r11, i64_of r12 ];
+  }
+
+  starts : (a b c : ℕ)
+      → Leads h m (at a b c 0 0 0 0 0 0 0 0 0 0) []
+          (H.field_code f 0 then W.local_set 3 ⨾ (H.field_code f 1 then W.local_set 4 ⨾ (H.field_code f 2 then W.local_set 5
+            ⨾ W.local_get 3 ⨾ W.const (i64_of (ones (format f))) ⨾ W.compare W.i64 W.eq ⨾ W.local_get 4 ⨾ W.const (i64_of (ones (format f)))
+            ⨾ W.compare W.i64 W.eq ⨾ W.binary W.i32 W.or ⨾ done)))
+          (at a b c (field_word f a) (field_word f b) (field_word f c) 0 0 0 0 0 0 0)
+          [ W.i32_of (bit_or (cond (eqb (field_word f a) (ones (format f))) 1 0) (cond (eqb (field_word f b) (ones (format f))) 1 0)) ]
+  unfolding compute
+  starts a b c = leads_straight h m _ refl
+
+  tests_addend : (a b c x y z : ℕ)
+      → Leads h m (at a b c x y z 0 0 0 0 0 0 0) [] (W.local_get 5 ⨾ W.const (i64_of (ones (format f))) ⨾ W.compare W.i64 W.eq ⨾ done)
+          (at a b c x y z 0 0 0 0 0 0 0) [ W.i32_of (cond (eqb z (ones (format f))) 1 0) ]
+  unfolding compute
+  tests_addend a b c x y z = leads_straight h m _ refl
+
+  -- The digits, lifted; the product's words come from the instructions between.
+  lifts_run : (a b c x y z : ℕ)
+      → Leads h m (at a b c x y z 0 0 0 0 0 0 0) []
+          (H.digits_code f 0 3 then W.local_set 6 ⨾ (H.digits_code f 1 4 then W.local_set 7
+            ⨾ (H.lift f 6 11 1 then (H.lift f 7 12 1 then W.local_get 6 ⨾ W.local_get 7 ⨾ done))))
+          (at a b c x y z (lifted (digits_word f a x) 1) (lifted (digits_word f b y) 1) 0 0 0 (zeros (digits_word f a x)) (zeros (digits_word f b y)))
+          [ i64_of (lifted (digits_word f b y) 1), i64_of (lifted (digits_word f a x) 1) ]
+  unfolding compute zeros
+  lifts_run a b c x y z = leads_straight h m _ refl
+
+  abbrev product_exponent : (x y hi p q : ℕ) → ℕ
+  product_exponent x y hi p q =
+      ((((weight_word x + weight_word y) % 2 ^ 64 + (H.scale + 2 - 2 * low (format f))) % 2 ^ 64 + (2 ^ 64 - p)) % 2 ^ 64 + (2 ^ 64 - q)) % 2 ^ 64 * flag_of hi % 2 ^ 64
+
+  exponent_runs : (a b c x y z na nb hi p q : ℕ)
+      → Leads h m (at a b c x y z na nb 0 0 0 p q) [ i64_of hi ]
+          (W.local_set 9 ⨾ W.local_get 6 ⨾ W.local_get 7 ⨾ W.binary W.i64 W.mul ⨾ W.local_set 10
+            ⨾ (H.weight_code f 3 then (H.weight_code f 4 then W.binary W.i64 W.add ⨾ W.const (i64_of (H.scale + 2 - 2 * low (format f))) ⨾ W.binary W.i64 W.add
+              ⨾ W.local_get 11 ⨾ W.binary W.i64 W.sub ⨾ W.local_get 12 ⨾ W.binary W.i64 W.sub ⨾ (H.if_digits f 9 then W.local_set 11 ⨾ done))))
+          (at a b c x y z na nb 0 hi (na * nb % 2 ^ 64) (product_exponent x y hi p q) q) []
+  unfolding compute
+  exponent_runs a b c x y z na nb hi p q = leads_straight h m _ refl
+
+  abbrev addend_exponent : (z n p : ℕ) → ℕ
+  addend_exponent z n p = ((weight_word z + (H.scale - 62 - low (format f))) % 2 ^ 64 + (2 ^ 64 - p)) % 2 ^ 64 * flag_of n % 2 ^ 64
+
+  addend_runs : (a b c x y z na nb hi lo e q : ℕ)
+      → Leads h m (at a b c x y z na nb 0 hi lo e q) [] (H.addend_code f)
+          (at a b c x y z na nb (lifted (digits_word f c z) 2) hi lo e (addend_exponent z (lifted (digits_word f c z) 2) (zeros (digits_word f c z)))) []
+  unfolding compute zeros
+  addend_runs a b c x y z na nb hi lo e q = leads_straight h m _ refl
+
+  signs_run : (a b c x y z na nb nc hi lo e g : ℕ)
+      → Leads h m (at a b c x y z na nb nc hi lo e g) [] (H.signs_code f)
+          (at a b c (bit_xor (a / 2 ^ (H.sign_place f % 64)) (b / 2 ^ (H.sign_place f % 64))) (c / 2 ^ (H.sign_place f % 64)) z na nb nc hi lo e g) []
+  unfolding compute
+  signs_run a b c x y z na nb nc hi lo e g = leads_straight h m _ refl
+
+  tests_order : (a b c x y z na nb nc hi lo e g : ℕ)
+      → Leads h m (at a b c x y z na nb nc hi lo e g) [] (W.local_get 11 ⨾ W.local_get 12 ⨾ W.compare W.i64 (W.lt W.unsigned) ⨾ done)
+          (at a b c x y z na nb nc hi lo e g) [ W.i32_of (cond (ltb e g) 1 0) ]
+  unfolding compute
+  tests_order a b c x y z na nb nc hi lo e g = leads_straight h m _ refl
+
+  pushes_addend_first : (a b c x y z na nb nc hi lo e g : ℕ)
+      → Leads h m (at a b c x y z na nb nc hi lo e g) []
+          (W.local_get 4 ⨾ W.local_get 8 ⨾ W.const (i64_of 0) ⨾ W.local_get 12 ⨾ W.local_get 3 ⨾ W.local_get 9 ⨾ W.local_get 10 ⨾ W.local_get 11 ⨾ done)
+          (at a b c x y z na nb nc hi lo e g) [ i64_of e, i64_of lo, i64_of hi, i64_of x, i64_of g, i64_of 0, i64_of nc, i64_of y ]
+  unfolding compute
+  pushes_addend_first a b c x y z na nb nc hi lo e g = leads_straight h m _ refl
+
+  pushes_product_first : (a b c x y z na nb nc hi lo e g : ℕ)
+      → Leads h m (at a b c x y z na nb nc hi lo e g) []
+          (W.local_get 3 ⨾ W.local_get 9 ⨾ W.local_get 10 ⨾ W.local_get 11 ⨾ W.local_get 4 ⨾ W.local_get 8 ⨾ W.const (i64_of 0) ⨾ W.local_get 12 ⨾ done)
+          (at a b c x y z na nb nc hi lo e g) [ i64_of g, i64_of 0, i64_of nc, i64_of y, i64_of e, i64_of lo, i64_of hi, i64_of x ]
+  unfolding compute
+  pushes_product_first a b c x y z na nb nc hi lo e g = leads_straight h m _ refl
+
+
+  get_runs : (a b c x y z : ℕ) (vs : Stack)
+      → let s = at a b c x y z 0 0 0 0 0 0 0 in
+        Leads h m s vs (W.local_get 0 ⨾ done) s (i64_of a ∷ vs) × Leads h m s vs (W.local_get 1 ⨾ done) s (i64_of b ∷ vs)
+          × Leads h m s vs (W.local_get 2 ⨾ done) s (i64_of c ∷ vs)
+  unfolding compute
+  get_runs a b c x y z vs = (leads_straight h m _ refl, leads_straight h m _ refl, leads_straight h m _ refl)
+
+  -- Through the instructions.
+  steps_run : (a b c x y z : ℕ) → a < 2 * top (format f) → b < 2 * top (format f) → c < 2 * top (format f)
+      → let s = at a b c x y z 0 0 0 0 0 0 0 in
+        Leads h m s []
+          (W.local_get 0 ⨾ (H.to_float f then W.local_get 1 ⨾ (H.to_float f then W.float_binary f W.times
+            ⨾ W.local_get 2 ⨾ (H.to_float f then W.float_binary f W.plus ⨾ H.from_float f)))) s
+          [ i64_of (settled f (A.add (format f) (of_bits (format f) (settled f (A.mul (format f) (of_bits (format f) a) (of_bits (format f) b)))) (of_bits (format f) c))) ]
+  steps_run a b c x y z a_small b_small c_small =
+      let s = at a b c x y z 0 0 0 0 0 0 0 in
+      let p = settled f (A.mul (format f) (of_bits (format f) a) (of_bits (format f) b)) in
+      leads_then h m (get_runs a b c x y z []).0 (leads_then h m (to_float_runs h m s f a [] a_small)
+        (leads_then h m (get_runs a b c x y z [ float_of f a ]).1 (leads_then h m (to_float_runs h m s f b [ float_of f a ] b_small)
+          (leads_then h m (binary_leads h m s f W.times a b [])
+            (leads_then h m (get_runs a b c x y z [ float_of f p ]).2 (leads_then h m (to_float_runs h m s f c [ float_of f p ] c_small)
+              (leads_then h m (binary_leads h m s f W.plus p c []) (to_bits_runs h m s f _ []))))))))
+
+  doubles_run : (a b c x y z : ℕ) → c < 2 * top (format f)
+      → let s = at a b c x y z 0 0 0 0 0 0 0 in
+        Leads h m s [] (W.local_get 2 ⨾ (H.to_float f then W.local_get 2 ⨾ (H.to_float f then W.float_binary f W.plus ⨾ H.from_float f))) s
+          [ i64_of (settled f (A.add (format f) (of_bits (format f) c) (of_bits (format f) c))) ]
+  doubles_run a b c x y z c_small =
+      let s = at a b c x y z 0 0 0 0 0 0 0 in
+      leads_then h m (get_runs a b c x y z []).2 (leads_then h m (to_float_runs h m s f c [] c_small)
+        (leads_then h m (get_runs a b c x y z [ float_of f c ]).2 (leads_then h m (to_float_runs h m s f c [ float_of f c ] c_small)
+          (leads_then h m (binary_leads h m s f W.plus c c []) (to_bits_runs h m s f _ [])))))
+
+xor_signs : (s t : Bool) → bit_xor (sign_word s) (sign_word t) ≡ sign_word (unlike s t)
+xor_signs true true = refl
+xor_signs true false = refl
+xor_signs false true = refl
+xor_signs false false = refl
+
+sum_number : (f : Format) (s : Bool) (a : ℕ) (t : Bool) (b c : ℕ) → is_nan (A.sum f s a t b c) ≡ false
+sum_number f s a t b c = by_conds (beq s t) (ltb a b)
+  where
+    by_conds : (p q : Bool)
+        → is_nan (cond p (round f s (a + b) c) (cond q (round f t (b - a) c) (round f (s && ltb b a) (a - b) c))) ≡ false
+    by_conds true _ = is_nan-round f s (a + b) c
+    by_conds false true = is_nan-round f t (b - a) c
+    by_conds false false = is_nan-round f (s && ltb b a) (a - b) c
+
+-- The exponents, as the code computes them.
+exponent_is : (f : W.FloatTy) (a b hi p q : ℕ) → p ≤ 64 → q ≤ 64
+    → (((((weight (format f) a + weight (format f) b) % 2 ^ 64 + (H.scale + 2 - 2 * low (format f))) % 2 ^ 64 + (2 ^ 64 - p)) % 2 ^ 64 + (2 ^ 64 - q)) % 2 ^ 64 * flag_of hi % 2 ^ 64)
+      ≡ cond (eqb hi 0) 0 (weight (format f) a + weight (format f) b + (H.scale + 2 - 2 * low (format f)) - p - q)
+exponent_is f a b hi p q p_few q_few =
+    let (enough, _) = lows f in
+    let first = weight_most f a in
+    let second = weight_most f b in
+    by_test (eqb hi 0) (λ none. rw none omega) (λ filled. rw filled (omega only (enough, first, second, p_few, q_few)))
+
+addend_exponent_is : (f : W.FloatTy) (c n p : ℕ) → p ≤ 64
+    → (((weight (format f) c + (H.scale - 62 - low (format f))) % 2 ^ 64 + (2 ^ 64 - p)) % 2 ^ 64 * flag_of n % 2 ^ 64)
+      ≡ cond (eqb n 0) 0 (weight (format f) c + (H.scale - 62 - low (format f)) - p)
+addend_exponent_is f c n p few =
+    let (_, enough) = lows f in
+    let most = weight_most f c in
+    by_test (eqb n 0) (λ none. rw none omega) (λ filled. rw filled (omega only (enough, most, few)))
+
+-- ---- What the helper gives
+
+mod _ (h : Host) (m : Module) (f : W.FloatTy)
+    (packs : function_in m (H.pack_function f) ≡ some (own (H.pack_helper f))) (combines : function_in m (H.combine_function f) ≡ some (own (H.combine_helper f)))
+    (high : function_in m multiply_high_function ≡ some (own multiply_high_helper))
+    (store : Store) (a b c : ℕ) (a_small : a < 2 * top (format f)) (b_small : b < 2 * top (format f)) (c_small : c < 2 * top (format f)) where
+  abbrev G : Format
+  G = format f
+
+  abbrev result : ℕ
+  result = settled f (A.mul_add G (of_bits G a) (of_bits G b) (of_bits G c))
+
+  abbrev parted : State
+  parted = at h m f store a b c (field G a) (field G b) (field G c) 0 0 0 0 0 0 0
+
+  abbrev Gives : Code → Type 0
+  Gives code = (s' : State) × (s'.store ≡ store) × Leads h m parted [] code s' [ i64_of result ]
+
+  mod _ (a_is : Finite G a) (b_is : Finite G b) (c_is : Finite G c) where
+    abbrev n1 : ℕ
+    n1 = first_side G a b c a_is b_is c_is
+
+    abbrev n2 : ℕ
+    n2 = second_side G a b c a_is b_is c_is
+
+    abbrev D : ℕ
+    D = under G a b c a_is b_is c_is
+
+    abbrev na : ℕ
+    na = lifted (digits G a) 1
+
+    abbrev nb : ℕ
+    nb = lifted (digits G b) 1
+
+    abbrev nc : ℕ
+    nc = lifted (digits G c) 2
+
+    abbrev e : ℕ
+    e = cond (eqb (na * nb / 2 ^ 64) 0) 0 (product_weight f a b n1 D (first_value G a b c a_is b_is c_is))
+
+    abbrev g : ℕ
+    g = cond (eqb nc 0) 0 (addend_weight f c n2 D (second_value G a b c a_is b_is c_is))
+
+    abbrev minus : Bool
+    minus = unlike (leb (top G) a) (leb (top G) b)
+
+    abbrev below : Bool
+    below = leb (top G) c
+
+    abbrev ready : State
+    ready = at h m f store a b c (sign_word minus) (sign_word below) (field G c) na nb nc (na * nb / 2 ^ 64) (na * nb % 2 ^ 64) e g
+
+    word_most : (d spare : ℕ) → lifted d spare < 2 ^ 64
+    word_most d spare = omega only (div-le_self (d * 2 ^ (zeros d % 64) % 2 ^ 64) (2 ^ (spare % 64)))
+
+    few_zeros : (d : ℕ) → d < 2 ^ 53 → zeros d ≤ 64
+    few_zeros d small = (zeros_bounds d (omega only small)).0
+
+    e_is : product_exponent h m f store (field G a) (field G b) (na * nb / 2 ^ 64) (zeros (digits G a)) (zeros (digits G b)) ≡ e
+    e_is =
+        ap (λ (w : ℕ). ((((w + weight_word (field G b)) % 2 ^ 64 + (H.scale + 2 - 2 * low G)) % 2 ^ 64 + (2 ^ 64 - zeros (digits G a))) % 2 ^ 64 + (2 ^ 64 - zeros (digits G b))) % 2 ^ 64 * flag_of (na * nb / 2 ^ 64) % 2 ^ 64)
+          (weight_is f a a_small)
+        ∙ ap (λ (w : ℕ). ((((weight G a + w) % 2 ^ 64 + (H.scale + 2 - 2 * low G)) % 2 ^ 64 + (2 ^ 64 - zeros (digits G a))) % 2 ^ 64 + (2 ^ 64 - zeros (digits G b))) % 2 ^ 64 * flag_of (na * nb / 2 ^ 64) % 2 ^ 64)
+          (weight_is f b b_small)
+        ∙ exponent_is f a b (na * nb / 2 ^ 64) (zeros (digits G a)) (zeros (digits G b)) (few_zeros _ (digit_most f a)) (few_zeros _ (digit_most f b))
+
+    g_is : addend_exponent h m f store (field G c) nc (zeros (digits G c)) ≡ g
+    g_is =
+        ap (λ (w : ℕ). ((w + (H.scale - 62 - low G)) % 2 ^ 64 + (2 ^ 64 - zeros (digits G c))) % 2 ^ 64 * flag_of nc % 2 ^ 64) (weight_is f c c_small)
+        ∙ addend_exponent_is f c nc (zeros (digits G c)) (few_zeros _ (digit_most f c))
+
+    product_runs : Leads h m parted [] (H.product_code f)
+        (at h m f store a b c (field G a) (field G b) (field G c) na nb 0 (na * nb / 2 ^ 64) (na * nb % 2 ^ 64) e (zeros (digits G b))) []
+    product_runs =
+        leads_then h m
+          (leads_as h m
+            (ap (λ (d : ℕ). at h m f store a b c (field G a) (field G b) (field G c) (lifted d 1) (lifted (digits_word f b (field G b)) 1) 0 0 0 (zeros d) (zeros (digits_word f b (field G b)))) (digits_are f a a_small)
+              ∙ ap (λ (d : ℕ). at h m f store a b c (field G a) (field G b) (field G c) na (lifted d 1) 0 0 0 (zeros (digits G a)) (zeros d)) (digits_are f b b_small))
+            (ap (λ (d : ℕ). [ i64_of (lifted (digits_word f b (field G b)) 1), i64_of (lifted d 1) ]) (digits_are f a a_small)
+              ∙ ap (λ (d : ℕ). [ i64_of (lifted d 1), i64_of na ]) (digits_are f b b_small))
+            (lifts_run h m f store a b c (field G a) (field G b) (field G c)))
+          (leads_then h m
+            (multiplies_by h m high (at h m f store a b c (field G a) (field G b) (field G c) na nb 0 0 0 (zeros (digits G a)) (zeros (digits G b))) na nb [] (word_most _ 1) (word_most _ 1))
+            (leads_as h m
+              (ap (λ (n : ℕ). at h m f store a b c (field G a) (field G b) (field G c) na nb 0 (na * nb / 2 ^ 64) (na * nb % 2 ^ 64) n (zeros (digits G b))) e_is) refl
+              (exponent_runs h m f store a b c (field G a) (field G b) (field G c) na nb (na * nb / 2 ^ 64) (zeros (digits G a)) (zeros (digits G b)))))
+
+    prepares : Leads h m parted [] (H.product_code f then (H.addend_code f then H.signs_code f)) ready []
+    prepares =
+        leads_then h m product_runs (leads_then h m
+          (leads_as h m
+            (ap (λ (d : ℕ). at h m f store a b c (field G a) (field G b) (field G c) na nb (lifted d 2) (na * nb / 2 ^ 64) (na * nb % 2 ^ 64) e (addend_exponent h m f store (field G c) (lifted d 2) (zeros d)))
+                (digits_are f c c_small)
+              ∙ ap (λ (g : ℕ). at h m f store a b c (field G a) (field G b) (field G c) na nb nc (na * nb / 2 ^ 64) (na * nb % 2 ^ 64) e g) g_is) refl
+            (addend_runs h m f store a b c (field G a) (field G b) (field G c) na nb (na * nb / 2 ^ 64) (na * nb % 2 ^ 64) e (zeros (digits G b))))
+          (leads_as h m
+            (ap (λ (s : ℕ). at h m f store a b c s (c / 2 ^ (H.sign_place f % 64)) (field G c) na nb nc (na * nb / 2 ^ 64) (na * nb % 2 ^ 64) e g)
+                (ap (λ (x : ℕ). bit_xor x (b / 2 ^ (H.sign_place f % 64))) (sign_is f a a_small) ∙ ap (bit_xor (sign_word (leb (top G) a))) (sign_is f b b_small)
+                  ∙ xor_signs (leb (top G) a) (leb (top G) b))
+              ∙ ap (λ (s : ℕ). at h m f store a b c (sign_word minus) s (field G c) na nb nc (na * nb / 2 ^ 64) (na * nb % 2 ^ 64) e g) (sign_is f c c_small)) refl
+            (signs_run h m f store a b c (field G a) (field G b) (field G c) na nb nc (na * nb / 2 ^ 64) (na * nb % 2 ^ 64) e g)))
+
+    total : to_bits G (A.sum G minus n1 below n2 D) ≡ result
+    total = sym (ap (settled f) (mul_add_is G a b c a_is b_is c_is) ∙ settled_is)
+      where
+        settled_is : settled f (A.sum G minus n1 below n2 D) ≡ to_bits G (A.sum G minus n1 below n2 D)
+        settled_is = rw (sum_number G minus n1 below n2 D) refl
+
+    finite : Gives (H.mul_add_code f)
+    finite =
+        let (_, one) = product_is f a b n1 D (first_value G a b c a_is b_is c_is) in
+        let two = addend_is f c n2 D (second_value G a b c a_is b_is c_is) in
+        let D_positive = under_positive G a b c a_is b_is c_is in
+        (ready, refl, leads_then h m prepares (leads_then h m (tests_order h m f store a b c _ _ _ na nb nc _ _ e g) (leads_if h m {inner = [ i64_of result ]}
+          (by_test (ltb e g)
+            (λ less. rw less (leads_then h m (pushes_addend_first h m f store a b c _ _ _ na nb nc _ _ e g)
+              (leads_as h m refl (ap (λ (n : ℕ). [ i64_of n ]) (ap (to_bits G) (sum_comm G below n2 minus n1 D) ∙ total))
+                (combines_by h m f packs combines ready below minus nc 0 g _ _ e n2 n1 D [] D_positive (grind_qf only less) two one))))
+            (λ not_less. rw not_less (leads_then h m (pushes_product_first h m f store a b c _ _ _ na nb nc _ _ e g)
+              (leads_as h m refl (ap (λ (n : ℕ). [ i64_of n ]) total)
+                (combines_by h m f packs combines ready minus below _ _ e nc 0 g n1 n2 D [] D_positive (grind_qf only not_less) one two))))))))
+
+pub mul_adds_by : (h : Host) (m : Module) (f : W.FloatTy)
+    → function_in m (H.pack_function f) ≡ some (own (H.pack_helper f)) → function_in m (H.combine_function f) ≡ some (own (H.combine_helper f))
+    → function_in m multiply_high_function ≡ some (own multiply_high_helper) → function_in m (H.mul_add_function f) ≡ some (own (H.mul_add_helper f))
+    → (s : State) (a b c : ℕ) (vs : Stack) → a < 2 * top (format f) → b < 2 * top (format f) → c < 2 * top (format f)
+    → Leads h m s (i64_of c ∷ i64_of b ∷ i64_of a ∷ vs) (W.call (H.mul_add_function f) ⨾ done) s
+        (i64_of (settled f (A.mul_add (format f) (of_bits (format f) a) (of_bits (format f) b) (of_bits (format f) c))) ∷ vs)
+mul_adds_by h m f packs combines high is_own s a b c vs a_small b_small c_small =
+    let (s', same, body) = whole in
+    leads_as h m (ap (λ (kept : Store). record s { store = kept }) same) refl
+      (leads_call h m {args = [ i64_of c, i64_of b, i64_of a ]} is_own refl (returns_by h m body))
+  where
+    answer : ℕ
+    answer = settled f (A.mul_add (format f) (of_bits (format f) a) (of_bits (format f) b) (of_bits (format f) c))
+
+    x : ℕ
+    x = field (format f) a
+
+    y : ℕ
+    y = field (format f) b
+
+    z : ℕ
+    z = field (format f) c
+
+    here : State
+    here = at h m f s.store a b c x y z 0 0 0 0 0 0 0
+
+    Whole : Type 0
+    Whole = (s' : State) × (s'.store ≡ s.store) × Leads h m (at h m f s.store a b c 0 0 0 0 0 0 0 0 0 0) [] (H.mul_add_helper f).body s' [ i64_of answer ]
+
+    by_flags : (p q : Bool) → eqb (bit_or (cond p 1 0) (cond q 1 0)) 0 ≡ not (p || q)
+    by_flags true true = refl
+    by_flags true false = refl
+    by_flags false true = refl
+    by_flags false false = refl
+
+    some_special : Bool
+    some_special = eqb x (ones (format f)) || eqb y (ones (format f))
+
+    inner_code : Code
+    inner_code =
+        W.local_get 5 ⨾ W.const (i64_of (ones (format f))) ⨾ W.compare W.i64 W.eq
+        ⨾ W.if (record { parameters = []; results = [ W.int W.i64 ] })
+            (W.local_get 2 ⨾ (H.to_float f then W.local_get 2 ⨾ (H.to_float f then W.float_binary f W.plus ⨾ H.from_float f)))
+            (H.mul_add_code f)
+        ⨾ done
+
+    begins : (s' : State) → s'.store ≡ s.store
+        → Leads h m here [] (cond (not some_special) inner_code
+              (W.local_get 0 ⨾ (H.to_float f then W.local_get 1 ⨾ (H.to_float f then W.float_binary f W.times
+                ⨾ W.local_get 2 ⨾ (H.to_float f then W.float_binary f W.plus ⨾ H.from_float f))))) s' [ i64_of answer ]
+        → Whole
+    begins s' same it =
+        (s', same, leads_then h m
+          (leads_as h m
+            (ap (λ (n : ℕ). at h m f s.store a b c n (field_word f b) (field_word f c) 0 0 0 0 0 0 0) (field_is f a a_small)
+              ∙ ap (λ (n : ℕ). at h m f s.store a b c x n (field_word f c) 0 0 0 0 0 0 0) (field_is f b b_small)
+              ∙ ap (λ (n : ℕ). at h m f s.store a b c x y n 0 0 0 0 0 0 0) (field_is f c c_small))
+            (ap (λ (n : ℕ). [ W.i32_of (bit_or (cond (eqb n (ones (format f))) 1 0) (cond (eqb (field_word f b) (ones (format f))) 1 0)) ]) (field_is f a a_small)
+              ∙ ap (λ (n : ℕ). [ W.i32_of (bit_or (cond (eqb x (ones (format f))) 1 0) (cond (eqb n (ones (format f))) 1 0)) ]) (field_is f b b_small))
+            (starts h m f s.store a b c))
+          (leads_if h m {inner = [ i64_of answer ]} (rw (by_flags (eqb x (ones (format f))) (eqb y (ones (format f)))) it)))
+
+    is_field : (n : ℕ) → eqb (field (format f) n) (ones (format f)) ≡ true → no_number (of_bits (format f) n) ≡ true
+    is_field n is = special_is (format f) n (grind_qf only is)
+
+    less_field : (n : ℕ) → eqb (field (format f) n) (ones (format f)) ≡ false → Finite (format f) n
+    less_field n is = finite_parts (format f) n (below (parts_small (format f) n).2 is)
+      where
+        below : {x o : ℕ} → x ≤ o → eqb x o ≡ false → x < o
+        below most is = grind_qf only (most, is)
+
+    Inner : Type 0
+    Inner = (s' : State) × (s'.store ≡ s.store) × Leads h m here [] inner_code s' [ i64_of answer ]
+
+    or_first : (p q : Bool) → p || q ≡ false → p ≡ false
+    or_first true _ never = absurd (cc only never)
+    or_first false _ _ = refl
+
+    or_second : (p q : Bool) → p || q ≡ false → q ≡ false
+    or_second true _ never = absurd (cc only never)
+    or_second false _ is = is
+
+    either_is : (p q : Bool) → eqb x (ones (format f)) ≡ p → eqb y (ones (format f)) ≡ q → p || q ≡ true
+        → no_number (of_bits (format f) a) || no_number (of_bits (format f) b) ≡ true
+    either_is true _ first _ _ = rw (is_field a first) refl
+    either_is false true _ second _ = rw (is_field b second) (or_true (no_number (of_bits (format f) a)))
+      where
+        or_true : (p : Bool) → p || true ≡ true
+        or_true true = refl
+        or_true false = refl
+    either_is false false _ _ never = absurd (cc only never)
+
+    whole : Whole
+    whole = by_test some_special
+        (λ is.
+          let either : no_number (of_bits (format f) a) || no_number (of_bits (format f) b) ≡ true = either_is (eqb x (ones (format f))) (eqb y (ones (format f))) refl refl is in
+          begins here refl (rw is (leads_as h m refl
+            (ap (λ (r : Float). [ i64_of (settled f r) ])
+              (stays_special f (A.mul (format f) (of_bits (format f) a) (of_bits (format f) b)) (of_bits (format f) c) (product_special (format f) _ _ either)
+                ∙ sym (by_steps (format f) _ _ (of_bits (format f) c) either)))
+            (steps_run h m f s.store a b c x y z a_small b_small c_small))))
+        (λ is.
+          let a_is = less_field a (or_first (eqb x (ones (format f))) _ is) in
+          let b_is = less_field b (or_second (eqb x (ones (format f))) _ is) in
+          let (s', same, runs) : Inner = by_test (eqb z (ones (format f)))
+            (λ last.
+              let c_special = is_field c last in
+              (here, refl, leads_then h m (tests_addend h m f s.store a b c x y z) (leads_if h m {inner = [ i64_of answer ]}
+                (rw last (leads_as h m refl
+                  (ap (λ (r : Float). [ i64_of (settled f r) ])
+                    (sym (special_addend (format f) (of_bits (format f) a) (of_bits (format f) b) (of_bits (format f) c) (ap no_number a_is.is) (ap no_number b_is.is) c_special)))
+                  (doubles_run h m f s.store a b c x y z c_small))))))
+            (λ not_last.
+              let (s', same, runs) = finite h m f packs combines high s.store a b c a_small b_small c_small a_is b_is (less_field c not_last) in
+              (s', same, leads_then h m (tests_addend h m f s.store a b c x y z) (leads_if h m {inner = [ i64_of answer ]} (rw not_last runs)))) in
+          begins s' same (rw is runs))
