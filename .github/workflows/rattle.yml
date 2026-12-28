@@ -1,0 +1,38 @@
+name: Rattle
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rattle-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: by77er/rattle-ci@055bb22fd995a7c4e0bbb23ca00652c174390b9e
+        with:
+          mode: antt
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Generate the upstream AnTT mounts
+        run: bash "$RATTLE/bootstrap/mounts/generate.sh"
+      - name: Check the model, compiler, processor and backend
+        run: |
+          for library in model compiler processor backend; do
+            LIMIT=600 bash check.sh "$library"
+          done
+      - name: Compare the model with Node's WebAssembly engine
+        run: node test/differential.mjs 1000 10
